@@ -43,11 +43,12 @@ pub const LIGHT_CONFIG: &str = r#"{
 }
 "#;
 
-/// Шпаргалка для AI-агентов, создаваемых в корне каждого нового проекта
-/// (`light init`). Напоминает агентам не читать исходники фреймворка, а опираться
-/// на документацию и команды `light devtools`, и фиксирует частые грабли
-/// (`<text>` — поле ввода, `<image>` требует `image-support`).
-pub const AGENT_MD: &str = include_str!("../../assets/templates/AGENT.md");
+/// Шпаргалка для AI-агентов, создаваемая в корне каждого нового проекта
+/// (`light init`) как `AGENTS.md`. Напоминает агентам не читать исходники
+/// фреймворка, а опираться на документацию и команды `light devtools`, и
+/// фиксирует частые грабли (`<text>` — поле ввода, `<image>` требует
+/// `image-support`).
+pub const AGENTS_MD: &str = include_str!("../../assets/templates/AGENT.md");
 
 /// Руководство пользователя, встраиваемое в новый проект как `docs/guide.md`.
 pub const GUIDE_MD: &str = include_str!("../../assets/templates/guide.md");

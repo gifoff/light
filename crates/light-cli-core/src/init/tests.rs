@@ -88,7 +88,7 @@ mod tests {
         assert!(names.contains(&".gitignore".to_string()));
         assert!(names.contains(&".cargo/config.toml".to_string()));
         assert!(names.contains(&"light.config.json".to_string()));
-        assert!(names.contains(&"AGENT.md".to_string()));
+        assert!(names.contains(&"AGENTS.md".to_string()));
         // main.rs использует `#[template]` (HTML-шаблон).
         let main = plan
             .files
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn agent_md_is_always_generated_with_core_cheatsheet() {
-        // В каждом проекте (default и minimal) есть `AGENT.md` с ключевыми
+        // В каждом проекте (default и minimal) есть `AGENTS.md` с ключевыми
         // строками шпаргалки: не читать исходники, `<text>` — поле ввода,
         // команды `light devtools`, ссылка на guide.md.
         for options in [
@@ -127,10 +127,13 @@ mod tests {
             let text = plan
                 .files
                 .iter()
-                .find(|(path, _)| path.to_string_lossy().replace('\\', "/") == "AGENT.md")
+                .find(|(path, _)| path.to_string_lossy().replace('\\', "/") == "AGENTS.md")
                 .map(|(_, c)| c.as_str())
                 .unwrap_or_else(|| {
-                    panic!("AGENT.md отсутствует в плане (minimal={})", options.minimal)
+                    panic!(
+                        "AGENTS.md отсутствует в плане (minimal={})",
+                        options.minimal
+                    )
                 });
             assert!(text.contains("НЕ ЧИТАЙ ИСХОДНИКИ"), "{text}");
             assert!(text.contains("поле ввода"), "{text}");
@@ -306,12 +309,12 @@ mod tests {
                 .contains("Light Todo")
         );
         // Cargo.toml + main.rs + шаблон + `.cargo/config.toml` + `light.config.json`
-        // + `AGENT.md` (шпаргалка для AI-агентов) + `docs/guide.md` + `docs/cli.md`.
+        // + `AGENTS.md` (шпаргалка для AI-агентов) + `docs/guide.md` + `docs/cli.md`.
         assert_eq!(
             plan.files.len(),
             8,
             "Cargo.toml + main.rs + template + cargo config + light config \
-             + AGENT.md + docs/guide.md + docs/cli.md"
+             + AGENTS.md + docs/guide.md + docs/cli.md"
         );
         assert!(
             by_path(".cargo/config.toml")

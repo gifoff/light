@@ -163,7 +163,7 @@ fn main() -> light_fw::Result<()> {
 /// и `light-gui` станет опциональной) `minor_version()` начнёт возвращать
 /// `"0.21"` — ограничение исчезнет само, без изменения кода.
 ///
-/// Документация (AGENTS.md, assets/templates/AGENT.md) описывает целевое
+/// Документация (`AGENTS.md` в проекте, `assets/templates/AGENT.md`) описывает
 /// поведение 0.21.x; предупреждение об этом ограничении добавляется
 /// отдельным коммитом (Documentation-First: Propose & Approve).
 pub fn cargo_toml_headless(name: &str) -> String {
