@@ -83,6 +83,14 @@ impl InitComponent {
         }
     }
 
+    /// Короткое имя компонента (как в `--with`), используется в AGENTS.md.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Form => "form",
+            Self::Validation => "validation",
+        }
+    }
+
     /// Имя крейта-компонента.
     pub fn crate_name(self) -> &'static str {
         match self {

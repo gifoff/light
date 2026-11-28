@@ -43,12 +43,17 @@ pub const LIGHT_CONFIG: &str = r#"{
 }
 "#;
 
-/// Шпаргалка для AI-агентов, создаваемая в корне каждого нового проекта
-/// (`light init`) как `AGENTS.md`. Напоминает агентам не читать исходники
-/// фреймворка, а опираться на документацию и команды `light devtools`, и
-/// фиксирует частые грабли (`<text>` — поле ввода, `<image>` требует
-/// `image-support`).
-pub const AGENTS_MD: &str = include_str!("../../assets/templates/AGENT.md");
+// Источники для on-the-fly генерации `AGENTS.md` (см.
+// [`super::generate::render_agents_md`]). Все три файла синхронизируются
+// вручную из корневых `docs/*.md` (гейт дрейфа — в `tests.rs`):
+// - `agents-core.md` — вырезки правил из корневого `AGENTS.md`;
+// - `quickstart.md` — копия `docs/quickstart.md`;
+// - `cli.md` — копия `docs/cli.md` (актуальная, 0.21.0).
+pub(crate) const AGENTS_CORE_MD: &str = include_str!("../../assets/templates/agents-core.md");
+
+pub(crate) const QUICKSTART_MD: &str = include_str!("../../assets/templates/quickstart.md");
+
+pub(crate) const CLI_MD: &str = include_str!("../../assets/templates/cli.md");
 
 pub(crate) const COUNTER_MAIN: &str = include_str!("../../assets/counter/src/main.rs");
 pub(crate) const COUNTER_HTML: &str = include_str!("../../assets/counter/templates/counter.html");

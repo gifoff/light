@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use super::config::{AGENTS_MD, CARGO_CONFIG, GITIGNORE, LIGHT_CONFIG};
+use super::config::{CARGO_CONFIG, GITIGNORE, LIGHT_CONFIG, LIGHT_DEPENDENCY_VERSION};
 use super::generate::{
     APP_HTML, HEADLESS_MAIN, cargo_toml, cargo_toml_headless, main_rs, normalized_components,
-    project_dir, validate_name,
+    project_dir, render_agents_md, validate_name,
 };
-use super::types::{InitOptions, InitPlan, InitReport};
+use super::types::{InitComponent, InitOptions, InitPlan, InitReport};
 use crate::error::{Error, Result};
 use crate::lockfile::Lockfile;
 use crate::process::CommandRunner;
@@ -45,8 +45,17 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
                 PathBuf::from("src").join("main.rs"),
                 HEADLESS_MAIN.to_string(),
             ),
-            // Шпаргалка для AI-агентов (локальная копия docs/ не создаётся).
-            (PathBuf::from("AGENTS.md"), AGENTS_MD.to_string()),
+            // `AGENTS.md` собирается на лету: quickstart + правила агента +
+            // CLI 0.21.0 + структура проекта (см. `render_agents_md`).
+            (
+                PathBuf::from("AGENTS.md"),
+                render_agents_md(
+                    &options.name,
+                    LIGHT_DEPENDENCY_VERSION,
+                    &component_labels(&components),
+                    true,
+                ),
+            ),
         ];
         return Ok(InitPlan {
             directory,
@@ -71,9 +80,18 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
             CARGO_CONFIG.to_string(),
         ),
         (PathBuf::from("light.config.json"), LIGHT_CONFIG.to_string()),
-        // Шпаргалка для AI-агентов, работающих над проектом (см. `AGENTS_MD`);
-        // локальные копии guide/cli в `docs/` не создаются.
-        (PathBuf::from("AGENTS.md"), AGENTS_MD.to_string()),
+        // `AGENTS.md` собирается на лету из актуальных текстов (quickstart +
+        // правила агента + CLI 0.21.0 + структура проекта); локальные копии
+        // guide/cli в `docs/` не создаются.
+        (
+            PathBuf::from("AGENTS.md"),
+            render_agents_md(
+                &options.name,
+                LIGHT_DEPENDENCY_VERSION,
+                &component_labels(&components),
+                false,
+            ),
+        ),
     ];
     if let Some(template) = options.template {
         for (path, content) in template.template_files() {
@@ -95,6 +113,15 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
         files,
         write_lockfile: !options.minimal,
     })
+}
+
+/// Короткие имена компонентов (`form`, `validation`) для заголовка
+/// `AGENTS.md`; порядок — [`InitComponent::ALL`].
+fn component_labels(components: &[InitComponent]) -> Vec<String> {
+    components
+        .iter()
+        .map(|component| component.label().to_string())
+        .collect()
 }
 
 /// Проверяет, что `cargo` доступен в `PATH`.

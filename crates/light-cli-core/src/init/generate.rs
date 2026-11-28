@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::config::minor_version;
+use super::config::{AGENTS_CORE_MD, CLI_MD, QUICKSTART_MD, minor_version};
 use super::types::{InitComponent, InitOptions};
 use crate::error::{Error, Result};
 
@@ -225,3 +225,119 @@ fn main() {
     std::mem::drop(_w);
 }
 "#;
+
+// Заголовок `AGENTS.md`: строки с якорями `{{PROJECT_NAME}}`,
+// `{{LIGHT_VERSION}}` и `{{COMPONENTS}}`. Подстановка — только через
+// `str::replace`/`replacen` (никаких регулярных выражений), см.
+// [`render_agents_md`].
+const AGENTS_MD_TITLE: &str = "# AGENTS.md — инструкции для AI-агента в этом проекте\n\n";
+const AGENTS_MD_SUBTITLE: &str = "Проект: **{{PROJECT_NAME}}** · Light Framework **{{LIGHT_VERSION}}** · Компоненты: {{COMPONENTS}}\n";
+
+/// Короткий блок «Структура проекта», добавляемый в конец `AGENTS.md`.
+/// `{{...}}`-янкоры: `{{LIGHT_VERSION}}`, `{{LINKME_HINT}}` (подставляется
+/// `use light_fw_ui as _;`-подсказка или пустая строка).
+const PROJECT_STRUCTURE: &str = r##"
+## Структура проекта
+
+| Файл / каталог | Назначение |
+|---|---|
+| `Cargo.toml` | Манифест: `light-fw` (minor-версия Light, см. заголовок файла) + компоненты |
+| `src/main.rs` | Точка входа: `#[template("templates/app.html")]` + `#[proxy] struct App` |
+| `templates/*.html` | HTML-шаблоны (`<window>`, `<div>`, `<text>`, директивы) |
+| `light.config.json` | Профили `dev`/`prod` (DevTools-порт, лог-уровень, реестр) |
+| `.cargo/config.toml` | Алиасы `cargo dev` / `cargo prod` |
+
+Ключевые макросы: `#[template("…")]` (привязывает HTML к структуре) и
+`#[proxy]` (геттеры/сеттеры полей). Обработчики событий — методы структуры,
+вызываемые из шаблона как `@click="name"`.
+
+{{LINKME_HINT}}
+"##;
+
+/// Содержимое `AGENTS.md` нового проекта, собранное на лету из актуальных
+/// текстов: заголовок с подстановками → правила агента (из корневого
+/// `AGENTS.md`) → быстрый старт (`docs/quickstart.md`) → работа с UI через
+/// DevTools → справочник CLI (`docs/cli.md`, 0.21.0) → структура проекта.
+///
+/// Подстановки: `{{PROJECT_NAME}}` → `name`, `{{LIGHT_VERSION}}` →
+/// `LIGHT_DEPENDENCY_VERSION` (та же версия `light-fw`, что в генерируемом
+/// `Cargo.toml`), `{{COMPONENTS}}` → короткие имена из `--with` через `, `
+/// или «по умолчанию». В headless-проекте секция DevTools заменяется
+/// примечанием (GUI/devtools в headless-сборке недоступен).
+///
+/// Гарантии: в выводе нет сырых `{{...}}`-маркеров; секции разделены
+/// горизонтальной линией.
+pub fn render_agents_md(
+    name: &str,
+    version: &str,
+    components: &[String],
+    headless: bool,
+) -> String {
+    let components_label = if components.is_empty() {
+        "по умолчанию".to_string()
+    } else {
+        components.join(", ")
+    };
+
+    let mut out = String::with_capacity(64 * 1024);
+    out.push_str(AGENTS_MD_TITLE);
+    out.push_str(&format!(
+        "{}\n",
+        AGENTS_MD_SUBTITLE
+            .replacen("{{PROJECT_NAME}}", name, 1)
+            .replacen("{{LIGHT_VERSION}}", version, 1)
+            .replacen("{{COMPONENTS}}", &components_label, 1)
+    ));
+    out.push_str("\n---\n\n");
+
+    // 1. Правила для AI-агента (адаптированные вырезки из корневого AGENTS.md):
+    //    доказательство UI-изменений, стоп-и-спроси, запрещённые практики.
+    out.push_str(AGENTS_CORE_MD.trim_end());
+    out.push_str("\n\n---\n\n");
+
+    // 2. Быстрый старт (копия docs/quickstart.md).
+    out.push_str("# Быстрый старт\n\n");
+    out.push_str(QUICKSTART_MD);
+
+    // 3. Работа с UI: DevTools (или примечание для headless-проектов).
+    out.push_str("\n\n---\n\n");
+    if headless {
+        out.push_str(
+            "## Testing UI с DevTools\n\n\
+             > Примечание: это **headless**-проект (`light-fw-core` без GUI).\
+             \n\
+             > Окно, DevTools и Web UI в этой сборке недоступны — тестируйте\
+             \n\
+             > реактивную логику прямыми вызовами и выводами `println!`.\
+             \n\
+             > Полный workflow `light dev --agent` + `light devtools` описан\
+             \n\
+             > в `AGENTS.md` обычных (GUI) проектов Light.",
+        );
+    } else {
+        // Секция из agents-core.md уже содержит полный DevTools-workflow;
+        // дублируем заголовок-якорь для навигации.
+        out.push_str("## Testing UI с DevTools\n\n");
+        out.push_str("(Полный workflow — выше, раздел «Testing UI with DevTools».)\n");
+    }
+
+    // 4. Справочник CLI (актуальный, 0.21.0).
+    out.push_str("\n\n---\n\n");
+    out.push_str(CLI_MD);
+
+    // 5. Структура проекта.
+    let linkme_hint = if !headless {
+        "Если вы подключаете собственные элементы (через `linkme`/plugin-\n\
+         \
+         механизм), добавьте в начало `main.rs`: `use light_fw_ui as _;` —\n\
+         \
+         иначе элементы не регистрируются (известная грабла."
+            .to_string()
+    } else {
+        String::new()
+    };
+    let structure = PROJECT_STRUCTURE.replace("{{LINKME_HINT}}", &linkme_hint);
+    out.push_str("\n\n---\n\n");
+    out.push_str(&structure);
+    out
+}

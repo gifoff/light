@@ -21,3 +21,6 @@ pub use types::*;
 
 #[cfg(test)]
 mod tests;
+/// Тесты `AGENTS.md`, генерируемого `light init` (ТЗ AGENTS-BUILD-01).
+#[cfg(test)]
+mod tests_agents;
