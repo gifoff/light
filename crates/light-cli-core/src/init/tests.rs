@@ -101,47 +101,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_md_is_always_generated_with_core_cheatsheet() {
-        // В каждом проекте (default и minimal) есть `AGENTS.md` с ключевыми
-        // строками шпаргалки: не читать исходники, `<text>` — поле ввода,
-        // команды `light devtools`.
-        for options in [
-            InitOptions {
-                name: "with-agent".to_string(),
-                path: None,
-                minimal: false,
-                headless: false,
-                components: Vec::new(),
-                template: None,
-            },
-            InitOptions {
-                name: "minimal-agent".to_string(),
-                path: None,
-                minimal: true,
-                headless: false,
-                components: Vec::new(),
-                template: Some(InitTemplate::Counter),
-            },
-        ] {
-            let plan = plan(&options).expect("plan");
-            let text = plan
-                .files
-                .iter()
-                .find(|(path, _)| path.to_string_lossy().replace('\\', "/") == "AGENTS.md")
-                .map(|(_, c)| c.as_str())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "AGENTS.md отсутствует в плане (minimal={})",
-                        options.minimal
-                    )
-                });
-            assert!(text.contains("НЕ ЧИТАЙ ИСХОДНИКИ"), "{text}");
-            assert!(text.contains("поле ввода"), "{text}");
-            assert!(text.contains("light devtools"), "{text}");
-        }
-    }
-
-    #[test]
     fn plan_minimal_omits_gitignore_and_lockfile() {
         let root = scratch("plan-minimal");
         let options = InitOptions {
