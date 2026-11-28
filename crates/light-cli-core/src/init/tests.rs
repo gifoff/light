@@ -104,7 +104,7 @@ mod tests {
     fn agent_md_is_always_generated_with_core_cheatsheet() {
         // В каждом проекте (default и minimal) есть `AGENTS.md` с ключевыми
         // строками шпаргалки: не читать исходники, `<text>` — поле ввода,
-        // команды `light devtools`, ссылка на guide.md.
+        // команды `light devtools`.
         for options in [
             InitOptions {
                 name: "with-agent".to_string(),
@@ -138,7 +138,6 @@ mod tests {
             assert!(text.contains("НЕ ЧИТАЙ ИСХОДНИКИ"), "{text}");
             assert!(text.contains("поле ввода"), "{text}");
             assert!(text.contains("light devtools"), "{text}");
-            assert!(text.contains("docs/guide.md"), "{text}");
         }
     }
 
@@ -309,12 +308,11 @@ mod tests {
                 .contains("Light Todo")
         );
         // Cargo.toml + main.rs + шаблон + `.cargo/config.toml` + `light.config.json`
-        // + `AGENTS.md` (шпаргалка для AI-агентов) + `docs/guide.md` + `docs/cli.md`.
+        // + `AGENTS.md` (шпаргалка для AI-агентов). `docs/` в проект не кладётся.
         assert_eq!(
             plan.files.len(),
-            8,
-            "Cargo.toml + main.rs + template + cargo config + light config \
-             + AGENTS.md + docs/guide.md + docs/cli.md"
+            6,
+            "Cargo.toml + main.rs + template + cargo config + light config + AGENTS.md"
         );
         assert!(
             by_path(".cargo/config.toml")

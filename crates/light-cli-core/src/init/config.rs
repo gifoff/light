@@ -50,12 +50,6 @@ pub const LIGHT_CONFIG: &str = r#"{
 /// `image-support`).
 pub const AGENTS_MD: &str = include_str!("../../assets/templates/AGENT.md");
 
-/// Руководство пользователя, встраиваемое в новый проект как `docs/guide.md`.
-pub const GUIDE_MD: &str = include_str!("../../assets/templates/guide.md");
-
-/// Справка по CLI, встраиваемая в новый проект как `docs/cli.md`.
-pub const CLI_MD: &str = include_str!("../../assets/templates/cli.md");
-
 pub(crate) const COUNTER_MAIN: &str = include_str!("../../assets/counter/src/main.rs");
 pub(crate) const COUNTER_HTML: &str = include_str!("../../assets/counter/templates/counter.html");
 pub(crate) const TODO_MAIN: &str = include_str!("../../assets/todo/src/main.rs");

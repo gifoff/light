@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::config::{AGENTS_MD, CARGO_CONFIG, CLI_MD, GITIGNORE, GUIDE_MD, LIGHT_CONFIG};
+use super::config::{AGENTS_MD, CARGO_CONFIG, GITIGNORE, LIGHT_CONFIG};
 use super::generate::{
     APP_HTML, HEADLESS_MAIN, cargo_toml, cargo_toml_headless, main_rs, normalized_components,
     project_dir, validate_name,
@@ -45,10 +45,8 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
                 PathBuf::from("src").join("main.rs"),
                 HEADLESS_MAIN.to_string(),
             ),
-            // Шпаргалка для AI-агентов + локальная документация — те же.
+            // Шпаргалка для AI-агентов (локальная копия docs/ не создаётся).
             (PathBuf::from("AGENTS.md"), AGENTS_MD.to_string()),
-            (PathBuf::from("docs").join("guide.md"), GUIDE_MD.to_string()),
-            (PathBuf::from("docs").join("cli.md"), CLI_MD.to_string()),
         ];
         return Ok(InitPlan {
             directory,
@@ -73,11 +71,9 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
             CARGO_CONFIG.to_string(),
         ),
         (PathBuf::from("light.config.json"), LIGHT_CONFIG.to_string()),
-        // Шпаргалка для AI-агентов, работающих над проектом (см. `AGENTS_MD`).
+        // Шпаргалка для AI-агентов, работающих над проектом (см. `AGENTS_MD`);
+        // локальные копии guide/cli в `docs/` не создаются.
         (PathBuf::from("AGENTS.md"), AGENTS_MD.to_string()),
-        // Локальная документация: руководство и справка по CLI.
-        (PathBuf::from("docs").join("guide.md"), GUIDE_MD.to_string()),
-        (PathBuf::from("docs").join("cli.md"), CLI_MD.to_string()),
     ];
     if let Some(template) = options.template {
         for (path, content) in template.template_files() {
