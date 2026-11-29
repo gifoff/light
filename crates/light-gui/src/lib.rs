@@ -51,12 +51,14 @@ pub mod stub {
         std::mem::drop(f);
         Err(TaskError::Never)
     }
-    /// Запуск фоновой задачи (заглушка: паникует, т.к. UI-потока нет).
-    pub fn spawn<F>(_f: F) -> TaskHandle
+    /// Запуск фоновой задачи (заглушка: деградирует как `post_to_ui` — задача
+    /// не выполняется, вызов теряется; не паникует).
+    pub fn spawn<F>(f: F) -> TaskHandle
     where
         F: FnOnce(TaskContext) + Send + 'static,
     {
-        panic!("stub::spawn: async-runtime feature is not enabled");
+        std::mem::drop(f);
+        TaskHandle
     }
     /// Обновление UI (заглушка: всегда ошибка).
     pub fn post_update<C>(f: impl FnOnce(&mut C)) -> Result<(), TaskError> {
