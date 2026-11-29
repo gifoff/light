@@ -103,7 +103,11 @@ impl super::base::Layout {
         let child_stretch = if style.align_items == Align::Start {
             match vnode.kind {
                 NodeKind::Row | NodeKind::TitleBar if height_known => Some(Axis::Height),
-                NodeKind::Column | NodeKind::Window if width_known => Some(Axis::Width),
+                // Custom течёт вертикально (как Column): растягивает детей по
+                // ширине так же, как Column/Window.
+                NodeKind::Column | NodeKind::Window | NodeKind::Custom(_) if width_known => {
+                    Some(Axis::Width)
+                }
                 _ => None,
             }
         } else {
@@ -411,26 +415,26 @@ impl super::base::Layout {
                 // Кастомный элемент течёт вертикально (как Column): горизонтально
                 // остаются только Row и TitleBar.
                 let horizontal = matches!(vnode.kind, NodeKind::Row | NodeKind::TitleBar);
-                // Заголовок `h1`–`h5` (`Column` с тегом-меткой) или текстовый
-                // контейнер (колонка, чьё содержимое — только атомарные узлы:
-                // текст/поле/изображение, например `<div>{{ count }}</div>` из
-                // runtime-шаблона) при `align-items != start` родителя получают
-                // нулевую базу ширины, и их внутренний текст (`width=100%`)
-                // обнуляется. Как у кнопки: авторазмер по max-content — детей
-                // раскладываем в безлимитной ширине и считаем её по содержимому.
+                // Контейнер с авто-шириной, которого родитель **не** растягивает
+                // (`align-items != start` или абсолютная позиция), получает
+                // нулевую базу ширины (`definite_w = 0`), и его дети с
+                // `width=100%` обнуляются вместе с ней (текст идёт по одному
+                // символу на строку). Авторазмер по max-content: детей
+                // раскладываем в безлимитной ширине и считаем ширину контейнера
+                // по содержимому — как для заголовков `h1`–`h5` и текстовых
+                // контейнеров. Блок-дети внутри (колонки/строки) измеряются
+                // рекурсивно и тоже сообщают max-content, а не 0.
                 //
                 // `!stretch_w` — когда родитель растягивает (`align-items=start`),
                 // авто-ширина уже получает полную ширину (`definite_w = avail_w`),
                 // и max-content не нужен: обычный путь корректен.
-                let is_head = !root
-                    && !stretch_w
-                    && matches!(style.width, Size::Auto)
-                    && (is_heading(vnode) || is_text_container(vnode));
+                let is_shrink_to_fit = !root && !stretch_w && matches!(style.width, Size::Auto);
                 // Контентная область, которую узел отдаёт детям под проценты:
                 // собственный определённый размер минус внутренние отступы.
-                // Для заголовка с авто-шириной — ширина не ограничена, чтобы внутренний
-                // `width=100%` текст измерялся при intrinsic-размере (не `Infinity`).
-                let measure_content = if is_head {
+                // Для shrink-to-fit контейнера (авто-ширина) — ширина не
+                // ограничена, чтобы внутренний `width=100%` текст измерялся при
+                // intrinsic-размере (не `Infinity`).
+                let measure_content = if is_shrink_to_fit {
                     ContentBox {
                         left: flow_x + inset.left,
                         top: flow_y + inset.top,
@@ -451,12 +455,13 @@ impl super::base::Layout {
                         continue;
                     }
                     any_flow = true;
-                    // Для заголовка: копируем ребёнка и сбрасываем `width` в `Auto`,
-                    // чтобы внутренний текст (`width=100%`) измерялся при своей
-                    // intrinsic-ширине, а не растягивался до `Infinity`. Копия
-                    // временная: в дереве остаётся исходный `Percent(100%)`, который
-                    // мы растянем на итоговую ширину в блоке ниже.
-                    let (child_w, child_h) = if is_head {
+                    // Для shrink-to-fit контейнера: копируем ребёнка и сбрасываем
+                    // `width` в `Auto`, чтобы внутренний текст (`width=100%`)
+                    // измерялся при своей intrinsic-ширине (max-content), а не
+                    // растягивался до `Infinity`. Копия временная: в дереве
+                    // остаётся исходный `Percent(100%)`, который мы растянем на
+                    // итоговую ширину в блоке ниже.
+                    let (child_w, child_h) = if is_shrink_to_fit {
                         let mut copy = child.clone();
                         copy.style.width = Size::Auto;
                         let ctx = FlowContext {
@@ -609,12 +614,12 @@ impl super::base::Layout {
                         }
                     }
                 }
-                // Заголовок `h1`–`h5` с авто-шириной: ширина по max-content
-                // (аналог кнопки) — `content_w` уже посчитан по intrinsic-размерам
-                // детей, выложенных в безлимитной ширине выше. Явная ширина или
-                // процент — обычный путь; у заголовка они совпадают (100% → тот же
-                // max-content, потому что дети измерялись в Infinity).
-                let w = if is_head {
+                // Ширина по max-content: `content_w` уже посчитан по
+                // intrinsic-размерам детей, выложенных в безлимитной ширине выше.
+                // Явная ширина или процент — обычный путь; для авто-ширины они
+                // совпадают (100% → тот же max-content, потому что дети измерялись
+                // в Infinity).
+                let w = if is_shrink_to_fit {
                     if let Some(fw) = flow.forced_w {
                         fw
                     } else {
@@ -638,7 +643,7 @@ impl super::base::Layout {
                 });
                 self.nodes[index].rect = Rect::new(flow_x, flow_y, w, h);
                 let content = ContentBox::from_rect(self.nodes[index].rect, inset);
-                if is_head {
+                if is_shrink_to_fit {
                     // Заголовок / текстовый контейнер с авто-шириной: дети
                     // выкладывались в безлимитной content box на нулевой базе;
                     // пересаживаем их целиком в итоговый (расширенный) content
