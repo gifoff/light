@@ -8,7 +8,7 @@ use crate::window::font::FontMetrics;
 use crate::window::paint::forms::Interaction;
 use crate::window::paint::render;
 use light_vdom::layout::{Layout, TextMetrics};
-use light_vdom::{NodeKind, Style, VElement};
+use light_vdom::{Edges, NodeKind, Position, Size, Style, VElement};
 
 /// Метрики заглушка: знак шириной 8px, высота строки 16px.
 struct Stub;
@@ -71,6 +71,91 @@ fn rendered_buffer_is_not_empty() {
     assert!(
         pixels.iter().any(|&b| b != 0),
         "rendered buffer is all-zero — font load silently skipped or render did nothing"
+    );
+}
+
+/// Canary (DEFECT A2): абсолютный контейнер с авто-шириной (как <dialog>)
+/// раскладывается по max-content детей, и его тело — колонка с текстом
+/// `width=100%` и кнопкой — занимает положительную ширину. До фикса тело было
+/// `w=0`, текст клипился по нулевой ширине, и в области под заголовком
+/// рисовалось ноль пикселей (до фикса текст шёл по одному символу в строку).
+#[test]
+fn absolute_container_auto_width_body_paints_below_title() {
+    let title = VElement::leaf(
+        "title",
+        NodeKind::Text {
+            content: "Short".into(),
+        },
+    );
+    let body_text = VElement::leaf(
+        "body-text",
+        NodeKind::Text {
+            content: "A long piece of dialog text that wraps across the body".into(),
+        },
+    )
+    .with_style(Style {
+        width: Size::Percent(100.0),
+        ..Style::default()
+    });
+    let btn = VElement::container(
+        "btn",
+        NodeKind::Button {
+            disabled: false,
+            button_type: light_vdom::ButtonType::Button,
+        },
+        vec![VElement::leaf(
+            "btn-text",
+            NodeKind::Text {
+                content: "OK".into(),
+            },
+        )],
+    );
+    let body =
+        VElement::container("body", NodeKind::Column, vec![body_text, btn]).with_style(Style {
+            padding: Edges::all(10.0),
+            ..Style::default()
+        });
+    let dialog = VElement::container("dialog", NodeKind::Custom("dialog"), vec![title, body])
+        .with_style(Style {
+            position: Position::Absolute,
+            width: Size::Auto,
+            height: Size::Auto,
+            padding: Edges::all(16.0),
+            border_size: 2.0,
+            abs_left: 50.0,
+            abs_top: 50.0,
+            ..Style::default()
+        });
+    let root = VElement::container("root", NodeKind::Window, vec![dialog]);
+
+    let layout = Layout::build(&root, (480.0, 320.0), &Stub);
+    // Тело должно иметь положительную ширину (до фикса было w=0).
+    let body_rect = layout.rect_of("body").unwrap();
+    assert!(
+        body_rect.w > 0.0,
+        "body width should be > 0, got {}",
+        body_rect.w
+    );
+
+    let pixels = render_tree(&root, 480, 320);
+
+    // Под заголовком, в теле, должно быть хотя бы одно непустое место
+    // (текст/кнопка). До фикса тело было w=0 и рисовало ноль пикселей.
+    let x0 = body_rect.x.floor() as u32;
+    let x1 = (body_rect.x + body_rect.w).ceil() as u32;
+    let y0 = body_rect.y.floor() as u32;
+    let y1 = (body_rect.y + body_rect.h).ceil() as u32;
+    let mut non_bg = 0usize;
+    for y in y0..y1.min(320) {
+        for x in x0..x1.min(480) {
+            if pixel(&pixels, 480, x, y) != 0x000000FF {
+                non_bg += 1;
+            }
+        }
+    }
+    assert!(
+        non_bg > 0,
+        "body painted nothing below the title (non-bg pixels={non_bg}) — body width may be 0"
     );
 }
 
