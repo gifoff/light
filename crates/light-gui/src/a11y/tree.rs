@@ -1,11 +1,18 @@
 //! Построение дерева доступности ([`accesskit::TreeUpdate`]) из узлов Light.
 //!
 //! Обход выполняется в порядке DOM; каждый узел получает стабильный
-//! [`NodeId`], выведенный из пути [`VElement::key`], поэтому между
-//! перерисовками идентификаторы не меняются. Поддеревья с `aria-hidden="true"`
-//! или `visible="false"` в дерево не попадают.
+//! [`NodeId`], выведенный из **пути** узла (цепочка [`VElement::key`] от
+//! корня), поэтому между перерисовками идентификаторы не меняются. Поддеревья
+//! с `aria-hidden="true"` или `visible="false"` в дерево не попадают.
+//!
+//! Уникальность: два узла с одинаковым ключом (например, два `<progress>`, у
+//! которых в каждом поддерево ключи `progress`/`progress-fill`) получают
+//! разные [`NodeId`], потому что их пути различаются: либо родительский путь
+//! отличается, либо суффикс `#n` устраняет полное совпадение. Это исключает
+//! дублирующихся идентификаторов детей, из-за которых accesskit_consumer
+//! падает с `TreeUpdate includes duplicate child`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use accesskit::{Invalid, Node, NodeId, Role, Toggled, TreeId, TreeInfo, TreeUpdate};
@@ -16,11 +23,11 @@ use super::focus;
 use super::roles;
 use light_vdom::{NodeKind, VElement};
 
-/// Стабильный [`NodeId`] для пути узла `key`.
+/// Стабильный [`NodeId`] для **пути** узла (цепочка ключей от корня).
 ///
 /// Одинаковые пути получают один и тот же идентификатор на всё время работы
 /// приложения, что позволяет AccessKit обновлять дерево инкрементально.
-pub fn node_id_for_key(key: &str) -> NodeId {
+pub fn node_id_for_path(path: &str) -> NodeId {
     fn pool() -> &'static Mutex<Pool> {
         static POOL: OnceLock<Mutex<Pool>> = OnceLock::new();
         POOL.get_or_init(|| Mutex::new(Pool::default()))
@@ -28,12 +35,12 @@ pub fn node_id_for_key(key: &str) -> NodeId {
     let mut pool = pool()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(id) = pool.ids.get(key) {
+    if let Some(id) = pool.ids.get(path) {
         return NodeId(*id);
     }
     pool.next += 1;
     let id = pool.next;
-    pool.ids.insert(key.to_owned(), id);
+    pool.ids.insert(path.to_owned(), id);
     NodeId(id)
 }
 
@@ -43,39 +50,132 @@ struct Pool {
     next: u64,
 }
 
+/// Финальный путь узла: путь родителя + `/` + ключ (для корня — его ключ).
+///
+/// Если базовый путь уже занят другим узлом в рамках текущего построения,
+/// дописывается суффикс `#n` (`n` — порядковый номер дубля), чтобы два узла с
+/// одинаковым ключом получили разные пути. Суффикс подбирается по набору,
+/// заполненному за текущее построение, поэтому пути (и, значит, [`NodeId`])
+/// детерминированы и стабильны от кадра к кадру.
+fn final_path(parent_path: Option<&str>, key: &str, used: &mut HashSet<String>) -> String {
+    let base = match parent_path {
+        None => key.to_owned(),
+        Some(parent) => format!("{parent}/{key}"),
+    };
+    if !used.contains(&base) {
+        used.insert(base.clone());
+        return base;
+    }
+    let mut n = 1;
+    loop {
+        let candidate = format!("{base}#{n}");
+        if !used.contains(&candidate) {
+            used.insert(candidate.clone());
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// Ключ узла по идентификатору AccessKit (обратный поиск).
 ///
 /// Используется оконным бэкендом, чтобы сопоставить [`accesskit::ActionRequest`]
 /// с узлом виртуального дерева. Возвращает `None`, если узел не найден.
 pub fn find_key_for_node_id(root: &VElement, id: NodeId) -> Option<&'static str> {
-    if node_id_for_key(root.key) == id {
-        return Some(root.key);
+    let mut used = HashSet::new();
+    find_key_for_node_id_inner(root, None, id, &mut used)
+}
+
+fn find_key_for_node_id_inner(
+    element: &VElement,
+    parent_path: Option<&str>,
+    id: NodeId,
+    used: &mut HashSet<String>,
+) -> Option<&'static str> {
+    let path = final_path(parent_path, element.key, used);
+    if node_id_for_path(&path) == id {
+        return Some(element.key);
     }
-    root.children
-        .iter()
-        .find_map(|child| find_key_for_node_id(child, id))
+    for child in &element.children {
+        if focus::is_hidden(child) {
+            continue;
+        }
+        if let Some(key) = find_key_for_node_id_inner(child, Some(&path), id, used) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// [`NodeId`] первого узла в DOM-порядке с указанным ключом.
+///
+/// При дублировании ключей (например, два `<progress>`) возвращается узел,
+/// встречающийся первым в обходе в глубину — согласованно с назначением путей
+/// при построении дерева. Скрытые узлы не учитываются.
+pub fn node_id_for_key_in_tree(root: &VElement, key: &str) -> Option<NodeId> {
+    let mut used = HashSet::new();
+    node_id_for_key_in_tree_inner(root, None, key, &mut used)
+}
+
+fn node_id_for_key_in_tree_inner(
+    element: &VElement,
+    parent_path: Option<&str>,
+    key: &str,
+    used: &mut HashSet<String>,
+) -> Option<NodeId> {
+    let path = final_path(parent_path, element.key, used);
+    if element.key == key {
+        return Some(node_id_for_path(&path));
+    }
+    for child in &element.children {
+        if focus::is_hidden(child) {
+            continue;
+        }
+        if let Some(id) = node_id_for_key_in_tree_inner(child, Some(&path), key, used) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Строит [`TreeUpdate`] для поддерева `root`.
 ///
-/// `focused_key` — путь узла, который должен быть помечен как находящийся
-/// в фокусе. Если ключ не задан или узел не найден, фокус получает первый
-/// узел по правилам [`focus::initial_focus`] (наименьший положительный
-/// `tabindex`, иначе первый tabbable в DOM-порядке), а при отсутствии
-/// tabbable-узлов — корень.
+/// `focused_key` — ключ узла, который должен быть помечен как находящийся в
+/// фокусе. Если ключ не задан или узел не найден, фокус получает первый узел по
+/// правилам [`focus::initial_focus`] (наименьший положительный `tabindex`,
+/// иначе первый tabbable в DOM-порядке), а при отсутствии tabbable-узлов —
+/// корень. При дублировании ключей в фокус попадает первый в DOM-порядке.
 pub fn build_update(root: &VElement, focused_key: Option<&str>) -> TreeUpdate {
-    let mut id_map: HashMap<&str, NodeId> = HashMap::new();
-    collect_ids(root, &mut id_map);
+    // Первый проход: атрибуты `id` → [`NodeId`] для разрешения
+    // `aria-labelledby`/`aria-describedby`.
+    let mut id_map: HashMap<String, NodeId> = HashMap::new();
+    {
+        let mut used = HashSet::new();
+        collect_ids(root, None, &mut id_map, &mut used);
+    }
 
+    // Второй проход: построение узлов. Путь и [`NodeId`] каждого узла
+    // вычисляются тем же детерминированным алгоритмом, что и в первом проходе,
+    // поэтому идентификаторы в `id_map` совпадают с идентификаторами узлов.
     let mut nodes: Vec<(NodeId, Node)> = Vec::new();
-    let root_id = build_subtree(root, &id_map, &mut nodes);
+    let mut id_info: HashMap<NodeId, (String, &'static str)> = HashMap::new();
+    let root_id = {
+        let mut used = HashSet::new();
+        build_subtree(root, None, &id_map, &mut used, &mut nodes, &mut id_info)
+    };
+
+    // Страховка от регрессии: дубли NodeId или повторное появление одного и
+    // того же ребёнка у двух родителей ломают accesskit_consumer
+    // (`TreeUpdate includes duplicate child`).
+    if let Some(problem) = find_tree_consistency_problem(&nodes, &id_info) {
+        debug_assert!(false, "{problem}");
+    }
+
     let focus = focused_key
-        .map(node_id_for_key)
-        .filter(|id| nodes.iter().any(|(node, _)| node == id))
+        .and_then(|key| node_id_for_key_in_tree(root, key))
         .or_else(|| {
             focus::initial_focus(root)
-                .map(|element| node_id_for_key(element.key))
-                .filter(|id| nodes.iter().any(|(node, _)| node == id))
+                .and_then(|element| node_id_for_key_in_tree(root, element.key))
         })
         .unwrap_or(root_id);
 
@@ -87,37 +187,102 @@ pub fn build_update(root: &VElement, focused_key: Option<&str>) -> TreeUpdate {
     }
 }
 
-fn collect_ids<'a>(element: &'a VElement, out: &mut HashMap<&'a str, NodeId>) {
+fn collect_ids(
+    element: &VElement,
+    parent_path: Option<&str>,
+    out: &mut HashMap<String, NodeId>,
+    used: &mut HashSet<String>,
+) {
+    let path = final_path(parent_path, element.key, used);
     if let Some(id) = element.attr("id")
         && !id.is_empty()
     {
-        out.entry(id)
-            .or_insert_with(|| node_id_for_key(element.key));
+        out.entry(id.to_owned())
+            .or_insert_with(|| node_id_for_path(&path));
     }
     for child in &element.children {
-        collect_ids(child, out);
+        if focus::is_hidden(child) {
+            continue;
+        }
+        collect_ids(child, Some(&path), out, used);
     }
 }
 
-fn build_subtree<'a>(
-    element: &'a VElement,
-    id_map: &HashMap<&'a str, NodeId>,
+fn build_subtree(
+    element: &VElement,
+    parent_path: Option<&str>,
+    id_map: &HashMap<String, NodeId>,
+    used: &mut HashSet<String>,
     nodes: &mut Vec<(NodeId, Node)>,
+    id_info: &mut HashMap<NodeId, (String, &'static str)>,
 ) -> NodeId {
+    let path = final_path(parent_path, element.key, used);
+    let id = node_id_for_path(&path);
+    id_info.insert(id, (path.clone(), element.key));
     let mut child_ids = Vec::new();
     for child in &element.children {
         if focus::is_hidden(child) {
             continue;
         }
-        child_ids.push(build_subtree(child, id_map, nodes));
+        child_ids.push(build_subtree(
+            child,
+            Some(&path),
+            id_map,
+            used,
+            nodes,
+            id_info,
+        ));
     }
-    let id = node_id_for_key(element.key);
     let node = build_node(element, id_map, child_ids);
     nodes.push((id, node));
     id
 }
 
-fn build_node(element: &VElement, id_map: &HashMap<&str, NodeId>, children: Vec<NodeId>) -> Node {
+/// Возвращает описание первого нарушения целостности дерева: дублирующийся
+/// [`NodeId`] в плоском списке узлов или один и тот же идентификатор сына у
+/// двух разных родителей. Возвращает `None`, если нарушений нет.
+///
+/// Путь-идентификаторы гарантируют уникальность, поэтому функция служит
+/// страховкой от регрессии. Сообщения включают ключ и путь проблемного узла.
+fn find_tree_consistency_problem(
+    nodes: &[(NodeId, Node)],
+    id_info: &HashMap<NodeId, (String, &'static str)>,
+) -> Option<String> {
+    // 1) Уникальные NodeId в плоском списке узлов.
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    for (id, _) in nodes {
+        if !seen.insert(*id) {
+            let desc = id_info
+                .get(id)
+                .map(|(path, key)| format!("key={key:?}, path={path:?}"))
+                .unwrap_or_default();
+            return Some(format!("duplicate NodeId {id:?} in tree ({desc})"));
+        }
+    }
+    // 2) Ни один идентификатор сына не встречается у двух разных родителей.
+    let mut child_parents: HashMap<NodeId, (String, &'static str)> = HashMap::new();
+    for (id, node) in nodes {
+        let (p_path, p_key) = match id_info.get(id) {
+            Some((p, k)) => (p, k),
+            None => continue,
+        };
+        for child_id in node.children() {
+            if let Some((prev_path, prev_key)) = child_parents.get(child_id) {
+                let desc = id_info
+                    .get(child_id)
+                    .map(|(path, key)| format!("key={key:?}, path={path:?}"))
+                    .unwrap_or_default();
+                return Some(format!(
+                    "duplicate child NodeId {child_id:?} ({desc}) under parents (key={prev_key:?}, path={prev_path:?}) and (key={p_key:?}, path={p_path:?})"
+                ));
+            }
+            child_parents.insert(*child_id, (p_path.clone(), p_key));
+        }
+    }
+    None
+}
+
+fn build_node(element: &VElement, id_map: &HashMap<String, NodeId>, children: Vec<NodeId>) -> Node {
     let role = roles::role_for(element);
     let mut node = Node::new(role);
     apply_label(&mut node, element, id_map);
@@ -134,7 +299,7 @@ fn build_node(element: &VElement, id_map: &HashMap<&str, NodeId>, children: Vec<
     node
 }
 
-fn apply_label(node: &mut Node, element: &VElement, id_map: &HashMap<&str, NodeId>) {
+fn apply_label(node: &mut Node, element: &VElement, id_map: &HashMap<String, NodeId>) {
     if let Some(label) = element.attr("aria-label") {
         if !label.is_empty() {
             node.set_label(label);
@@ -150,7 +315,7 @@ fn apply_label(node: &mut Node, element: &VElement, id_map: &HashMap<&str, NodeI
     }
 }
 
-fn apply_description(node: &mut Node, element: &VElement, id_map: &HashMap<&str, NodeId>) {
+fn apply_description(node: &mut Node, element: &VElement, id_map: &HashMap<String, NodeId>) {
     if let Some(ids) = resolve_refs(element.attr("aria-describedby"), id_map) {
         node.set_described_by(ids);
     }
@@ -244,7 +409,7 @@ fn parse_f64(value: &str) -> Option<f64> {
     value.trim().parse().ok()
 }
 
-fn resolve_refs(value: Option<&str>, id_map: &HashMap<&str, NodeId>) -> Option<Vec<NodeId>> {
+fn resolve_refs(value: Option<&str>, id_map: &HashMap<String, NodeId>) -> Option<Vec<NodeId>> {
     let ids: Vec<NodeId> = value?
         .split_whitespace()
         .filter_map(|id| id_map.get(id).copied())
@@ -402,7 +567,7 @@ mod tests {
 
         let update = build_update(&root, None);
         let text_input = find(&update, Role::TextInput).expect("text input");
-        let label_id = node_id_for_key("lbl");
+        let label_id = node_id_for_path("/lbl");
         assert_eq!(text_input.labelled_by(), &[label_id]);
     }
 
@@ -448,7 +613,7 @@ mod tests {
         )
         .with_tag("div");
         let update = build_update(&root, Some("b"));
-        assert_eq!(update.focus, node_id_for_key("b"));
+        assert_eq!(update.focus, node_id_for_path("/b"));
     }
 
     #[test]
@@ -481,7 +646,10 @@ mod tests {
     fn reverse_lookup_finds_key_by_node_id() {
         let root =
             VElement::container("", NodeKind::Column, vec![button("b", "OK")]).with_tag("div");
-        assert_eq!(find_key_for_node_id(&root, node_id_for_key("b")), Some("b"));
+        assert_eq!(
+            find_key_for_node_id(&root, node_id_for_path("/b")),
+            Some("b")
+        );
         assert_eq!(find_key_for_node_id(&root, NodeId(9_999_999)), None);
     }
 }
