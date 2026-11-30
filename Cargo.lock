@@ -2414,6 +2414,7 @@ version = "0.21.0-alpha.1"
 dependencies = [
  "ab_glyph",
  "accesskit",
+ "accesskit_consumer",
  "accesskit_winit",
  "base64 0.22.1",
  "futures",

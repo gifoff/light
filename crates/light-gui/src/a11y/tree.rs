@@ -481,6 +481,7 @@ fn should_derive_label_from_children(role: Role) -> bool {
 mod tests {
     use super::*;
     use accesskit::{NodeId, Role};
+    use accesskit_consumer::Tree;
     use light_vdom::{NodeKind, VElement};
 
     fn text(key: &'static str, content: &str) -> VElement {
@@ -651,5 +652,118 @@ mod tests {
             Some("b")
         );
         assert_eq!(find_key_for_node_id(&root, NodeId(9_999_999)), None);
+    }
+
+    // ==== Регрессионные тесты FIX11 (A4, 0.21.0): NodeId из пути ====
+
+    /// `<progress>` из light-fw-ui: корень с ключом `"progress"` и fill-листа
+    /// с ключом `"progress-fill"`.
+    fn progress() -> VElement {
+        let fill = VElement::leaf("progress-fill", NodeKind::Column);
+        VElement::container("progress", NodeKind::Column, vec![fill]).with_tag("progress")
+    }
+
+    /// Все NodeId в плоском списке узлов уникальны.
+    fn assert_ids_unique(update: &TreeUpdate) {
+        let ids: Vec<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "duplicate NodeIds in tree");
+    }
+
+    /// Ни один идентификатор сына не встречается у двух разных родителей.
+    fn assert_child_ids_unique(update: &TreeUpdate) {
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        for (_, node) in &update.nodes {
+            for child in node.children() {
+                assert!(
+                    seen.insert(*child),
+                    "child id appears under two different parents"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_progress_widgets_get_distinct_ids() {
+        // Два `<progress>`: в каждом поддерево ключи "progress" +
+        // "progress-fill". Раньше оба fill получали один NodeId и
+        // accesskit_consumer падал `TreeUpdate includes duplicate child`.
+        let root =
+            VElement::container("", NodeKind::Column, vec![progress(), progress()]).with_tag("div");
+        let update = build_update(&root, None);
+
+        assert_ids_unique(&update);
+        assert_child_ids_unique(&update);
+
+        // Второй progress (и его fill) получают суффикс "#1" в пути.
+        // Путь относительно корня: `""` → `/progress` и т. д.
+        let ids: Vec<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&node_id_for_path("/progress")));
+        assert!(ids.contains(&node_id_for_path("/progress#1")));
+        assert!(ids.contains(&node_id_for_path("/progress/progress-fill")));
+        assert!(ids.contains(&node_id_for_path("/progress#1/progress-fill")));
+
+        // accesskit_consumer принимает обновление без паники.
+        let _tree = Tree::new(update, true);
+    }
+
+    #[test]
+    fn empty_key_root_with_toast_container() {
+        // Тост-контейнер (light-fw-ui): корень с ключом `""`, внутри —
+        // два leaf'а с ключом `"toast"`.
+        let toast = |text: &str| {
+            VElement::leaf(
+                "toast",
+                NodeKind::Text {
+                    content: text.to_owned(),
+                },
+            )
+        };
+        let container =
+            VElement::container("", NodeKind::Column, vec![toast("first"), toast("second")])
+                .with_tag("div");
+        let root = VElement::container("", NodeKind::Column, vec![container]).with_tag("div");
+        let update = build_update(&root, None);
+
+        assert_ids_unique(&update);
+        assert_child_ids_unique(&update);
+
+        // Тост-контейнер существует как отдельный узел (не сливается с корнем).
+        let root_id = update.tree.as_ref().expect("tree info").root;
+        let (_, root_node) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == root_id)
+            .expect("root node");
+        assert_eq!(root_node.children().len(), 1);
+        let container_id = root_node.children()[0];
+        let (_, container_node) = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == container_id)
+            .expect("container node");
+        assert_eq!(container_node.children().len(), 2);
+        assert_ne!(root_id, container_id);
+
+        let _tree = Tree::new(update, true);
+    }
+
+    #[test]
+    fn focus_resolves_duplicate_key_to_first_in_dom_order() {
+        let root =
+            VElement::container("", NodeKind::Column, vec![progress(), progress()]).with_tag("div");
+
+        // Явный фокус на дублирующийся ключ — первый по DOM-порядку.
+        let update = build_update(&root, Some("progress"));
+        assert_eq!(update.focus, node_id_for_path("/progress"));
+
+        let update = build_update(&root, Some("progress-fill"));
+        assert_eq!(update.focus, node_id_for_path("/progress/progress-fill"));
+
+        // Неизвестный ключ — откат к initial_focus; tabbable нет, значит корень.
+        let update = build_update(&root, Some("no-such-key"));
+        assert_eq!(update.focus, node_id_for_path(""));
     }
 }
