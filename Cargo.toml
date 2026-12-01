@@ -38,9 +38,10 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/gifoff/light"
 rust-version = "1.95"
 
-[workspace.lints.cargo]
 # light, light-render-cpu, light-render-gpu будут использованы на этапах 4+.
-unused_workspace_dependencies = "allow"
+# allow unused_workspace_dependencies был nightly-only, убран из-за
+# manifest-warnings на stable.
+[workspace.lints]
 
 [workspace.dependencies]
 winit = "0.30"
