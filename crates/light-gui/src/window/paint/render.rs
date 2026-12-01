@@ -11,8 +11,12 @@ use super::forms::draw_radio;
 use super::forms::select_popup;
 use super::forms::{Interaction, draw_field_required, draw_focus_ring, mark_disabled_text};
 use super::menu::ellipsized;
-use super::selects::{draw_grip, draw_select, draw_select_popup, render_field};
-use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP, FONT_SIZE, Layout, Rect};
+use super::selects::{draw_grip, render_field};
+#[cfg(feature = "elements-select")]
+use super::selects::{draw_select, draw_select_popup};
+#[cfg(any(feature = "elements-checkbox", feature = "elements-radio"))]
+use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP};
+use light_vdom::layout::{FONT_SIZE, Layout, Rect};
 
 use super::*;
 use crate::window::font::measure;

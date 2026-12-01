@@ -42,8 +42,14 @@ pub const SELECTION_BG: u32 = rgb(0xB6, 0xD4, 0xFE);
 /// Индикатор изменения размера поля.
 pub const RESIZE_GRIP: u32 = rgb(0x9A, 0xA2, 0xAE);
 /// Заливка флажка/переключателя.
+#[cfg(any(feature = "elements-checkbox", feature = "elements-radio"))]
 pub const FORM_BG: u32 = rgb(0xFF, 0xFF, 0xFF);
 /// Акцент флажка/переключателя/списка.
+#[cfg(any(
+    feature = "elements-checkbox",
+    feature = "elements-radio",
+    feature = "elements-select"
+))]
 pub const FORM_ACCENT: u32 = rgb(0x3B, 0x82, 0xF6);
 /// Рамка поля, не прошедшего валидацию.
 pub const FIELD_INVALID: u32 = rgb(0xD9, 0x53, 0x4F);
