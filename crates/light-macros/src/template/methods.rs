@@ -142,6 +142,7 @@ pub(super) fn build_methods(
     //    - Checkbox: toggle (`!current`)
     //    - Radio: set value (из NodeKind::Radio.value)
     //    - Select: set value (из NodeKind::Select.value, из TextChange)
+    //    - TextField: set value (из TextChange)
     let dispatch_vmodel_method = if vmodel_bindings.is_empty() {
         quote! {}
     } else {
@@ -174,8 +175,14 @@ pub(super) fn build_methods(
                 }),
                 "string" => arms.push(quote! {
                     #field_str => {
-                        // Варианты NodeKind (Radio, Select) всегда существуют;
-                        // если элемент не построен, матч не сработает.
+                        // Варианты NodeKind (TextField, Radio, Select) всегда
+                        // существуют; если элемент не построен, матч не сработает.
+                        if let ::light_fw::vdom::NodeKind::TextField { .. } = &__node.kind {
+                            if let ::light_fw::vdom::Event::TextChange(__val) = __event {
+                                self.#setter(__val.clone());
+                            }
+                            return true;
+                        }
                         if let ::light_fw::vdom::NodeKind::Radio { value, .. } = &__node.kind {
                             self.#setter(value.clone());
                             return true;

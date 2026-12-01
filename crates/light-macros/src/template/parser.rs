@@ -162,7 +162,8 @@ pub(super) struct Generator {
     pub(super) mouse_handlers: Vec<(String, TokenStream)>,
     /// Привязки v-model для runtime-writeback: (имя поля, тип поля, значение radio).
     /// Checkbox → (field, "bool", None); Radio → (field, "string", Some(value));
-    /// Select → (field, "string", None). Используется в `dispatch_vmodel`,
-    /// который обходит runtime-дерево по ключу и записывает новое значение.
+    /// Select → (field, "string", None); Text/Password → (field, "string", None).
+    /// Используется в `dispatch_vmodel`, который обходит runtime-дерево по ключу
+    /// и записывает новое значение.
     pub(super) vmodel_bindings: Vec<(String, String, Option<String>)>,
 }
