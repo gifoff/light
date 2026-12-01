@@ -53,6 +53,6 @@ elements = ["datepicker"]
 name = "light-fw-ui"
 kind = "widget"
 display-name = "UI Widgets"
-version = "0.21.0-alpha.1"
+version = "0.21.0-alpha.2"
 core = "^0.21"
 elements = ["tooltip", "toast-container", "dialog", "progress"]

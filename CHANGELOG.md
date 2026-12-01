@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.21.0-alpha.2] - 2026-12-01
+
 ### Fixed
 
 - **vdom**: `v-if="false"` теперь **пропускает** узел, а не прерывает
@@ -44,6 +46,23 @@
 - **gui/a11y (NodeId)**: `NodeId` теперь выводится из пути элемента, поэтому
   дублирующие ключи виджетов перестают конфликтовать (регресс: два
   progress, два toast, empty-key корень).
+- **macros (v-model)**: `dispatch_vmodel` теперь обрабатывает `TextField` —
+  ввод текста в `<text>` в режиме runtime-templates записывает значение в
+  reactive-поле (через `data-v-model`); простые пути (без точек), вложенные
+  пути продолжают обрабатываться статическими ветками `dispatch`. Тест:
+  `runtime_textfield.rs` (3 теста).
+- **cli (check)**: `titlebar` добавлен в `STANDARD_TAGS` — стандартные
+  шаблоны (counter/todo/calculator) теперь проходят `light check --strict`
+  без «неизвестный тег titlebar». Тест:
+  `standard_tags_include_image_and_core_virtual_tags`.
+- **gui (paint)**: код отрисовки форм (checkbox/radio/select) гейтится за
+  фичами элементов (`elements-checkbox` / `elements-radio` /
+  `elements-select`) — при минимальном наборе фич `light-gui` исчезают
+  предупреждения dead-code / unused-import; поведение при `--all-features`
+  не изменено.
+- **workspace**: удалена nightly-only таблица `[workspace.lints.cargo]`
+  (давала предупреждение `unused manifest key lints.cargo` на stable);
+  заменена пустой таблицей `[workspace.lints]`.
 
 ### Added
 
@@ -96,6 +115,11 @@
   не баг фреймворка — реальное наведение мышью работает корректно. Обход:
   программный вызов обработчика через `light devtools click`. Задокументировано
   в `docs/guide.md` и `docs/TODO_TESTS.md` (цель — 0.22.0).
+- **cli (search/add)**: `light search` и `light add` показывают последнюю
+  **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
+  pre-release. Alpha-компоненты подключаются через `light init`
+  (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
+  Показ pre-release в search/add — флаг `--pre`, цель 0.22.0.
 
 ### Docs (E2E 0.21.0)
 
