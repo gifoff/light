@@ -218,7 +218,7 @@ light search light-fw --json       # JSON для скриптов
 > **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
 > pre-release. Alpha-компоненты подключаются через `light init`
 > (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
-> Показ pre-release в search/add — флаг `--pre`, цель 0.22.0.
+> Показ pre-release в search/add — флаг `--pre`, цель 0.23.0.
 
 ### `light vendor [ПУТЬ] [--dry-run] [--offline]`
 

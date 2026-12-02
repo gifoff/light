@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Майлстоун 0.21.0 переименован** в «UI Foundation: Widgets & Overlays»:
+  CSS-скоуп (каскады, внешние `.css`, `<icon>`) выделен в отдельный релиз
+  **0.22.0 — CSS Foundation & Icons**; Data & Metrics и quick wins
+  (`--pre`, `{{}}`, semver-матчер) сдвинуты на **0.23.0** (см. `docs/ROADMAP.md`).
+
+### Docs
+
+- `docs/guide.md`: `SET_STATE` описан как рабочий (через `inject_state`),
+  сняты устаревшие ограничения `find` (статическое дерево) и
+  `move`/`move-leave` (runtime-templates) — оба работают с 0.21.0.
+- `docs/ROADMAP.md`: версии 0.21/0.22/0.23 приведены в соответствие
+  с фактическим скоупом; этапы Strangler Fig (0.20.0) отмечены выполненными.
+- `docs/TODO_TESTS.md`: T2/T3/T4 помечены выполненными, T10 — закрыт
+  синхронизацией фикстуры с ядром 0.21.
+
 ## [0.21.0-alpha.2] - 2026-12-02
 
 ### Fixed
@@ -114,25 +131,19 @@
 
 ### Known limitations
 
-- **devtools**: `light devtools move` / `move-leave` могут возвращать
-  `ok:false` для элементов с `@mouseenter`/`@mouseleave` при включённой
-  фиче `runtime-templates`: команды диспетчируют событие по статическому
-  дереву, а runtime-хэндлеры живут в динамическом. Ограничение инструмента,
-  не баг фреймворка — реальное наведение мышью работает корректно. Обход:
-  программный вызов обработчика через `light devtools click`. Задокументировано
-  в `docs/guide.md` и `docs/TODO_TESTS.md` (цель — 0.22.0).
 - **cli (search/add)**: `light search` и `light add` показывают последнюю
   **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
   pre-release. Alpha-компоненты подключаются через `light init`
   (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
-  Показ pre-release в search/add — флаг `--pre`, цель 0.22.0.
+  Показ pre-release в search/add — флаг `--pre`, цель 0.23.0.
 
 ### Docs (E2E 0.21.0)
 
-- docs/guide.md: примечания об ограничениях `light devtools move`
-  (runtime-templates) и `find` (статическое дерево) в разделе DevTools.
-- docs/TODO_TESTS.md: запись про известное ограничение `move` как
-  known issue для 0.22.0.
+- docs/guide.md: раздел DevTools приведён к фактическому поведению —
+  `SET_STATE` работает через `inject_state`, `find` ищет по runtime-дереву,
+  `move`/`move-leave` работают с `runtime-templates` (см. `[Unreleased]`).
+- docs/TODO_TESTS.md: T2/T3/T4 закрыты, T10 — фикстура синхронизирована
+  с ядром 0.21.
 
 <!-- Этап 6: Modularity-буллеты этапов 1 и 4 перенесены в [0.20.0] выше. -->
 

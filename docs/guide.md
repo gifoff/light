@@ -1996,7 +1996,7 @@ Hot-reload сохраняет артефакты сборки в `target/hot-bui
 | `SNAPSHOT\n` | JSON + `\n` (или `null\n`) | Последний снимок состояния UI. |
 | `PING\n` | `PONG\n` | Проверка живости сервера. |
 | `CLICK <key>\n` | `ok\n` | Симулирует клик по элементу с ключом `key` (вызывает `Component::dispatch(key, Event::Click)` в UI-потоке при ближайшей перерисовке). |
-| `SET_STATE <field> <json>\n` | `not supported yet\n` | Заглушка: прямая запись в реактивные поля пока не реализована. |
+| `SET_STATE <field> <json>\n` | `ok:true\n` / `ok:false\n` / `timeout\n` / `missing field\n` / `invalid json\n` | Записывает реактивное поле через `Component::inject_state` (с 0.21.0). `ok:false` — активного окна нет, `timeout` — UI не ответил за 1 с. |
 | `SAVE_STATE\n` | `ok\n` / `error\n` | Сохраняет `.light/state.json` (снимок реактивных полей). |
 | `RELOAD_TEMPLATE\n` | `ok\n` / `error\n` | Перезагружает HTML-шаблон без пересборки бинарника. |
 | `SAVE_ALL\n` | `ok\n` / `error\n` / `timeout\n` | Graceful save: `.light/state.json` + принудительная запись `.light/window.json` (обходит debounce). Используется supervisor'ом перед kill при hot-swap. |
@@ -2022,10 +2022,9 @@ light devtools layout                   # плоская раскладка с r
 light devtools find --tag button --text "+1"      # найти элемент → ключ + rect
 light devtools find --attr class=btn              # поиск по атрибуту
 
-# ⚠️ `find` ищет в основном статическом (до-рендер) дереве. С включённой
-# фичей `runtime-templates` элементы, созданные динамически (`v-if`,
-# `<template>`), могут не находиться — используйте `tree` или `state`
-# для просмотра актуального дерева.
+# `find` ищет по runtime-дереву (результат `render()` компонента), поэтому
+# находит и элементы, созданные динамически (`v-if`, `<template>`) с фичей
+# `runtime-templates` (с 0.21.0).
 
 # «потрогать» UI
 light devtools click --key 0.0.0        # клик по ключу узла
@@ -2041,7 +2040,11 @@ light devtools shot --path .shots       # сохранить PNG в катало
 Если приложение не запущено (порт никто не слушает), CLI выводит понятную ошибку
 `Приложение не запущено (порт 9229)` и не падает.
 
-> ⚠️ **Ограничение:** Команда `light devtools move` может возвращать `ok:false` для элементов с `@mouseenter`/`@mouseleave`, если используется фича `runtime-templates`. В этом случае используйте `light devtools click` (клик) для программного вызова обработчика, либо тестируйте наведение вручную.
+> **`move` / `move-leave`:** с 0.21.0 работают и с фичей `runtime-templates`:
+> если статический диспетчер не нашёл ключ, обработчик вызывается через
+> `invoke_handler`. Для элементов шаблона с обработчиком ключ в runtime-дереве —
+> **имя обработчика** (например, `show_tip`), а не позиционный `.0.1`; реальный
+> ключ всегда можно получить через `light devtools find` или `tree`.
 
 #### Сохранение скриншота
 

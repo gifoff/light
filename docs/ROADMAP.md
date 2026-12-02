@@ -132,32 +132,52 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
 - **Тестирование без окон**: Возможность запускать UI-компоненты в headless-режиме через `light test`.
 - [x] Этап 1: скелет 5 новых крейтов (light-reactivity, light-vdom,
       light-gui, light-render-cpu, light-render-gpu) + workspace + зависимости.
-- [ ] Этап 2: перенос реактивности (src/reactive/ → light-reactivity).
-- [ ] Этап 3: перенос VDOM + layout (vdom.rs, layout.rs, dom.rs → light-vdom).
-- [ ] Этап 4: перенос окна + a11y (window/, control.rs, a11y/ → light-gui).
-- [ ] Этап 5: перенос CPU-рендера (render/softbuffer.rs, window/paint.rs → light-render-cpu).
-- [ ] Этап 6: перенос GPU-рендера (render/wgpu.rs → light-render-gpu).
-- [ ] Этап 7: `light-fw` становится фасадом, `light-fw-core` помечен deprecated.
+- [x] Этап 2: перенос реактивности (src/reactive/ → light-reactivity).
+- [x] Этап 3: перенос VDOM + layout (vdom.rs, layout.rs, dom.rs → light-vdom).
+- [x] Этап 4: перенос окна + a11y (window/, control.rs, a11y/ → light-gui).
+- [x] Этап 5: перенос CPU-рендера (render/softbuffer.rs, window/paint.rs → light-render-cpu).
+- [x] Этап 6: перенос GPU-рендера (render/wgpu.rs → light-render-gpu).
+- [x] Этап 7: `light-fw` становится фасадом, `light-fw-core` помечен deprecated.
 
 ---
 
-## Версия 0.21.0 — UI Foundation (CSS и базовые виджеты)
+## Версия 0.21.0 (выполнено) — UI Foundation: Widgets & Overlays
 
-*Цель: сделать фреймворк пригодным для верстки сложных интерфейсов.*
+*Цель: базовые виджеты и оверлеи. CSS-скоуп перенесён в 0.22.0 — версия вышла
+без него, чтобы не задерживать виджеты.*
 
-- **CSS-каскады**: Поддержка стилей через классы (`.class`), каскадирование, приоритеты.
-- **Внешние стили**: Возможность подключения `.css` файлов.
-- **Базовые виджеты** (через Plugin API): Tooltip, Modal/Alert, ProgressBar, Toast.
-- **Иконки**: Компонент `<icon name="..." />`.
+- **Базовые виджеты** (через Plugin API): Tooltip, Toast, Dialog (Modal/Alert),
+  ProgressBar ✓.
+- **Оверлеи**: z-порядок, `pointer-events`, абсолютное позиционирование
+  `top/right/bottom/left`, форс-инвалидация toast/tooltip ✓.
+- **CLI/инфраструктура**: настраиваемый реестр, `light search --yes/--json`,
+  `init --headless`, `dev --detach`, единый `AGENTS.md` ✓.
 
 ---
 
-## Версия 0.22.0 — Data & Metrics (Таблицы и метрики)
+## Версия 0.22.0 — CSS Foundation & Icons
+
+*Цель: закрыть CSS-обещание 0.21.0 (перенесено, т.к. 0.21.0 вышел без CSS).*
+
+- **CSS-каскады**: `<style>`-блок и внешний `.css`; селекторы по стандартной
+  CSS-семантике (`tag`, `.class`, `#id`, составные, потомки/дети); каскад со
+  специфичностью; инлайн-атрибуты имеют приоритет; маппинг на существующий
+  `Style`; ошибки на неизвестные свойства.
+- **Внешние стили**: подключение `.css`, hot-reload в `light dev`.
+- **Иконки**: `<icon name="..." />`.
+- **Оба пути**: статический codegen (`light-macros`) и `runtime-templates`,
+  покрыты тестами.
+
+---
+
+## Версия 0.23.0 — Data & Metrics (Таблицы и метрики)
 
 - **Виджеты данных**: Table (виртуализированный скроллинг), List (динамические списки).
-- **Performance Metrics**: Сбор FPS, времени клика, Diff-а, Layout-а. Вывод в Web UI DevTools.
+- **Performance Metrics**: FPS, время клика, Diff, Layout; вывод в Web UI DevTools.
+- **Quick wins (перенесены из 0.22.0)**: `--pre` для `search`/`add`, нативная
+  интерполяция `{{}}`, настоящий semver в vdom-матчере (T17), T6/T7/D3.
 
-## Версия 0.23.0+ — Ecosystem & Cross-platform
+## Версия 0.24.0+ — Ecosystem & Cross-platform
 - **Кросс-компиляция**: CI-матрицы для сборки под Linux/Windows/macOS из любой ОС.
 - **Каталог компонентов**: Развитие `light search` и `light check`.
 

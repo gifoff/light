@@ -61,47 +61,36 @@ macOS-пути (`/System/Library/Fonts`, `/System/Library/Fonts/Supplemental`) �
 Отдельно от этого фикса тест `measure_excludes_line_gap` имел собственную
 латентную проблему (см. раздел выше) — она исправлена в `5cf9e12`.
 
-## `light devtools move` / `move-leave` не работают с runtime-templates (known issue, цель — 0.22.0) (2026-11-24)
+## `light devtools move` / `move-leave` с runtime-templates — ИСПРАВЛЕНО в 0.21.0 (2026-11-24, фикс `f34b4a2`)
 
-**Симптом:** при включённой фиче `runtime-templates` команды
-`light devtools move --key <k>` / `move-leave` возвращают `{ok:false}`
-для узлов с `@mouseenter`/`@mouseleave`, хотя обработчик в шаблоне есть
-и `light devtools state` показывает на узле `data-event="Mouseenter:…"`.
+**Было:** при фиче `runtime-templates` команды `light devtools move --key <k>` /
+`move-leave` возвращали `{ok:false}` для узлов с `@mouseenter`/`@mouseleave`:
+DevTools диспетчировал событие только по статическому дереву
+(`dispatch` / `dispatch_vmodel` / `dispatch_custom_event`), а runtime-обработчики
+живут в таблице `handlers` сгенерированного макроса.
 
-**Причина (диагностика, чтение исходников):** с `runtime-templates`
-маппинг `@mouseenter`/`@mouseleave` живёт только в runtime-дереве
-(`light-vdom/src/runtime/parse.rs:445–474` пишет `data-event`), а
-DevTools-команды диспетчируют событие через `component.dispatch`
-(`light-gui/src/window/devtools.rs:445–477`) → статические `#arms` +
-`dispatch_by_name` + `dispatch_vmodel` — без fallback'а на `invoke_handler`
-(`light-macros/src/template/methods.rs:82–127`), который реально работает
-с runtime-деревом. Реальное наведение мышью (окно) идёт через
-`WindowCommand::InvokeHandler` → `invoke_handler` и работает корректно —
-это ограничение именно DevTools-инструмента, не фреймворка.
+**Фикс (`f34b4a2`, `crates/light-gui/src/window/devtools.rs`):** в ветках
+`MoveEnter` (~стр. 450) и `MoveLeave` (~стр. 477) после трёх статических
+диспетчеров добавлен fallback
+`window.component.invoke_handler(&key, event.clone())`.
 
-**Обход для E2E/тестов:** программный вызов обработчика через кнопку
-`@click` (`light devtools click --key …`), либо ручное наведение.
+**Проверка:** ручной E2E (`light devtools move --key <имя_обработчика>` →
+`ok:true`, тултип появляется). Unit-теста нет — кандидат на регрессионный тест
+в `crates/light-gui` (приоритет низкий).
 
-**Предлагаемое исправление (0.22.0):**
-1. В `crates/light-gui/src/window/devtools.rs` для `MoveEnter`/`MoveLeave`
-   добавить после `dispatch_custom_event`:
-   `|| window.component.invoke_handler(&key, event.clone())`.
-2. Либо в `pipeline.rs::dispatch` под `FEATURE_RUNTIME_TEMPLATES` вызывать
-   `invoke_handler` как fallback после `dispatch_by_name` / `dispatch_vmodel`.
-3. Минимум — диагностическое сообщение вместо голого `ok:false`
-   («ключ X не найден в статическом дереве; посмотрите `state` для
-   runtime-атрибутов `data-event`»).
+**Важно для агентов:** в runtime-режиме ключ узла — **имя обработчика**
+(`show_tip`), а не позиционный `.0.1`; реальный ключ брать из
+`light devtools find` / `tree`. Документация синхронизирована (`docs/guide.md`).
 
-Приоритет: средний. Задокументировано в `docs/guide.md` (примечание
-в разделе CLI-обёртка) и в CHANGELOG `[Unreleased]` / Known limitations.
-Найден в ходе E2E 0.21.0 (см. `C:\dev\test-workspace\final-e2e\REPORT-E2E-0.21.0.md`).
+## `light devtools find` по runtime-дереву — ИСПРАВЛЕНО в 0.21.0 (2026-11-24, фикс `f34b4a2`)
 
-## `light devtools find` не ищет runtime-дерево (known issue, цель — 0.22.0) (2026-11-24)
+**Было:** `find --text "…"` не находил элементы, созданные динамически
+(`v-if`/`<template>`) при фиче `runtime-templates`: поиск шёл по статическому
+(compile-time) дереву `window.tree`.
 
-`find --text "…"` возвращает `null` для элементов, созданных динамически
-(`v-if`/`<template>`) при включённой `runtime-templates`: поиск идёт по
-статическому (до-рендер) дереву. Обход: `light devtools tree` / `state`
-для просмотра актуального VDOM и явные `key` для кликов. Приоритет: низкий.
+**Фикс (`f34b4a2`, `crates/light-gui/src/window/devtools.rs:391`):** поиск идёт
+по свежему результату `Component::render()` — runtime-дереву с актуальными
+позициями. Документация синхронизирована (`docs/guide.md`).
 
 ## Pre-existing CI failures, починены в release/0.21.0 (2026-11-24)
 
@@ -233,28 +222,21 @@ Workaround: `cargo build --release -p light`. Или clippy без network:
 
 Приоритет: низкий (CI зелёный, локально обходится через WSL).
 
-## Doctor test временно проверяет exit code 1 (2026-11-14)
+## Doctor test: exit code 1 — ЗАКРЫТО в 0.22.0 (2026-12-02, фикс `0db6959`)
 
-`doctor_reports_core_version_from_workspace` (`crates/light/tests/cli.rs`)
-сейчас ожидает **exit 1**, а не `.success()`. Причина: фикстура
-`core-workspace` намеренно несовместима с bundled-реестром:
+**Было (2026-11-14):** `doctor_reports_core_version_from_workspace`
+(`crates/light/tests/cli.rs`) ожидал **exit 1**, потому что фикстура
+`core-workspace` была несовместима с bundled-реестром:
+`[workspace.package] version = "0.18.0"` + `form/Cargo.toml: core = "^0.17"`,
+а `registry.toml` уже требовал `^0.21` (caret для 0.x не пересекается).
 
-- `[workspace.package] version = "0.18.0"` (bumped в 45082d0).
-- `form/Cargo.toml`: `core = "^0.17"` (соответствует registry.toml).
-- Caret для 0.x: `^0.17` пересекается только с `0.17.x`, не с `0.18.0`.
+**Фикс (`0db6959`, release/0.22.0):** фикстура синхронизирована с ядром 0.21
+(`version = "0.21.0"`, `form core = "^0.21"`), тест вернулся к `.success()`
+и проверяет реальный контракт: версия ядра из workspace + `✓`/«совместим»
+у `light-fw-element-form`.
 
-Doctor честно детектит несовместимость и завершается кодом 1. Тест
-проверяет обе части: что версию ядра он прочитал из workspace
-(`light-fw-core 0.18.0`), и что несовместимость он сообщает
-(`light-fw-element-form` + «несовместим»/«incompatible»).
-
-**Триггер возврата к `.success()`:** bump `registry.toml` до 0.18.0
-(form → 0.18.0, core `^0.18`) при релизе 0.19.0. После этого фикстура
-станет самосогласованной и тест вернётся к стандартному assertion.
-
-См. README-комментарий в самом тесте (`cli.rs`).
-
-Приоритет: низкий (закрыть вместе с релизом 0.19.0).
+**Проверено:** `cargo test -p light --test cli -- doctor_reports_core_version_from_workspace`
+→ `1 passed` (exit 0).
 
 ---
 
