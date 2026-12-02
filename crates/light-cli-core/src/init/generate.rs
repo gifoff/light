@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::config::minor_version;
+use super::config::{AGENTS_CORE_MD, CLI_MD, QUICKSTART_MD, minor_version};
 use super::types::{InitComponent, InitOptions};
 use crate::error::{Error, Result};
 
@@ -145,4 +145,199 @@ fn main() -> light_fw::Result<()> {
         text.push_str(FORM_EXAMPLE);
     }
     text
+}
+
+/// ТЗ 0.21.0: `Cargo.toml` headless-проекта. Зависимость только
+/// `light-fw-core` с `default-features = false` (нет winit/window), поэтому
+/// проект компилируется без GUI и подходит для AI-агентов и serverless-скриптов.
+/// `light-fw` (мета-крейт) НЕ используется — это прямой доступ к реактивности.
+///
+/// Версия `light-fw-core` — текущая минорная версия (`minor_version()`),
+/// чтобы порождаемые проекты собирались сразу после `light init`.
+///
+/// ⚠️ Ограничение до публикации 0.21.0: headless-режим (без winit)
+/// появляется только в 0.21.x. В 0.20.x `light-gui` является НЕОПЦИОНАЛЬНОЙ
+/// зависимостью `light-fw-core`, поэтому даже с `default-features = false`
+/// дерево зависимостей содержит winit: `cargo tree | grep winit` НЕ будет
+/// пустым. После публикации 0.21.0 (когда workspace version станет 0.21.x
+/// и `light-gui` станет опциональной) `minor_version()` начнёт возвращать
+/// `"0.21"` — ограничение исчезнет само, без изменения кода.
+///
+/// Документация (`AGENTS.md` в проекте, `assets/templates/AGENT.md`) описывает
+/// поведение 0.21.x; предупреждение об этом ограничении добавляется
+/// отдельным коммитом (Documentation-First: Propose & Approve).
+pub fn cargo_toml_headless(name: &str) -> String {
+    let fw_core = minor_version();
+    format!(
+        "[package]\n\
+         name = \"{name}\"\n\
+         version = \"0.1.0\"\n\
+         edition = \"2021\"\n\
+         \n\
+         [dependencies]\n\
+         light-fw-core = {{ version = \"{fw_core}\", default-features = false }}\n\
+         \n\
+         [workspace]\n"
+    )
+}
+
+/// ТЗ 0.21.0: `main.rs` headless-проекта. Минимальный пример с `Property`
+/// (реактивная ячейка значения) и `watch` (подписка на изменения в стиле
+/// `watchEffect` из Vue 3) — без `#[template]`, без `run()`, без GUI.
+/// `watch` принимает замыкание без аргументов: каждое чтение `.get()` внутри
+/// него регистрируется как зависимость, а при любом изменении читаемых свойств
+/// замыкание выполняется заново.
+pub const HEADLESS_MAIN: &str = r#"//! Headless Light: реактивность без GUI.
+//!
+//! Пример `Property` + `watch` в `light-fw-core` (default-features = false).
+//! `Property<T>` — реактивная ячейка (аналог `ref` в Vue), `watch(f)` —
+//! подписка, которая исполняет `f` один раз, запоминает прочитанные свойства
+//! и повторяет `f` при их изменении (аналог `watchEffect`).
+//!
+//! Здесь обработчик печатает текущее значение счётчика; `set`/`update`
+//! уведомляют все зависимые эффекты и запрашивают перерисовку (в headless
+//! режиме — просто вызов, без окна).
+
+use light_fw_core::reactive::{watch, Property};
+
+fn main() {
+    // Реактивный счётчик.
+    let count = Property::new(0i64);
+
+    // Подписка: печатаем новое значение при каждом изменении.
+    // Клон `Property` разделяет ту же ячейку (Rc под капотом) — поэтому
+    // `move`-замыкание может захватить клон и жить в `Watcher`.
+    let _w = watch({
+        let count = count.clone();
+        move || {
+            // любое чтение здесь — зависимость эффекта
+            let value = count.get();
+            println!("count = {value}");
+        }
+    });
+
+    // Имитируем изменение (в реальном приложении это будет UI/команда/IO).
+    count.set(count.get() + 1);
+    count.update(|v| *v += 1);
+
+    // Явно останавливаем подписку (в конце main Watcher::drop тоже вызовет stop).
+    println!("done, final count = {}", count.peek());
+    std::mem::drop(_w);
+}
+"#;
+
+// Заголовок `AGENTS.md`: строки с якорями `{{PROJECT_NAME}}`,
+// `{{LIGHT_VERSION}}` и `{{COMPONENTS}}`. Подстановка — только через
+// `str::replace`/`replacen` (никаких регулярных выражений), см.
+// [`render_agents_md`].
+const AGENTS_MD_TITLE: &str = "# AGENTS.md — инструкции для AI-агента в этом проекте\n\n";
+const AGENTS_MD_SUBTITLE: &str = "Проект: **{{PROJECT_NAME}}** · Light Framework **{{LIGHT_VERSION}}** · Компоненты: {{COMPONENTS}}\n";
+
+/// Короткий блок «Структура проекта», добавляемый в конец `AGENTS.md`.
+/// `{{...}}`-янкоры: `{{LIGHT_VERSION}}`, `{{LINKME_HINT}}` (подставляется
+/// `use light_fw_ui as _;`-подсказка или пустая строка).
+const PROJECT_STRUCTURE: &str = r##"
+## Структура проекта
+
+| Файл / каталог | Назначение |
+|---|---|
+| `Cargo.toml` | Манифест: `light-fw` (minor-версия Light, см. заголовок файла) + компоненты |
+| `src/main.rs` | Точка входа: `#[template("templates/app.html")]` + `#[proxy] struct App` |
+| `templates/*.html` | HTML-шаблоны (`<window>`, `<div>`, `<text>`, директивы) |
+| `light.config.json` | Профили `dev`/`prod` (DevTools-порт, лог-уровень, реестр) |
+| `.cargo/config.toml` | Алиасы `cargo dev` / `cargo prod` |
+
+Ключевые макросы: `#[template("…")]` (привязывает HTML к структуре) и
+`#[proxy]` (геттеры/сеттеры полей). Обработчики событий — методы структуры,
+вызываемые из шаблона как `@click="name"`.
+
+{{LINKME_HINT}}
+"##;
+
+/// Содержимое `AGENTS.md` нового проекта, собранное на лету из актуальных
+/// текстов: заголовок с подстановками → правила агента (из корневого
+/// `AGENTS.md`) → быстрый старт (`docs/quickstart.md`) → работа с UI через
+/// DevTools → справочник CLI (`docs/cli.md`, 0.21.0) → структура проекта.
+///
+/// Подстановки: `{{PROJECT_NAME}}` → `name`, `{{LIGHT_VERSION}}` →
+/// `LIGHT_DEPENDENCY_VERSION` (та же версия `light-fw`, что в генерируемом
+/// `Cargo.toml`), `{{COMPONENTS}}` → короткие имена из `--with` через `, `
+/// или «по умолчанию». В headless-проекте секция DevTools заменяется
+/// примечанием (GUI/devtools в headless-сборке недоступен).
+///
+/// Гарантии: в выводе нет сырых `{{...}}`-маркеров; секции разделены
+/// горизонтальной линией.
+pub fn render_agents_md(
+    name: &str,
+    version: &str,
+    components: &[String],
+    headless: bool,
+) -> String {
+    let components_label = if components.is_empty() {
+        "по умолчанию".to_string()
+    } else {
+        components.join(", ")
+    };
+
+    let mut out = String::with_capacity(64 * 1024);
+    out.push_str(AGENTS_MD_TITLE);
+    out.push_str(&format!(
+        "{}\n",
+        AGENTS_MD_SUBTITLE
+            .replacen("{{PROJECT_NAME}}", name, 1)
+            .replacen("{{LIGHT_VERSION}}", version, 1)
+            .replacen("{{COMPONENTS}}", &components_label, 1)
+    ));
+    out.push_str("\n---\n\n");
+
+    // 1. Правила для AI-агента (адаптированные вырезки из корневого AGENTS.md):
+    //    доказательство UI-изменений, стоп-и-спроси, запрещённые практики.
+    out.push_str(AGENTS_CORE_MD.trim_end());
+    out.push_str("\n\n---\n\n");
+
+    // 2. Быстрый старт (копия docs/quickstart.md).
+    out.push_str("# Быстрый старт\n\n");
+    out.push_str(QUICKSTART_MD);
+
+    // 3. Работа с UI: DevTools (или примечание для headless-проектов).
+    out.push_str("\n\n---\n\n");
+    if headless {
+        out.push_str(
+            "## Testing UI с DevTools\n\n\
+             > Примечание: это **headless**-проект (`light-fw-core` без GUI).\
+             \n\
+             > Окно, DevTools и Web UI в этой сборке недоступны — тестируйте\
+             \n\
+             > реактивную логику прямыми вызовами и выводами `println!`.\
+             \n\
+             > Полный workflow `light dev --agent` + `light devtools` описан\
+             \n\
+             > в `AGENTS.md` обычных (GUI) проектов Light.",
+        );
+    } else {
+        // Секция из agents-core.md уже содержит полный DevTools-workflow;
+        // дублируем заголовок-якорь для навигации.
+        out.push_str("## Testing UI с DevTools\n\n");
+        out.push_str("(Полный workflow — выше, раздел «Testing UI with DevTools».)\n");
+    }
+
+    // 4. Справочник CLI (актуальный, 0.21.0).
+    out.push_str("\n\n---\n\n");
+    out.push_str(CLI_MD);
+
+    // 5. Структура проекта.
+    let linkme_hint = if !headless {
+        "Если вы подключаете собственные элементы (через `linkme`/plugin-\n\
+         \
+         механизм), добавьте в начало `main.rs`: `use light_fw_ui as _;` —\n\
+         \
+         иначе элементы не регистрируются (известная грабла."
+            .to_string()
+    } else {
+        String::new()
+    };
+    let structure = PROJECT_STRUCTURE.replace("{{LINKME_HINT}}", &linkme_hint);
+    out.push_str("\n\n---\n\n");
+    out.push_str(&structure);
+    out
 }

@@ -1,12 +1,15 @@
 //! Отрисовка форм: поля, флажки, переключатели и вспомогательные функции.
 
 use super::canvas::Canvas;
-use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP, PlacedNode, Rect};
+#[cfg(any(feature = "elements-checkbox", feature = "elements-radio"))]
+use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP};
+use light_vdom::layout::{PlacedNode, Rect};
 
-use super::{
-    COLOR_MUTED, COLOR_TEXT, FIELD_BORDER, FOCUS_RING, FOCUS_RING_OFFSET, FOCUS_RING_WIDTH,
-    FORM_ACCENT, FORM_BG, MENU_ROW_H, REQUIRED_COLOR, measure,
-};
+#[cfg(feature = "elements-select")]
+use super::MENU_ROW_H;
+#[cfg(any(feature = "elements-checkbox", feature = "elements-radio"))]
+use super::{COLOR_MUTED, COLOR_TEXT, FIELD_BORDER, FORM_ACCENT, FORM_BG};
+use super::{FOCUS_RING, FOCUS_RING_OFFSET, FOCUS_RING_WIDTH, REQUIRED_COLOR, measure};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Interaction<'a> {

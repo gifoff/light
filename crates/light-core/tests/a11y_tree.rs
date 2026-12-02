@@ -4,7 +4,7 @@
 extern crate light_fw_core as light_fw;
 
 use accesskit::{Invalid, Role};
-use light_fw::a11y::tree::{build_update, find_key_for_node_id, node_id_for_key};
+use light_fw::a11y::tree::{build_update, find_key_for_node_id, node_id_for_path};
 use light_fw::vdom::{ButtonType, NodeKind, VElement};
 
 fn button(key: &'static str, label: &str) -> VElement {
@@ -47,35 +47,35 @@ fn node_label(update: &accesskit::TreeUpdate, root: &VElement, key: &str) -> Opt
 
 #[test]
 fn node_id_is_stable_across_calls() {
-    let a = node_id_for_key("0");
-    let b = node_id_for_key("0");
+    let a = node_id_for_path("0");
+    let b = node_id_for_path("0");
     assert_eq!(a, b);
 }
 
 #[test]
 fn node_id_differs_for_different_keys() {
-    assert_ne!(node_id_for_key("0"), node_id_for_key("1"));
-    assert_ne!(node_id_for_key(""), node_id_for_key("0"));
+    assert_ne!(node_id_for_path("0"), node_id_for_path("1"));
+    assert_ne!(node_id_for_path(""), node_id_for_path("0"));
 }
 
 #[test]
 fn find_key_round_trip() {
     let tree = column("", vec![button("0", "OK")]);
-    let id = node_id_for_key("0");
+    let id = node_id_for_path("/0");
     assert_eq!(find_key_for_node_id(&tree, id), Some("0"));
 }
 
 #[test]
 fn find_key_for_root() {
     let tree = column("", vec![button("0", "OK")]);
-    let id = node_id_for_key("");
+    let id = node_id_for_path("");
     assert_eq!(find_key_for_node_id(&tree, id), Some(""));
 }
 
 #[test]
 fn find_key_returns_none_for_unknown_id() {
     let tree = column("", vec![button("0", "OK")]);
-    let stray = node_id_for_key("не-существует");
+    let stray = node_id_for_path("не-существует");
     assert_eq!(find_key_for_node_id(&tree, stray), None);
 }
 

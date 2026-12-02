@@ -11,8 +11,12 @@ use super::forms::draw_radio;
 use super::forms::select_popup;
 use super::forms::{Interaction, draw_field_required, draw_focus_ring, mark_disabled_text};
 use super::menu::ellipsized;
-use super::selects::{draw_grip, draw_select, draw_select_popup, render_field};
-use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP, FONT_SIZE, Layout, Rect};
+use super::selects::{draw_grip, render_field};
+#[cfg(feature = "elements-select")]
+use super::selects::{draw_select, draw_select_popup};
+#[cfg(any(feature = "elements-checkbox", feature = "elements-radio"))]
+use light_vdom::layout::{CHECKBOX_BOX, CHECKBOX_GAP};
+use light_vdom::layout::{FONT_SIZE, Layout, Rect};
 
 use super::*;
 use crate::window::font::measure;
@@ -79,11 +83,23 @@ pub fn render(
             match &node.kind {
                 light_vdom::NodeKind::Column
                 | light_vdom::NodeKind::Row
-                | light_vdom::NodeKind::Window => {}
+                | light_vdom::NodeKind::Window => {
+                    if style.border_size > 0.0
+                        && let Some(color) = style.border_color
+                    {
+                        canvas.stroke_rect(color, rect, thickness);
+                    }
+                }
                 // Кастомный элемент плагина: фон (background) уже отрисован выше,
                 // содержимое — как у Column (отдельные children в своём цикле),
-                // дополнительная обводка/рамка не нужна.
-                light_vdom::NodeKind::Custom(_) => {}
+                // рамка (border-size + border-color) рисуется по аналогии с контейнерами.
+                light_vdom::NodeKind::Custom(_) => {
+                    if style.border_size > 0.0
+                        && let Some(color) = style.border_color
+                    {
+                        canvas.stroke_rect(color, rect, thickness);
+                    }
+                }
                 light_vdom::NodeKind::TitleBar => {
                     if style.border_size > 0.0 {
                         if let Some(color) = style.border_color {

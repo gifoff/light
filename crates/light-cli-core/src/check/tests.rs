@@ -372,4 +372,31 @@ mod tests {
         assert_eq!(json["unknown"][0], "custom");
         assert_eq!(json["installed"].as_array().unwrap().len(), 0);
     }
+
+    // Регрессия 0.20.2: `<image>` — ядро (фича `image-support`), а не внешний
+    // компонент, поэтому обязан быть в STANDARD_TAGS. До фикса `light dev`/
+    // `light check` объявляли его «неизвестным тегом».
+    #[test]
+    fn standard_tags_include_image_and_core_virtual_tags() {
+        use crate::check::helpers::is_standard_tag;
+        assert!(is_standard_tag("image"));
+        assert!(is_standard_tag("window"));
+        assert!(is_standard_tag("text"));
+        assert!(is_standard_tag("password"));
+        assert!(is_standard_tag("div"));
+        assert!(is_standard_tag("span"));
+        assert!(is_standard_tag("h1"));
+        assert!(is_standard_tag("h2"));
+        assert!(is_standard_tag("h3"));
+        assert!(is_standard_tag("h4"));
+        assert!(is_standard_tag("h5"));
+        assert!(is_standard_tag("button"));
+        // titlebar — виртуальный тег ядра (elements-basic), без компонента;
+        // до фикса `light check --strict` на стандартных шаблонах
+        // (counter/todo/calculator) давал «неизвестный тег titlebar».
+        assert!(is_standard_tag("titlebar"));
+        // А вот эти действительно требуют компонента — стандартными не являются.
+        assert!(!is_standard_tag("datepicker"));
+        assert!(!is_standard_tag("chart"));
+    }
 }

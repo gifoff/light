@@ -15,8 +15,8 @@
 name = "light-fw-element-form"
 kind = "element"
 display-name = "Form elements"
-version = "0.17.0"
-core = "^0.17"
+version = "0.21.0-alpha.2"
+core = "^0.21"
 light-features = ["elements-form"]
 elements = ["select", "checkbox", "radio", "option"]
 
@@ -24,8 +24,8 @@ elements = ["select", "checkbox", "radio", "option"]
 name = "light-fw-behavior-validation"
 kind = "behavior"
 display-name = "Form validation"
-version = "0.17.0"
-core = "^0.17"
+version = "0.21.0-alpha.2"
+core = "^0.21"
 light-features = ["validation"]
 attributes = [":validator", "required"]
 directives = ["@validate"]
@@ -41,3 +41,18 @@ display-name = "Date Picker"
 version = "0.1.0"
 core = "^0.18"
 elements = ["datepicker"]
+
+# Готовые виджеты (Tooltip, Toast, Dialog, Progress) поверх light-fw-core +
+# light-gui. Входит в workspace; публикуется на crates.io как часть 0.21.0.
+# `light doctor` обязан видеть его в «Компоненты (N)»: без записи здесь
+# `analyze_project().installed` (фильтр по `ComponentRegistry::builtin()`)
+# пропускал бы зависимость, и doctor показывал 0 компонентов, тогда как
+# `light check` (читает `[package.metadata.light]` из Cargo.toml) находил
+# её — рассинхронизация, которую чинит эта запись (FIX8 / N2).
+[[components]]
+name = "light-fw-ui"
+kind = "widget"
+display-name = "UI Widgets"
+version = "0.21.0-alpha.2"
+core = "^0.21"
+elements = ["tooltip", "toast-container", "dialog", "progress"]

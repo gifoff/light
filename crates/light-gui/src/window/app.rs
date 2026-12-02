@@ -4,7 +4,9 @@ use light_vdom::window_backend::{WindowToken, set_command_sender};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+#[cfg(feature = "a11y-winit")]
+use winit::event_loop::EventLoopProxy;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::Error;

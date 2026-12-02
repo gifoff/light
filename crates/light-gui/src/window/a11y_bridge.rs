@@ -82,7 +82,15 @@ impl WindowState {
             self.focused = None;
         }
         self.a11y_focus = key.clone();
-        crate::a11y::set_focused_node(key.as_deref().map(crate::a11y::tree::node_id_for_key));
+        // Ключ разрешается в [`NodeId`] через текущее дерево (первый по
+        // DOM-порядку при дублировании ключей). Если ключа нет в дереве —
+        // фокус сбрасывается (`None`), что точнее, чем фиктивная строка id.
+        let node_id = key.as_deref().and_then(|key| {
+            self.tree
+                .as_ref()
+                .and_then(|tree| crate::a11y::tree::node_id_for_key_in_tree(tree, key))
+        });
+        crate::a11y::set_focused_node(node_id);
     }
 
     /// Переводит фокус на следующий либо предыдущий фокусируемый узел.

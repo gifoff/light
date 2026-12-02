@@ -1,7 +1,7 @@
 use super::base::*;
 #[cfg(debug_assertions)]
 use super::regions::debug_trace;
-use super::regions::flex_weight;
+use super::regions::{aligned, flex_weight};
 use crate::vdom::{Align, NodeKind, Position, Size, VElement, WhiteSpace};
 
 impl super::base::Layout {
@@ -103,7 +103,11 @@ impl super::base::Layout {
         let child_stretch = if style.align_items == Align::Start {
             match vnode.kind {
                 NodeKind::Row | NodeKind::TitleBar if height_known => Some(Axis::Height),
-                NodeKind::Column | NodeKind::Window if width_known => Some(Axis::Width),
+                // Custom течёт вертикально (как Column): растягивает детей по
+                // ширине так же, как Column/Window.
+                NodeKind::Column | NodeKind::Window | NodeKind::Custom(_) if width_known => {
+                    Some(Axis::Width)
+                }
                 _ => None,
             }
         } else {
@@ -411,26 +415,26 @@ impl super::base::Layout {
                 // Кастомный элемент течёт вертикально (как Column): горизонтально
                 // остаются только Row и TitleBar.
                 let horizontal = matches!(vnode.kind, NodeKind::Row | NodeKind::TitleBar);
-                // Заголовок `h1`–`h5` (`Column` с тегом-меткой) или текстовый
-                // контейнер (колонка, чьё содержимое — только атомарные узлы:
-                // текст/поле/изображение, например `<div>{{ count }}</div>` из
-                // runtime-шаблона) при `align-items != start` родителя получают
-                // нулевую базу ширины, и их внутренний текст (`width=100%`)
-                // обнуляется. Как у кнопки: авторазмер по max-content — детей
-                // раскладываем в безлимитной ширине и считаем её по содержимому.
+                // Контейнер с авто-шириной, которого родитель **не** растягивает
+                // (`align-items != start` или абсолютная позиция), получает
+                // нулевую базу ширины (`definite_w = 0`), и его дети с
+                // `width=100%` обнуляются вместе с ней (текст идёт по одному
+                // символу на строку). Авторазмер по max-content: детей
+                // раскладываем в безлимитной ширине и считаем ширину контейнера
+                // по содержимому — как для заголовков `h1`–`h5` и текстовых
+                // контейнеров. Блок-дети внутри (колонки/строки) измеряются
+                // рекурсивно и тоже сообщают max-content, а не 0.
                 //
                 // `!stretch_w` — когда родитель растягивает (`align-items=start`),
                 // авто-ширина уже получает полную ширину (`definite_w = avail_w`),
                 // и max-content не нужен: обычный путь корректен.
-                let is_head = !root
-                    && !stretch_w
-                    && matches!(style.width, Size::Auto)
-                    && (is_heading(vnode) || is_text_container(vnode));
+                let is_shrink_to_fit = !root && !stretch_w && matches!(style.width, Size::Auto);
                 // Контентная область, которую узел отдаёт детям под проценты:
                 // собственный определённый размер минус внутренние отступы.
-                // Для заголовка с авто-шириной — ширина не ограничена, чтобы внутренний
-                // `width=100%` текст измерялся при intrinsic-размере (не `Infinity`).
-                let measure_content = if is_head {
+                // Для shrink-to-fit контейнера (авто-ширина) — ширина не
+                // ограничена, чтобы внутренний `width=100%` текст измерялся при
+                // intrinsic-размере (не `Infinity`).
+                let measure_content = if is_shrink_to_fit {
                     ContentBox {
                         left: flow_x + inset.left,
                         top: flow_y + inset.top,
@@ -451,12 +455,13 @@ impl super::base::Layout {
                         continue;
                     }
                     any_flow = true;
-                    // Для заголовка: копируем ребёнка и сбрасываем `width` в `Auto`,
-                    // чтобы внутренний текст (`width=100%`) измерялся при своей
-                    // intrinsic-ширине, а не растягивался до `Infinity`. Копия
-                    // временная: в дереве остаётся исходный `Percent(100%)`, который
-                    // мы растянем на итоговую ширину в блоке ниже.
-                    let (child_w, child_h) = if is_head {
+                    // Для shrink-to-fit контейнера: копируем ребёнка и сбрасываем
+                    // `width` в `Auto`, чтобы внутренний текст (`width=100%`)
+                    // измерялся при своей intrinsic-ширине (max-content), а не
+                    // растягивался до `Infinity`. Копия временная: в дереве
+                    // остаётся исходный `Percent(100%)`, который мы растянем на
+                    // итоговую ширину в блоке ниже.
+                    let (child_w, child_h) = if is_shrink_to_fit {
                         let mut copy = child.clone();
                         copy.style.width = Size::Auto;
                         let ctx = FlowContext {
@@ -609,12 +614,12 @@ impl super::base::Layout {
                         }
                     }
                 }
-                // Заголовок `h1`–`h5` с авто-шириной: ширина по max-content
-                // (аналог кнопки) — `content_w` уже посчитан по intrinsic-размерам
-                // детей, выложенных в безлимитной ширине выше. Явная ширина или
-                // процент — обычный путь; у заголовка они совпадают (100% → тот же
-                // max-content, потому что дети измерялись в Infinity).
-                let w = if is_head {
+                // Ширина по max-content: `content_w` уже посчитан по
+                // intrinsic-размерам детей, выложенных в безлимитной ширине выше.
+                // Явная ширина или процент — обычный путь; для авто-ширины они
+                // совпадают (100% → тот же max-content, потому что дети измерялись
+                // в Infinity).
+                let w = if is_shrink_to_fit {
                     if let Some(fw) = flow.forced_w {
                         fw
                     } else {
@@ -638,7 +643,7 @@ impl super::base::Layout {
                 });
                 self.nodes[index].rect = Rect::new(flow_x, flow_y, w, h);
                 let content = ContentBox::from_rect(self.nodes[index].rect, inset);
-                if is_head {
+                if is_shrink_to_fit {
                     // Заголовок / текстовый контейнер с авто-шириной: дети
                     // выкладывались в безлимитной content box на нулевой базе;
                     // пересаживаем их целиком в итоговый (расширенный) content
@@ -676,11 +681,22 @@ impl super::base::Layout {
                     );
                 }
                 // Абсолютные дети не участвуют в потоке и раскладываются после
-                // того, как известен итоговый content box родителя.
+                // того, как известен итоговый content box родителя. Смещения
+                // `top`/`right`/`bottom`/`left` (px) отсчитываются от краёв
+                // content box: `top`/`left` — от левого верхнего угла,
+                // `right`/`bottom` — прижимают соответствующий край элемента к
+                // указанной дистанции от края content box.
+                //
+                // Смещения применяются ДО `align_children`: выравнивание потока
+                // (`Align::Start/Center/End`) не должно перезаписывать координаты
+                // абсолютно позиционированного узла — его позиция задана явными
+                // смещениями, а не потоком.
+                let mut abs_nodes: Vec<usize> = Vec::new();
                 for child in &vnode.children {
                     if !child.style.visible || child.style.position != Position::Absolute {
                         continue;
                     }
+                    let before = self.nodes.len();
                     self.place(
                         child,
                         Point::new(content.left, content.top),
@@ -700,6 +716,72 @@ impl super::base::Layout {
                             white_space,
                         },
                     );
+                    // `place()` дописывает узел (и его потомков) в `self.nodes`.
+                    // Первый дописанный индекс — сам контейнер; он и получает
+                    // абсолютное смещение.
+                    debug_assert!(self.nodes.len() > before);
+                    abs_nodes.push(before);
+                }
+                for &idx in &abs_nodes {
+                    let old_x = self.nodes[idx].rect.x;
+                    let old_y = self.nodes[idx].rect.y;
+                    let node = &mut self.nodes[idx];
+                    let s = &node.style;
+                    let has_explicit = s.abs_left != 0.0
+                        || s.abs_right != 0.0
+                        || s.abs_top != 0.0
+                        || s.abs_bottom != 0.0;
+                    if has_explicit {
+                        // Явные смещения: позиция от краёв content box.
+                        if s.abs_left != 0.0 {
+                            node.rect.x = content.left + s.abs_left;
+                        }
+                        if s.abs_top != 0.0 {
+                            node.rect.y = content.top + s.abs_top;
+                        }
+                        if s.abs_right != 0.0 {
+                            node.rect.x =
+                                (content.left + content.width - s.abs_right) - node.rect.w;
+                        }
+                        if s.abs_bottom != 0.0 {
+                            node.rect.y =
+                                (content.top + content.height - s.abs_bottom) - node.rect.h;
+                        }
+                    } else {
+                        // Без явных смещений — legacy: выравнивание по
+                        // align_x / align_y внутри content box (назад-совместимо).
+                        let final_x = aligned(
+                            node.rect.x,
+                            node.rect.w,
+                            content.left,
+                            content.width,
+                            s.align_x,
+                            s.offset_x,
+                        );
+                        let final_y = aligned(
+                            node.rect.y,
+                            node.rect.h,
+                            content.top,
+                            content.height,
+                            s.align_y,
+                            s.offset_y,
+                        );
+                        node.rect.x = final_x;
+                        node.rect.y = final_y;
+                    }
+                    // Потоковые потомки уже расложены относительно старой
+                    // позиции контейнера (origin = content.left/top). Сдвигаем
+                    // всё поддерево (кроме самого узла) на разницу, чтобы текст
+                    // и другие дети не остались в (0,0) окна.
+                    let dx = self.nodes[idx].rect.x - old_x;
+                    let dy = self.nodes[idx].rect.y - old_y;
+                    if dx != 0.0 || dy != 0.0 {
+                        let end = self.subtree_end(idx);
+                        for n in &mut self.nodes[idx + 1..end] {
+                            n.rect.x += dx;
+                            n.rect.y += dy;
+                        }
+                    }
                 }
                 self.nodes[index].scroll_width = (content_w + inset.horizontal()).max(w);
                 self.nodes[index].scroll_height = (content_h + inset.vertical()).max(h);
@@ -741,5 +823,20 @@ impl super::base::Layout {
             self.nodes[start].style.font_color = Some(color);
         }
         (w + step_w, h + step_h)
+    }
+
+    /// Возвращает индекс, следующий за поддеревом узла `start` (глубинами).
+    fn subtree_end(&self, start: usize) -> usize {
+        let mut end = start + 1;
+        let mut stack = vec![start];
+        while let Some(idx) = stack.pop() {
+            for &child in &self.nodes[idx].children {
+                if child >= end {
+                    end = child + 1;
+                }
+                stack.push(child);
+            }
+        }
+        end
     }
 }

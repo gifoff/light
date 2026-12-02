@@ -349,6 +349,18 @@ impl Generator {
             if __key == #key { #(#branches)* }
         });
 
+        // Регистрация v-model для runtime-writeback (dispatch_vmodel).
+        // Регистрируются только простые пути (без точек): сеттер `set_<поле>`
+        // генерируется для поля корневого компонента и принимает его полный
+        // тип, а не строку. Для вложенных путей (например `shared.text`)
+        // runtime-writeback не поддерживается — статические ветки `dispatch`
+        // по статическому ключу такие пути по-прежнему обрабатывают
+        // (через `self.shared().set_text(...)`).
+        if !model.contains('.') {
+            self.vmodel_bindings
+                .push((model.to_string(), "string".to_string(), None));
+        }
+
         let style = style_token(self, element, None, self.visible_token(element)?)?;
         let meta = self.node_meta(element)?;
         Ok(quote! {

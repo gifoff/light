@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
-use super::config::{CARGO_CONFIG, GITIGNORE, LIGHT_CONFIG};
+use super::config::{CARGO_CONFIG, GITIGNORE, LIGHT_CONFIG, LIGHT_DEPENDENCY_VERSION};
 use super::generate::{
-    APP_HTML, cargo_toml, main_rs, normalized_components, project_dir, validate_name,
+    APP_HTML, HEADLESS_MAIN, cargo_toml, cargo_toml_headless, main_rs, normalized_components,
+    project_dir, render_agents_md, validate_name,
 };
-use super::types::{InitOptions, InitPlan, InitReport};
+use super::types::{InitComponent, InitOptions, InitPlan, InitReport};
 use crate::error::{Error, Result};
 use crate::lockfile::Lockfile;
 use crate::process::CommandRunner;
@@ -32,6 +33,37 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
     }
 
     let components = normalized_components(&options.components);
+
+    // ТЗ 0.21.0: headless-ветка — отдельный план, без GUI.
+    if options.headless {
+        let files = vec![
+            (
+                PathBuf::from("Cargo.toml"),
+                cargo_toml_headless(&options.name),
+            ),
+            (
+                PathBuf::from("src").join("main.rs"),
+                HEADLESS_MAIN.to_string(),
+            ),
+            // `AGENTS.md` собирается на лету: quickstart + правила агента +
+            // CLI 0.21.0 + структура проекта (см. `render_agents_md`).
+            (
+                PathBuf::from("AGENTS.md"),
+                render_agents_md(
+                    &options.name,
+                    LIGHT_DEPENDENCY_VERSION,
+                    &component_labels(&components),
+                    true,
+                ),
+            ),
+        ];
+        return Ok(InitPlan {
+            directory,
+            files,
+            write_lockfile: false,
+        });
+    }
+
     let main = match options.template {
         Some(template) => template.main_rs().to_string(),
         None => main_rs(&components),
@@ -48,6 +80,18 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
             CARGO_CONFIG.to_string(),
         ),
         (PathBuf::from("light.config.json"), LIGHT_CONFIG.to_string()),
+        // `AGENTS.md` собирается на лету из актуальных текстов (quickstart +
+        // правила агента + CLI 0.21.0 + структура проекта); локальные копии
+        // guide/cli в `docs/` не создаются.
+        (
+            PathBuf::from("AGENTS.md"),
+            render_agents_md(
+                &options.name,
+                LIGHT_DEPENDENCY_VERSION,
+                &component_labels(&components),
+                false,
+            ),
+        ),
     ];
     if let Some(template) = options.template {
         for (path, content) in template.template_files() {
@@ -69,6 +113,15 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
         files,
         write_lockfile: !options.minimal,
     })
+}
+
+/// Короткие имена компонентов (`form`, `validation`) для заголовка
+/// `AGENTS.md`; порядок — [`InitComponent::ALL`].
+fn component_labels(components: &[InitComponent]) -> Vec<String> {
+    components
+        .iter()
+        .map(|component| component.label().to_string())
+        .collect()
 }
 
 /// Проверяет, что `cargo` доступен в `PATH`.

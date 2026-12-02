@@ -197,4 +197,110 @@ mod tests {
         let r = ComponentRegistry::builtin();
         assert!(r.component_for_element("definitely-not-real").is_none());
     }
+
+    /// Регрессия FIX14: workspace-компоненты bundled-реестра (`light-fw-*`)
+    /// обязаны трекить версию рабочего пространства: `version` равен версии
+    /// крейта cli-core (`env!("CARGO_PKG_VERSION")`), а `core` — `^0.<minor>`.
+    /// `light-widget-datepicker` — внешний крейт (examples/plugin-demo,
+    /// 0.1.0/^0.18): его version/core зеркалят собственный опубликованный
+    /// манифест, поэтому он исключён из assert-ов ниже.
+    #[test]
+    fn bundled_registry_versions_track_workspace() {
+        let workspace_version =
+            semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("workspace version");
+        let expected_core = semver::VersionReq::parse(&format!("^0.{}", workspace_version.minor))
+            .expect("core requirement");
+
+        // Компоненты workspace, которые обязаны совпадать с версией workspace.
+        let covered = [
+            "light-fw-element-form",
+            "light-fw-behavior-validation",
+            "light-fw-ui",
+        ];
+        let r = ComponentRegistry::builtin();
+        for name in covered {
+            let entry = r.by_name(name).expect("bundled component");
+            assert_eq!(
+                entry.latest_version, workspace_version,
+                "{name}: version must track the workspace version"
+            );
+            assert_eq!(
+                entry.core_requirement, expected_core,
+                "{name}: core must track the workspace minor"
+            );
+        }
+
+        // Дрейф-гард: новый workspace-компонент (`light-fw-*`), появившийся в
+        // registry.toml, но не добавленный в covered set выше, должен падать
+        // тестом, чтобы его сразу добавили в covered set.
+        for entry in r.all() {
+            if entry.name.starts_with("light-fw-") && !covered.contains(&entry.name.as_str()) {
+                panic!(
+                    "новый компонент воркспейса в registry.toml: добавь в covered set теста bundled_registry_versions_track_workspace: {}",
+                    entry.name
+                );
+            }
+        }
+
+        // Дрейф-гард (FIX14): любой workspace-крейт с `[package.metadata.light]`
+        // обязан объявлять `core == "^0.<minor>"` — предотвращает рассинхрон
+        // registry/manifest (устаревшее `core = "^0.17"` в
+        // `light-fw-element-form`).
+        // `CARGO_MANIFEST_DIR` — `crates/light-cli-core`, т.е. каталог
+        // `crates` находится на уровень выше.
+        let crates_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let entries = std::fs::read_dir(&crates_dir).expect("crates dir");
+        for entry in entries {
+            let entry = entry.expect("dir entry");
+            let cargo = entry.path().join("Cargo.toml");
+            if !cargo.is_file() {
+                continue;
+            }
+            let text = std::fs::read_to_string(&cargo).expect("Cargo.toml");
+            let manifest: CrateManifestProbe =
+                toml_edit::de::from_str(&text).expect("valid Cargo.toml");
+            let Some(package) = manifest.package.as_ref() else {
+                continue;
+            };
+            let Some(name) = package.name.as_deref() else {
+                continue;
+            };
+            let Some(light) = package.metadata.as_ref().and_then(|m| m.light.as_ref()) else {
+                continue;
+            };
+            assert_eq!(
+                light.core.as_deref(),
+                Some(format!("^0.{}", workspace_version.minor).as_str()),
+                "{name}: [package.metadata.light] core must track the workspace minor"
+            );
+        }
+    }
+
+    /// Проби для разбора `Cargo.toml`: интересны только имя пакета и
+    /// `[package.metadata.light] core`.
+    #[derive(Debug, Deserialize)]
+    struct CrateManifestProbe {
+        #[serde(default)]
+        package: Option<CrateManifestPackage>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct CrateManifestPackage {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        metadata: Option<CrateManifestMetadata>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct CrateManifestMetadata {
+        #[serde(default)]
+        light: Option<CrateManifestLight>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct CrateManifestLight {
+        #[serde(default)]
+        core: Option<String>,
+    }
 }
