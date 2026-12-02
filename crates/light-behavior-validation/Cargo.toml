@@ -14,7 +14,7 @@ light-fw-core = { workspace = true, default-features = false, features = ["valid
 [package.metadata.light]
 kind = "behavior"
 display-name = "Form validation"
-core = "^0.17"
+core = "^0.21"
 provides.attributes = [":validator", "required"]
 provides.directives = ["@validate"]
 

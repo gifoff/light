@@ -28,6 +28,12 @@
   и завершается без panic (`16b7dd0`, `fb1f825`).
 - **ci (pre-existing)**: `#[derive(Default)]` для `ToastManager`
   (clippy::derivable_impls, `4beaf87`).
+- **cli (registry)**: bundled-реестр (`registry.toml`) и core-требования
+  компонентов `light-fw-element-form` / `light-fw-behavior-validation`
+  выровнены до 0.21.0-alpha.2 (`core = "^0.21"` в `[package.metadata.light]`) —
+  устранено ложное «несовместим» в `light doctor` для проектов, созданных
+  через `light init --with form` / `--with validation`. Регресс-тест:
+  `bundled_registry_versions_track_workspace`.
 
 - **`light search`**: исправлен prefix-фильтр — теперь принимается ядро
   `light` (ранее только крейты с префиксами `light-fw-`, `light-widget-`
