@@ -586,12 +586,10 @@ fn add_from_project_dir_resolves_workspace_source() {
 
 #[test]
 fn doctor_reports_core_version_from_workspace() {
-    // Фикстура намеренно несовместима с bundled-реестром: form требует
-    // `core = "^0.17"`, а workspace-package version = 0.18.0 (caret для 0.x
-    // не пересекается). После релиза 0.19.0 (registry form → 0.18.0, ^0.18)
-    // фикстура станет самосогласованной и тест вернётся к `.success()`.
-    // Сейчас doctor честно завершается кодом 1 — проверим обе части: что версию
-    // ядра он прочитал из workspace, и что несовместимость он детектит.
+    // Фикстура самосогласована с bundled-реестром: workspace-package version
+    // = 0.21.0, а form требует `core = "^0.21"`. Проверяем обе части: что версию
+    // ядра doctor прочитал из workspace, и что совместимость form с ядром он
+    // детектит (самосогласованная фикстура → exit 0).
     let workspace = temp_copy("core-workspace");
     let app = workspace.path().join("app");
     let core_v = read_workspace_version(&fixture("core-workspace"));
@@ -607,18 +605,23 @@ fn doctor_reports_core_version_from_workspace() {
         stdout.contains(&format!("light-fw-core {core_v}")),
         "stdout должен содержать light-fw-core {core_v}, got: {stdout}"
     );
-    // 2. Несовместимость form детектится (ожидаемо для этой фикстуры).
+    // 2. Самосогласованная фикстура завершается успешно.
     assert!(
-        !output.status.success(),
-        "doctor должен вернуть exit 1 для несовместимого проекта\n{stdout}"
+        output.status.success(),
+        "doctor должен вернуть exit 0 для самосогласованного проекта\n{stdout}"
     );
+    // 3. Совместимость form детектирована: имя указано, помечено ✓ и «совместим».
     assert!(
         stdout.contains("light-fw-element-form"),
         "stdout должен упомянуть form: {stdout}"
     );
     assert!(
-        stdout.contains("несовместим") || stdout.contains("incompatible"),
-        "stdout должен содержать статус несовместимости: {stdout}"
+        stdout.contains("✓ light-fw-element-form"),
+        "stdout должен помечать form как совместимый (✓): {stdout}"
+    );
+    assert!(
+        stdout.contains("совместим"),
+        "stdout должен содержать статус совместимости: {stdout}"
     );
 }
 
