@@ -107,9 +107,9 @@ light build --no-release # debug-сборка
 секции `[plugins]` файла `light.lock`.
 
 ```bash
-light add form                  # latest версия
-light add form 0.3              # конкретная версия
-light add datepicker --force    # разрешить конфликт по тегам
+light add light-fw-element-form               # latest версия
+light add light-fw-element-form 0.21.0-alpha.2 # конкретная версия
+light add light-widget-datepicker --force     # разрешить конфликт по тегам
 ```
 
 | Флаг              | Значение                                                     |
