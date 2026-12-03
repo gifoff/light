@@ -53,7 +53,8 @@ pub enum Combinator {
 
 /// Specificity — вес селектора для каскада.
 ///
-/// Считается как (кол-во `#id`, кол-во `.class`, кол-во tag/`*`).
+/// Считается как (кол-во `#id`, кол-во `.class`, кол-во tag). Универсальный
+/// селектор `*` не учитывается: `*` → (0,0,0), `*.a` → (0,1,0), `*#id` → (1,0,0).
 /// Порядок сортировки (`Ord`): сначала id, затем классы, затем типы.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Specificity {
@@ -61,7 +62,7 @@ pub struct Specificity {
     pub ids: u16,
     /// Количество `.class`.
     pub classes: u16,
-    /// Количество tag и `*`.
+    /// Количество tag.
     pub types: u16,
 }
 

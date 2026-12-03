@@ -123,7 +123,8 @@ fn parse_compound(
                     return None;
                 }
                 universal = true;
-                spec.types += 1;
+                // `*` не увеличивает специфичность: `*` → (0,0,0),
+                // `*.a` → (0,1,0), `*#id` → (1,0,0).
                 *i += 1;
             }
             TokenKind::Ident(name) => {

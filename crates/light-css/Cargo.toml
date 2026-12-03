@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-description = "Разбор CSS-подмножества для Light (селекторы, декларации, каскад)"
+description = "Разбор CSS-подмножества для Light (селекторы, декларации, специфичность)"
 
 [lib]
 name = "light_css"

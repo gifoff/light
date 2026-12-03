@@ -25,8 +25,11 @@ pub const UNSUPPORTED_WITH_DIRECTION_HINT: &[&str] = &[
 
 impl crate::ast::Property {
     /// Создать вариант из имени свойства (из whitelist).
+    ///
+    /// Сравнение имени нечувствительно к регистру (`WIDTH` ≡ `width`).
     pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
+        let name = name.to_ascii_lowercase();
+        Some(match name.as_str() {
             "width" => Property::Width,
             "height" => Property::Height,
             "min-width" => Property::MinWidth,
@@ -124,8 +127,10 @@ impl std::fmt::Display for crate::ast::Property {
 
 /// Отдельная проверка: является ли имя свойства явно неподдерживаемым
 /// (с hint про `direction`).
+///
+/// Сравнение имени нечувствительно к регистру.
 pub fn unsupported_with_direction_hint(name: &str) -> bool {
-    UNSUPPORTED_WITH_DIRECTION_HINT.contains(&name)
+    UNSUPPORTED_WITH_DIRECTION_HINT.contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// Пропускает пробелы.
@@ -136,31 +141,42 @@ pub fn skip_ws(tokens: &[Token], i: &mut usize) {
 }
 
 /// Конец входа.
+///
+/// Возвращает `true`, если индекс указывает на `Eof`-токен или уже вышел за
+/// конец массива токенов (защита от индексов, ушедших за границу после
+/// синхронизации).
 pub fn at_eof(tokens: &[Token], i: usize) -> bool {
-    matches!(
-        tokens.get(i),
-        Some(Token {
-            kind: TokenKind::Eof,
-            ..
-        })
-    )
+    i >= tokens.len()
+        || matches!(
+            tokens.get(i),
+            Some(Token {
+                kind: TokenKind::Eof,
+                ..
+            })
+        )
 }
 
 /// Разбирает длину с полным набором единиц: `px`, `%`, `auto`.
+///
+/// Безразмерное ноль (`width: 0`) допустимо и даёт `Px(0)`;
+/// безразмерное ненулевое значение — ошибка.
 pub fn parse_full_length(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssError> {
     match &tokens[*i].kind {
         TokenKind::Number(text) => {
             let f = parse_f32(text, tokens, i)?;
             *i += 1;
+            skip_ws(tokens, i);
             match &tokens[*i].kind {
                 TokenKind::Percent => {
                     *i += 1;
                     Ok(CssValue::Length(Length::Percent(f)))
                 }
-                TokenKind::Ident(name) if name == "px" => {
+                TokenKind::Ident(name) if name.eq_ignore_ascii_case("px") => {
                     *i += 1;
                     Ok(CssValue::Length(Length::Px(f)))
                 }
+                // Безразмерное значение допустимо только для нуля.
+                _ if f == 0.0 => Ok(CssValue::Length(Length::Px(0.0))),
                 _ => Err(CssError::new(
                     "ожидается px или %",
                     tokens[*i].line,
@@ -168,7 +184,7 @@ pub fn parse_full_length(tokens: &[Token], i: &mut usize) -> Result<CssValue, Cs
                 )),
             }
         }
-        TokenKind::Ident(name) if name == "auto" => {
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("auto") => {
             *i += 1;
             Ok(CssValue::Length(Length::Auto))
         }
@@ -181,6 +197,9 @@ pub fn parse_full_length(tokens: &[Token], i: &mut usize) -> Result<CssValue, Cs
 }
 
 /// Разбирает длину только в пикселях: `px`.
+///
+/// Безразмерное ноль (`top: 0`) допустимо и даёт `Px(0)`;
+/// безразмерное ненулевое значение — ошибка.
 pub fn parse_px_length(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssError> {
     match &tokens[*i].kind {
         TokenKind::Number(text) => {
@@ -188,10 +207,12 @@ pub fn parse_px_length(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssE
             *i += 1;
             skip_ws(tokens, i);
             match &tokens[*i].kind {
-                TokenKind::Ident(name) if name == "px" => {
+                TokenKind::Ident(name) if name.eq_ignore_ascii_case("px") => {
                     *i += 1;
                     Ok(CssValue::Length(Length::Px(f)))
                 }
+                // Безразмерное значение допустимо только для нуля.
+                _ if f == 0.0 => Ok(CssValue::Length(Length::Px(0.0))),
                 _ => Err(CssError::new(
                     "ожидается px",
                     tokens[*i].line,
@@ -260,6 +281,9 @@ pub fn parse_color(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssError
 }
 
 /// Разбирает ключевое слово из разрешённого списка.
+///
+/// Сравнение нечувствительно к регистру; в `CssValue` записывается
+/// нормализованный (lowercase) вид.
 pub fn parse_ident_value(
     tokens: &[Token],
     i: &mut usize,
@@ -268,9 +292,9 @@ pub fn parse_ident_value(
 ) -> Result<CssValue, CssError> {
     match &tokens[*i].kind {
         TokenKind::Ident(name) => {
-            if allowed.contains(&name.as_str()) {
+            if allowed.contains(&(name.to_ascii_lowercase().as_str())) {
                 *i += 1;
-                Ok(CssValue::Ident(name.clone()))
+                Ok(CssValue::Ident(name.to_ascii_lowercase()))
             } else {
                 Err(CssError::new(
                     format!("неверное значение для {}: {}", prop, name),
@@ -288,7 +312,10 @@ pub fn parse_ident_value(
 }
 
 /// Разбирает `flex`: 1–3 значения — grow (число), shrink (число), basis (число/длина).
-/// Возвращает канонический текст в `CssValue::Ident` (пробелы нормализованы).
+///
+/// Значения канонизируются: `auto` → `1 1 auto`, `none` → `0 0 auto`,
+/// `initial` → `0 1 auto`, `flex: 1 auto` → `1 1 auto`. Возвращает
+/// канонический текст в `CssValue::Ident` (пробелы нормализованы).
 pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssError> {
     let mut items: Vec<String> = Vec::new();
     for pos in 0..3usize {
@@ -296,7 +323,10 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
         if at_eof(tokens, *i)
             || matches!(
                 &tokens[*i].kind,
-                TokenKind::Semicolon | TokenKind::CloseBrace | TokenKind::OpenBrace
+                TokenKind::Semicolon
+                    | TokenKind::CloseBrace
+                    | TokenKind::OpenBrace
+                    | TokenKind::Bang
             )
         {
             break;
@@ -304,9 +334,10 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
         let allow_unit = pos == 2;
         let text = match &tokens[*i].kind {
             TokenKind::Number(text) => {
-                if text.parse::<f32>().is_err() {
+                let f = parse_f32(text, tokens, i)?;
+                if pos < 2 && (!f.is_finite() || f < 0.0) {
                     return Err(CssError::new(
-                        "неверное число",
+                        "неверное значение для flex: grow и shrink не могут быть отрицательными",
                         tokens[*i].line,
                         tokens[*i].column,
                     ));
@@ -315,7 +346,7 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
                 *i += 1;
                 skip_ws(tokens, i);
                 match &tokens[*i].kind {
-                    TokenKind::Ident(unit) if unit == "px" => {
+                    TokenKind::Ident(unit) if unit.eq_ignore_ascii_case("px") => {
                         if !allow_unit {
                             return Err(CssError::new(
                                 "неверное значение для flex: grow и shrink не принимают единицы",
@@ -341,9 +372,32 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
                 }
                 text
             }
-            TokenKind::Ident(name) if name == "auto" && allow_unit => {
-                *i += 1;
-                "auto".to_string()
+            TokenKind::Ident(name) => {
+                let name = name.to_ascii_lowercase();
+                match name.as_str() {
+                    "auto" => {
+                        *i += 1;
+                        name
+                    }
+                    "none" | "initial" => {
+                        if pos != 0 {
+                            return Err(CssError::new(
+                                "неверное значение для flex: none/initial допустимы только в одиночку",
+                                tokens[*i].line,
+                                tokens[*i].column,
+                            ));
+                        }
+                        *i += 1;
+                        name
+                    }
+                    _ => {
+                        return Err(CssError::new(
+                            format!("неверное значение для flex: {}", tokens[*i].text()),
+                            tokens[*i].line,
+                            tokens[*i].column,
+                        ));
+                    }
+                }
             }
             _ => {
                 return Err(CssError::new(
@@ -358,9 +412,12 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
     // Защита от 4-го значения.
     skip_ws(tokens, i);
     if !at_eof(tokens, *i)
-        && (matches!(&tokens[*i].kind, TokenKind::Number(_))
-            || matches!(&tokens[*i].kind, TokenKind::Percent)
-            || matches!(&tokens[*i].kind, TokenKind::Ident(name) if name == "px" || name == "auto"))
+        && (matches!(&tokens[*i].kind, TokenKind::Number(_) | TokenKind::Percent)
+            || matches!(
+                &tokens[*i].kind,
+                TokenKind::Ident(name)
+                    if name.eq_ignore_ascii_case("px") || name.eq_ignore_ascii_case("auto")
+            ))
     {
         return Err(CssError::new(
             "неверное значение для flex: слишком много значений",
@@ -375,10 +432,57 @@ pub fn parse_flex_value(tokens: &[Token], i: &mut usize) -> Result<CssValue, Css
             tokens[*i].column,
         ));
     }
-    Ok(CssValue::Ident(items.join(" ")))
+    let canonical = canonicalize_flex(&items).ok_or_else(|| {
+        CssError::new(
+            format!("неверное значение для flex: {}", items.join(" ")),
+            tokens[*i].line,
+            tokens[*i].column,
+        )
+    })?;
+    Ok(CssValue::Ident(canonical))
 }
 
-/// Разбирает `padding`/`margin`: 1–4 значения, каждое строго `px`.
+/// Канонизация значения `flex` в строку `<grow> <shrink> <basis>`.
+///
+/// `auto` → `1 1 auto`, `none` → `0 0 auto`, `initial` → `0 1 auto`;
+/// два значения: второе `auto` → `<grow> 1 auto`, иначе
+/// `<grow> <shrink> auto`; одно значение — число → `<grow> 1 auto`.
+fn canonicalize_flex(items: &[String]) -> Option<String> {
+    fn non_negative_number(s: &str) -> bool {
+        s.parse::<f32>()
+            .map(|f| f.is_finite() && f >= 0.0)
+            .unwrap_or(false)
+    }
+    match items.len() {
+        1 => match items[0].as_str() {
+            "auto" => Some("1 1 auto".to_string()),
+            "none" => Some("0 0 auto".to_string()),
+            "initial" => Some("0 1 auto".to_string()),
+            other if non_negative_number(other) => Some(format!("{other} 1 auto")),
+            _ => None,
+        },
+        2 => {
+            if !non_negative_number(&items[0]) {
+                return None;
+            }
+            match items[1].as_str() {
+                "auto" => Some(format!("{} 1 auto", items[0])),
+                other if non_negative_number(other) => Some(format!("{} {} auto", items[0], other)),
+                _ => None,
+            }
+        }
+        3 => {
+            if !non_negative_number(&items[0]) || !non_negative_number(&items[1]) {
+                return None;
+            }
+            Some(items.join(" "))
+        }
+        _ => None,
+    }
+}
+
+/// Разбирает `padding`/`margin`: 1–4 значения, каждое строго `px`
+/// (безразмерное ноль допустимо и даёт `0px`).
 /// Возвращает канонический текст в `CssValue::Ident`.
 pub fn parse_edges_value(
     tokens: &[Token],
@@ -391,27 +495,35 @@ pub fn parse_edges_value(
         if at_eof(tokens, *i)
             || matches!(
                 &tokens[*i].kind,
-                TokenKind::Semicolon | TokenKind::CloseBrace | TokenKind::OpenBrace
+                TokenKind::Semicolon
+                    | TokenKind::CloseBrace
+                    | TokenKind::OpenBrace
+                    | TokenKind::Bang
             )
         {
             break;
         }
         let text = match &tokens[*i].kind {
             TokenKind::Number(text) => {
-                if text.parse::<f32>().is_err() {
-                    return Err(CssError::new(
-                        "неверное число",
-                        tokens[*i].line,
-                        tokens[*i].column,
-                    ));
-                }
+                let f = parse_f32(text, tokens, i)?;
                 let mut text = text.clone();
                 *i += 1;
                 skip_ws(tokens, i);
                 match &tokens[*i].kind {
-                    TokenKind::Ident(name) if name == "px" => {
+                    TokenKind::Ident(name) if name.eq_ignore_ascii_case("px") => {
                         text.push_str("px");
                         *i += 1;
+                    }
+                    TokenKind::Percent => {
+                        return Err(CssError::new(
+                            format!("неверное значение для {}: ожидается px", prop),
+                            tokens[*i].line,
+                            tokens[*i].column,
+                        ));
+                    }
+                    // Безразмерное ноль (`padding: 0`) — допустимо.
+                    _ if f == 0.0 => {
+                        text.push_str("px");
                     }
                     _ => {
                         return Err(CssError::new(

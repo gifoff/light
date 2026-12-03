@@ -159,6 +159,29 @@ fn tokenize_unterminated_comment_and_string() {
 }
 
 #[test]
+fn tokenize_bom_stripped() {
+    // BOM (U+FEFF) в начале текста срезается: токены начинаются с `div`.
+    let tokens = tokenize("\u{FEFF}div { color: #000; }");
+    assert_eq!(
+        kinds(tokens),
+        vec![
+            TokenKind::Ident("div".into()),
+            TokenKind::Ws,
+            TokenKind::OpenBrace,
+            TokenKind::Ws,
+            TokenKind::Ident("color".into()),
+            TokenKind::Colon,
+            TokenKind::Ws,
+            TokenKind::Hash("000".into()),
+            TokenKind::Semicolon,
+            TokenKind::Ws,
+            TokenKind::CloseBrace,
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
 fn tokenize_unknown_chars() {
     let tokens = tokenize("div + span");
     assert_eq!(

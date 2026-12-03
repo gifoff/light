@@ -41,10 +41,6 @@ pub struct StylePatch {
     pub overflow_y: Option<OverflowKind>,
     /// `white-space`.
     pub white_space: Option<WhiteSpaceKind>,
-    /// Выравнивание по оси X (заполняется в интеграции).
-    pub align_x: Option<AlignKind>,
-    /// Выравнивание по оси Y (заполняется в интеграции).
-    pub align_y: Option<AlignKind>,
     /// `justify-content`.
     pub justify_content: Option<AlignKind>,
     /// `align-items`.
@@ -169,9 +165,29 @@ impl StylePatch {
             Property::AlignItems => set_align("align-items", &decl.value, &mut self.align_items),
             Property::ZIndex => set_int("z-index", &decl.value, &mut self.z),
             Property::Visibility => set_bool("visibility", &decl.value, &mut self.visible),
-            Property::PointerEvents => {
-                set_bool("pointer-events", &decl.value, &mut self.pointer_events)
-            }
+            Property::PointerEvents => self.apply_pointer_events(&decl.value),
+        }
+    }
+
+    /// Применяет `pointer-events`: `none` → `false`, `auto` → `true`.
+    fn apply_pointer_events(&mut self, value: &CssValue) -> Result<(), CssError> {
+        match value {
+            CssValue::Ident(name) => match name.as_str() {
+                "none" => {
+                    self.pointer_events = Some(false);
+                    Ok(())
+                }
+                "auto" => {
+                    self.pointer_events = Some(true);
+                    Ok(())
+                }
+                other => Err(CssError::new(
+                    format!("неверное значение для pointer-events: {}", other),
+                    0,
+                    0,
+                )),
+            },
+            _ => Err(CssError::new("неверное значение для pointer-events", 0, 0)),
         }
     }
 
@@ -278,6 +294,13 @@ impl StylePatch {
             let f = grow.parse::<f32>().map_err(|_| {
                 CssError::new("неверное значение для flex: grow должен быть числом", 0, 0)
             })?;
+            if !f.is_finite() || f < 0.0 {
+                return Err(CssError::new(
+                    "неверное значение для flex: grow не может быть отрицательным",
+                    0,
+                    0,
+                ));
+            }
             self.flex_grow = Some(f);
         }
         if let Some(shrink) = items.get(1) {
@@ -288,6 +311,13 @@ impl StylePatch {
                     0,
                 )
             })?;
+            if !f.is_finite() || f < 0.0 {
+                return Err(CssError::new(
+                    "неверное значение для flex: shrink не может быть отрицательным",
+                    0,
+                    0,
+                ));
+            }
             self.flex_shrink = Some(f);
         }
         // `basis` (3-е значение) не представляется в StylePatch — игнорируется.

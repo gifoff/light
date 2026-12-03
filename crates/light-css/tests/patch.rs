@@ -2,7 +2,7 @@
 
 use light_css::{
     AlignKind, CssValue, Declaration, EdgesPx, Length, OverflowKind, PositionKind, Property,
-    StylePatch, WhiteSpaceKind,
+    StylePatch, WhiteSpaceKind, parse,
 };
 
 fn decl(property: Property, value: CssValue) -> Declaration {
@@ -181,10 +181,26 @@ fn apply_visibility_and_pointer_events() {
     patch
         .apply(&decl(
             Property::PointerEvents,
-            CssValue::Ident("hidden".into()),
+            CssValue::Ident("none".into()),
         ))
         .unwrap();
     assert_eq!(patch.pointer_events, Some(false));
+    patch
+        .apply(&decl(
+            Property::PointerEvents,
+            CssValue::Ident("auto".into()),
+        ))
+        .unwrap();
+    assert_eq!(patch.pointer_events, Some(true));
+    // `hidden`/`visible` — не значения pointer-events (только none/auto).
+    assert!(
+        patch
+            .apply(&decl(
+                Property::PointerEvents,
+                CssValue::Ident("hidden".into())
+            ))
+            .is_err()
+    );
 }
 
 #[test]
@@ -318,4 +334,95 @@ fn apply_errors_neutral_position() {
         .unwrap_err();
     assert_eq!(err.line, 0);
     assert_eq!(err.column, 0);
+}
+
+#[test]
+fn parse_apply_per_property() {
+    // Полный цикл для каждого поддерживаемого свойства: parse → apply.
+    let sheet = parse(
+        "div { \
+         width: 100px; \
+         height: 50%; \
+         min-width: 10px; \
+         min-height: 5px; \
+         max-width: 200px; \
+         max-height: 200px; \
+         flex-grow: 2.5; \
+         flex-shrink: 0.5; \
+         flex: 1 0 auto; \
+         position: absolute; \
+         top: 5px; \
+         right: 10px; \
+         bottom: 15px; \
+         left: 20px; \
+         overflow: hidden; \
+         overflow-x: scroll; \
+         overflow-y: auto; \
+         white-space: nowrap; \
+         justify-content: center; \
+         align-items: end; \
+         padding: 10px 20px 30px 40px; \
+         margin: 0; \
+         border-width: 2px; \
+         border-color: #123456; \
+         background: #112233; \
+         background-color: #abcdef01; \
+         color: #000 !important; \
+         font-size: 16px; \
+         z-index: -1; \
+         visibility: visible; \
+         pointer-events: none; \
+    }",
+    )
+    .unwrap();
+    let mut patch = StylePatch::default();
+    for decl in &sheet.rules[0].declarations {
+        patch.apply(decl).unwrap();
+    }
+    assert_eq!(patch.width, Some(Length::Px(100.0)));
+    assert_eq!(patch.height, Some(Length::Percent(50.0)));
+    assert_eq!(patch.min_width, Some(Length::Px(10.0)));
+    assert_eq!(patch.min_height, Some(Length::Px(5.0)));
+    assert_eq!(patch.max_width, Some(Length::Px(200.0)));
+    assert_eq!(patch.max_height, Some(Length::Px(200.0)));
+    assert_eq!(patch.flex_grow, Some(1.0));
+    assert_eq!(patch.flex_shrink, Some(0.0));
+    assert_eq!(patch.position, Some(PositionKind::Absolute));
+    assert_eq!(patch.abs_top, Some(5.0));
+    assert_eq!(patch.abs_right, Some(10.0));
+    assert_eq!(patch.abs_bottom, Some(15.0));
+    assert_eq!(patch.abs_left, Some(20.0));
+    assert_eq!(patch.overflow_x, Some(OverflowKind::Scroll));
+    assert_eq!(patch.overflow_y, Some(OverflowKind::Auto));
+    assert_eq!(patch.white_space, Some(WhiteSpaceKind::Nowrap));
+    assert_eq!(patch.justify_content, Some(AlignKind::Center));
+    assert_eq!(patch.align_items, Some(AlignKind::End));
+    assert_eq!(
+        patch.padding,
+        Some(EdgesPx {
+            top: 10.0,
+            right: 20.0,
+            bottom: 30.0,
+            left: 40.0
+        })
+    );
+    assert_eq!(
+        patch.margin,
+        Some(EdgesPx {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0
+        })
+    );
+    assert_eq!(patch.border_size, Some(2.0));
+    assert_eq!(patch.border_color, Some(0x123456FF));
+    // `background` и `background-color` пишут в одно поле — последняя
+    // декларация выигрывает (`#abcdef01` переопределяет `#112233`).
+    assert_eq!(patch.background, Some(0xABCD_EF01));
+    assert_eq!(patch.font_color, Some(0xFF));
+    assert_eq!(patch.font_size, Some(16.0));
+    assert_eq!(patch.z, Some(-1));
+    assert_eq!(patch.visible, Some(true));
+    assert_eq!(patch.pointer_events, Some(false));
 }

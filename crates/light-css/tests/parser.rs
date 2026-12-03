@@ -1,6 +1,8 @@
 //! Парсер: проверка разбора stylesheet.
 
-use light_css::{Combinator, CssError, CssValue, Length, Property, Specificity, Stylesheet, parse};
+use light_css::{
+    Combinator, CssError, CssValue, Length, Property, Specificity, Stylesheet, parse, parse_recover,
+};
 
 fn parse_ok(input: &str) -> Stylesheet {
     parse(input).unwrap_or_else(|errors| panic!("unexpected errors: {:?}", errors))
@@ -112,10 +114,11 @@ fn parse_important() {
 #[test]
 fn parse_unknown_property_with_hint() {
     let errors = parse_err("div { display: block; }");
-    assert_eq!(errors.len(), 1);
+    // Две отдельные ошибки: «неизвестное свойство» + hint про direction.
+    assert_eq!(errors.len(), 2);
     assert!(errors[0].message.contains("неизвестное свойство: display"));
     assert!(
-        errors[0]
+        errors[1]
             .message
             .contains("структура (Row/Column) задаётся атрибутом direction")
     );
@@ -195,7 +198,13 @@ fn parse_z_index() {
 
 #[test]
 fn parse_missing_semicolon() {
-    let errors = parse_err("div { color: #000 }");
+    // Последняя декларация может опускать `;` перед `}` (и в конце файла).
+    let sheet = parse_ok("div { color: #000 }");
+    assert_eq!(sheet.rules.len(), 1);
+    assert_eq!(sheet.rules[0].declarations.len(), 1);
+    assert_eq!(sheet.rules[0].declarations[0].value, CssValue::Color(0xFF));
+    // Между декларациями `;` всё ещё обязателен.
+    let errors = parse_err("div { color: #000 background: #fff }");
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].message, "ожидается ';'");
 }
@@ -243,6 +252,44 @@ fn parse_sibling_combinator() {
 fn parse_at_rule() {
     let errors = parse_err("@media screen { div { color: #000; } }");
     assert!(errors[0].message.contains("не поддерживаются at-правила"));
+}
+
+#[test]
+fn parse_at_rule_variants() {
+    // At-rule без блока: граница — `;`.
+    let errors = parse_err("@import url('x.css');");
+    assert!(errors[0].message.contains("не поддерживаются at-правила"));
+    // Пустой блок at-rule.
+    let errors = parse_err("@media { }");
+    assert!(errors[0].message.contains("не поддерживаются at-правила"));
+    // Нестыковка: без закрывающей скобки.
+    let errors = parse_err("@media {");
+    assert!(errors[0].message.contains("не поддерживаются at-правила"));
+    // At-rule в конце файла.
+    let errors = parse_err("@media screen { div { color: #000; } } extra");
+    assert!(errors[0].message.contains("не поддерживаются at-правила"));
+    // После at-rule валидное правило всё ещё собирается (через recovery).
+    let sheet = parse_recover("@media screen { div { color: #000; } } span { color: #001; }");
+    assert_eq!(sheet.rules.len(), 1);
+    assert_eq!(sheet.rules[0].declarations.len(), 1);
+}
+
+#[test]
+fn parse_recover_returns_partial_sheet() {
+    // At-правила и сломанные участки пропускаются, валидные правила
+    // сохраняются.
+    let sheet = parse_recover("@media screen { div { color: #000; } }");
+    assert_eq!(sheet.rules.len(), 0);
+    let sheet = parse_recover(
+        "div { color: #000; } @media screen { div { color: #000; } } span { color: #001; }",
+    );
+    assert_eq!(sheet.rules.len(), 2);
+    assert_eq!(sheet.rules[0].declarations.len(), 1);
+    assert_eq!(sheet.rules[1].declarations.len(), 1);
+    // Ошибки в значениях не выбрасывают правило целиком.
+    let sheet = parse_recover("div { color: red; width: 100px; }");
+    assert_eq!(sheet.rules.len(), 1);
+    assert_eq!(sheet.rules[0].declarations.len(), 1);
 }
 
 #[test]
@@ -309,9 +356,11 @@ fn parse_font_size() {
 #[test]
 fn parse_multiple_errors_collected() {
     let errors = parse_err("div { color: red; display: block; }");
-    assert_eq!(errors.len(), 2);
+    // 3 ошибки: hex-цвет + неизвестное свойство + hint про direction.
+    assert_eq!(errors.len(), 3);
     assert!(errors[0].message.contains("hex-цвет"));
     assert!(errors[1].message.contains("неизвестное свойство: display"));
+    assert!(errors[2].message.contains("direction"));
 }
 
 #[test]

@@ -19,6 +19,12 @@ fn property_from_name() {
     assert_eq!(Property::from_name("flex"), Some(Property::Flex));
     assert_eq!(Property::from_name("opacity"), None);
     assert_eq!(Property::from_name("color"), Some(Property::Color));
+    // Сравнение имён нечувствительно к регистру.
+    assert_eq!(Property::from_name("WIDTH"), Some(Property::Width));
+    assert_eq!(
+        Property::from_name("Pointer-Events"),
+        Some(Property::PointerEvents)
+    );
 }
 
 #[test]
@@ -68,6 +74,27 @@ fn test_parse_full_length() {
     let mut i = 0;
     let tokens = toks("50");
     assert!(parse_full_length(&tokens, &mut i).is_err());
+    // Безразмерное ноль допустимо: `width: 0` → `Px(0)`.
+    let mut i = 0;
+    let tokens = toks("0");
+    assert_eq!(
+        parse_full_length(&tokens, &mut i),
+        Ok(CssValue::Length(Length::Px(0.0)))
+    );
+    // `width: 0%` → `Percent(0)`.
+    let mut i = 0;
+    let tokens = toks("0%");
+    assert_eq!(
+        parse_full_length(&tokens, &mut i),
+        Ok(CssValue::Length(Length::Percent(0.0)))
+    );
+    // Единица нечувствительна к регистру.
+    let mut i = 0;
+    let tokens = toks("100PX");
+    assert_eq!(
+        parse_full_length(&tokens, &mut i),
+        Ok(CssValue::Length(Length::Px(100.0)))
+    );
 }
 
 #[test]
@@ -80,6 +107,16 @@ fn test_parse_px_length() {
     );
     let mut i = 0;
     let tokens = toks("10%");
+    assert!(parse_px_length(&tokens, &mut i).is_err());
+    // Безразмерное ноль: `top: 0` → `Px(0)`; ненулевое — ошибка.
+    let mut i = 0;
+    let tokens = toks("0");
+    assert_eq!(
+        parse_px_length(&tokens, &mut i),
+        Ok(CssValue::Length(Length::Px(0.0)))
+    );
+    let mut i = 0;
+    let tokens = toks("10");
     assert!(parse_px_length(&tokens, &mut i).is_err());
 }
 
@@ -123,6 +160,13 @@ fn test_parse_ident_value() {
     let mut i = 0;
     let tokens = toks("relative");
     assert!(parse_ident_value(&tokens, &mut i, &["static", "absolute"], "position").is_err());
+    // Сравнение нечувствительно к регистру; в результат — lowercase.
+    let mut i = 0;
+    let tokens = toks("Absolute");
+    assert_eq!(
+        parse_ident_value(&tokens, &mut i, &["static", "absolute"], "position"),
+        Ok(CssValue::Ident("absolute".into()))
+    );
 }
 
 #[test]
@@ -137,7 +181,7 @@ fn test_parse_flex_value() {
     let tokens = toks("1 0");
     assert_eq!(
         parse_flex_value(&tokens, &mut i),
-        Ok(CssValue::Ident("1 0".into()))
+        Ok(CssValue::Ident("1 0 auto".into()))
     );
     let mut i = 0;
     let tokens = toks("1 0 auto");
@@ -151,6 +195,56 @@ fn test_parse_flex_value() {
     let mut i = 0;
     let tokens = toks("1 0 1 1");
     assert!(parse_flex_value(&tokens, &mut i).is_err());
+}
+
+#[test]
+fn test_parse_flex_value_canonicalization() {
+    // Однозначные ключевые слова канонизируются.
+    let mut i = 0;
+    let tokens = toks("auto");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("1 1 auto".into()))
+    );
+    let mut i = 0;
+    let tokens = toks("none");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("0 0 auto".into()))
+    );
+    let mut i = 0;
+    let tokens = toks("initial");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("0 1 auto".into()))
+    );
+    // Два значения: второе `auto` — `1 auto` → `1 1 auto`.
+    let mut i = 0;
+    let tokens = toks("1 auto");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("1 1 auto".into()))
+    );
+    // Отрицательные grow/shrink — ошибка.
+    let mut i = 0;
+    let tokens = toks("-1 0");
+    assert!(parse_flex_value(&tokens, &mut i).is_err());
+    let mut i = 0;
+    let tokens = toks("1 -0.5");
+    assert!(parse_flex_value(&tokens, &mut i).is_err());
+    // Регистр не важен; `!important` не является частью значения.
+    let mut i = 0;
+    let tokens = toks("AUTO");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("1 1 auto".into()))
+    );
+    let mut i = 0;
+    let tokens = toks("1!important");
+    assert_eq!(
+        parse_flex_value(&tokens, &mut i),
+        Ok(CssValue::Ident("1 1 auto".into()))
+    );
 }
 
 #[test]
@@ -173,4 +267,25 @@ fn test_parse_edges_value() {
     let mut i = 0;
     let tokens = toks("10px 20px 30px 40px 50px");
     assert!(parse_edges_value(&tokens, &mut i, "margin").is_err());
+    // Безразмерное ноль: `padding: 0` → `0px`, `0 0 0 0` → `0px 0px 0px 0px`.
+    let mut i = 0;
+    let tokens = toks("0");
+    assert_eq!(
+        parse_edges_value(&tokens, &mut i, "padding"),
+        Ok(CssValue::Ident("0px".into()))
+    );
+    let mut i = 0;
+    let tokens = toks("0 0 0 0");
+    assert_eq!(
+        parse_edges_value(&tokens, &mut i, "margin"),
+        Ok(CssValue::Ident("0px 0px 0px 0px".into()))
+    );
+    // `padding: 0%` — ошибка (проценты не допустимы в padding/margin).
+    let mut i = 0;
+    let tokens = toks("0%");
+    assert!(parse_edges_value(&tokens, &mut i, "padding").is_err());
+    // Ненулевое безразмерное значение — ошибка.
+    let mut i = 0;
+    let tokens = toks("10");
+    assert!(parse_edges_value(&tokens, &mut i, "padding").is_err());
 }

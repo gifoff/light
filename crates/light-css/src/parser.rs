@@ -13,6 +13,9 @@
 //!
 //! Комментарии `/* ... */` пропускаются везде. Пустой stylesheet допустим.
 //! Все ошибки накапливаются в `Vec<CssError>` с позицией (строка, столбец).
+//!
+//! Последняя декларация в блоке может опускать `;` перед `}` или в конце
+//! файла; между декларациями `;` обязателен.
 
 use crate::ast::*;
 use crate::error::CssError;
@@ -29,6 +32,26 @@ use crate::tokenizer::{Token, TokenKind, tokenize};
 /// найденными ошибками (парсер не останавливается на первой ошибке, а
 /// пытается синхронизироваться и продолжить сбор).
 pub fn parse(input: &str) -> Result<Stylesheet, Vec<CssError>> {
+    let (sheet, errors) = parse_inner(input);
+    if errors.is_empty() {
+        Ok(sheet)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Разбирает stylesheet с восстановлением (recovery).
+///
+/// Всегда возвращает `Stylesheet` — максимум валидных правил из повреждённого
+/// входа: несогласованные участки (at-правила, обрывы, неизвестные
+/// свойства) пропускаются, а не вызывают паник. Ошибки не возвращаются.
+pub fn parse_recover(input: &str) -> Stylesheet {
+    let (sheet, _errors) = parse_inner(input);
+    sheet
+}
+
+/// Разбирает stylesheet, возвращая `(Stylesheet, Vec<CssError>)`.
+fn parse_inner(input: &str) -> (Stylesheet, Vec<CssError>) {
     let tokens = tokenize(input);
     let mut errors: Vec<CssError> = Vec::new();
     let mut rules: Vec<Rule> = Vec::new();
@@ -40,58 +63,78 @@ pub fn parse(input: &str) -> Result<Stylesheet, Vec<CssError>> {
             break;
         }
 
-        let selectors = match parse_selector_list(&tokens, &mut i, &mut errors) {
-            Some(selectors) => selectors,
-            None => {
-                let before = i;
-                skip_to_brace(&tokens, &mut i);
-                // Если не продвинулись (например, стоим сразу на скобке),
-                // сдвигаем на один токен, чтобы не застрять в бесконечном цикле.
-                if i == before {
-                    i += 1;
-                }
-                continue;
-            }
+        let rule = match recover_rule(&tokens, &mut i, &mut errors, rules.len() as u32) {
+            Some(rule) => rule,
+            None => continue,
         };
-
-        skip_ws(&tokens, &mut i);
-        if !is_open_brace(&tokens, i) {
-            errors.push(CssError::new(
-                "ожидается '{'",
-                tokens[i].line,
-                tokens[i].column,
-            ));
-            skip_to_brace(&tokens, &mut i);
-            continue;
-        }
-        i += 1;
-
-        let declarations = parse_declarations(&tokens, &mut i, &mut errors);
-
-        skip_ws(&tokens, &mut i);
-        if !is_close_brace(&tokens, i) {
-            errors.push(CssError::new(
-                "ожидается '}'",
-                tokens[i].line,
-                tokens[i].column,
-            ));
-            skip_to_brace(&tokens, &mut i);
-            continue;
-        }
-        i += 1;
-
-        rules.push(Rule {
-            selectors,
-            declarations,
-            order: rules.len() as u32,
-        });
+        rules.push(rule);
     }
 
-    if errors.is_empty() {
-        Ok(Stylesheet { rules })
-    } else {
-        Err(errors)
+    (Stylesheet { rules }, errors)
+}
+
+/// Разбирает одно правило: `selector { declaration* }`.
+///
+/// Возвращает `None`, если правило не удалось разобрать (ошибка уже
+/// записана в `errors`, индекс синхронизирован: всегда продвигается
+/// вперёд, зацикливание невозможно).
+fn recover_rule(
+    tokens: &[Token],
+    i: &mut usize,
+    errors: &mut Vec<CssError>,
+    order: u32,
+) -> Option<Rule> {
+    let selectors = match parse_selector_list(tokens, i, errors) {
+        Some(selectors) => selectors,
+        None => {
+            // At-rule (`@media`, `@import`, ...): пропускаем блок целиком
+            // (если есть) или до `;` (если at-rule без блока).
+            if matches!(tokens[*i].kind, TokenKind::At) {
+                skip_at_rule(tokens, i);
+                return None;
+            }
+            let before = *i;
+            skip_to_brace(tokens, i);
+            // Если не продвинулись (например, стоим сразу на скобке),
+            // сдвигаем на один токен, чтобы не застрять в бесконечном цикле.
+            if *i == before {
+                *i += 1;
+            }
+            return None;
+        }
+    };
+
+    skip_ws(tokens, i);
+    if !is_open_brace(tokens, *i) {
+        errors.push(CssError::new(
+            "ожидается '{'",
+            tokens[*i].line,
+            tokens[*i].column,
+        ));
+        skip_to_brace(tokens, i);
+        return None;
     }
+    *i += 1;
+
+    let declarations = parse_declarations(tokens, i, errors);
+
+    skip_ws(tokens, i);
+    if !is_close_brace(tokens, *i) {
+        errors.push(CssError::new(
+            "ожидается '}'",
+            tokens[*i].line,
+            tokens[*i].column,
+        ));
+        skip_to_brace(tokens, i);
+        return None;
+    }
+    *i += 1;
+
+    Some(Rule {
+        selectors,
+        declarations,
+        order,
+    })
 }
 
 /// Блок объявлений: `declaration*`.
@@ -110,20 +153,33 @@ fn parse_declarations(
             // Ошибка «ожидается '}'» будет сообщена парсером на верхнем уровне.
             break;
         }
+        if is_open_brace(tokens, *i) {
+            // Лишняя `{` внутри блока — обрыв; синхронизация до `}` и
+            // ошибка «ожидается '}'» сообщаются на верхнем уровне.
+            // Без этого `skip_to_semicolon_or_brace` не продвигал бы
+            // индекс и парсер зациклился.
+            break;
+        }
 
         let property = match &tokens[*i].kind {
             TokenKind::Ident(name) => match Property::from_name(name) {
                 Some(prop) => prop,
                 None => {
-                    let msg = if unsupported_with_direction_hint(name) {
-                        format!(
-                            "неизвестное свойство: {} (структура (Row/Column) задаётся атрибутом direction)",
-                            name
-                        )
-                    } else {
-                        format!("неизвестное свойство: {}", name)
-                    };
-                    errors.push(CssError::new(msg, tokens[*i].line, tokens[*i].column));
+                    errors.push(CssError::new(
+                        format!("неизвестное свойство: {}", name),
+                        tokens[*i].line,
+                        tokens[*i].column,
+                    ));
+                    if unsupported_with_direction_hint(name) {
+                        errors.push(CssError::new(
+                            format!(
+                                "{}: структура (Row/Column) задаётся атрибутом direction",
+                                name
+                            ),
+                            tokens[*i].line,
+                            tokens[*i].column,
+                        ));
+                    }
                     *i += 1;
                     skip_to_semicolon_or_brace(tokens, i);
                     continue;
@@ -170,7 +226,7 @@ fn parse_declarations(
             skip_ws(tokens, i);
             let important_word = matches!(
                 &tokens[*i].kind,
-                TokenKind::Ident(name) if name == "important"
+                TokenKind::Ident(name) if name.eq_ignore_ascii_case("important")
             );
             if !important_word {
                 errors.push(CssError::new(
@@ -188,6 +244,9 @@ fn parse_declarations(
         skip_ws(tokens, i);
         if is_semicolon(tokens, *i) {
             *i += 1;
+        } else if is_close_brace(tokens, *i) || at_eof(tokens, *i) {
+            // Последняя декларация может опускать `;` перед `}` или в конце
+            // файла.
         } else {
             errors.push(CssError::new(
                 "ожидается ';'",
@@ -259,7 +318,7 @@ fn parse_declaration_value(
         Property::ZIndex => parse_integer(tokens, i),
         Property::Visibility => parse_ident_value(tokens, i, &["visible", "hidden"], "visibility"),
         Property::PointerEvents => {
-            parse_ident_value(tokens, i, &["visible", "hidden"], "pointer-events")
+            parse_ident_value(tokens, i, &["none", "auto"], "pointer-events")
         }
     }
 }
@@ -315,6 +374,8 @@ fn is_bang(tokens: &[Token], i: usize) -> bool {
 }
 
 /// Пропускает токены до `;` (которая потребляется) или `}`.
+///
+/// Останавливается на `Eof` и не выходит за конец массива токенов.
 fn skip_to_semicolon_or_brace(tokens: &[Token], i: &mut usize) {
     while *i < tokens.len() {
         match &tokens[*i].kind {
@@ -323,20 +384,74 @@ fn skip_to_semicolon_or_brace(tokens: &[Token], i: &mut usize) {
                 return;
             }
             TokenKind::CloseBrace => return,
+            TokenKind::Eof => return,
             _ => *i += 1,
         }
     }
 }
 
 /// Пропускает токены до любой скобки.
+///
+/// Останавливается на `Eof` и не выходит за конец массива токенов.
 fn skip_to_brace(tokens: &[Token], i: &mut usize) {
     while *i < tokens.len() {
-        if matches!(
-            &tokens[*i].kind,
-            TokenKind::OpenBrace | TokenKind::CloseBrace
-        ) {
-            return;
+        match &tokens[*i].kind {
+            TokenKind::OpenBrace | TokenKind::CloseBrace => return,
+            TokenKind::Eof => return,
+            _ => *i += 1,
         }
-        *i += 1;
+    }
+}
+
+/// Пропускает at-rule.
+///
+/// Если at-rule имеет блок (`{ ... }`) — пропускаем его целиком, включая
+/// вложенные блоки; иначе — до `;` (граница at-rule без блока).
+fn skip_at_rule(tokens: &[Token], i: &mut usize) {
+    let mut j = *i;
+    while j < tokens.len() {
+        match &tokens[j].kind {
+            TokenKind::OpenBrace => {
+                // `j` указывает на `{` — `skip_block` потребляет его и
+                // закрывающую скобку.
+                skip_block(tokens, &mut j);
+                *i = j;
+                return;
+            }
+            TokenKind::Semicolon => {
+                *i = j + 1;
+                return;
+            }
+            TokenKind::Eof => {
+                *i = j;
+                return;
+            }
+            _ => j += 1,
+        }
+    }
+}
+
+/// Пропускает блок `{ ... }` целиком; `i` указывает на открывающую скобку.
+///
+/// Каждый проход цикла обязательно продвигает индекс вперёд, поэтому
+/// зацикливание невозможно.
+fn skip_block(tokens: &[Token], i: &mut usize) {
+    let mut depth = 0usize;
+    while *i < tokens.len() {
+        match &tokens[*i].kind {
+            TokenKind::OpenBrace => {
+                depth += 1;
+                *i += 1;
+            }
+            TokenKind::CloseBrace => {
+                depth = depth.saturating_sub(1);
+                *i += 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            TokenKind::Eof => return,
+            _ => *i += 1,
+        }
     }
 }

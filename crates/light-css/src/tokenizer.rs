@@ -107,6 +107,8 @@ fn push_token(tokens: &mut Vec<Token>, kind: TokenKind, line: u32, column: u32) 
 
 /// Разбирает текст stylesheet в последовательность токенов.
 pub fn tokenize(input: &str) -> Vec<Token> {
+    // Срезаем BOM (U+FEFF) в начале текста, если он есть.
+    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let mut tokens: Vec<Token> = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let len = chars.len();
