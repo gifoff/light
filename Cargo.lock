@@ -2367,6 +2367,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "light-fw-css"
+version = "0.21.0-alpha.2"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "light-fw-devtools-web"
 version = "0.21.0-alpha.2"
 dependencies = [

@@ -8,6 +8,7 @@ members = [
     "crates/light-behavior-validation",
     "crates/light-macros",
     "crates/light-html",
+    "crates/light-css",
     "crates/light-demo",
     "crates/light-cli-core",
     "examples/counter",
@@ -62,6 +63,7 @@ light-fw-element-form = { path = "crates/light-element-form", version = "0.21.0-
 light-fw-behavior-validation = { path = "crates/light-behavior-validation", version = "0.21.0-alpha.2" }
 light-fw-macros = { path = "crates/light-macros", version = "0.21.0-alpha.2" }
 light-fw-html = { path = "crates/light-html", version = "0.21.0-alpha.2" }
+light-fw-css = { path = "crates/light-css", version = "0.21.0-alpha.2" }
 light-fw-cli-core = { path = "crates/light-cli-core", version = "0.21.0-alpha.2" }
 light-fw-devtools-web = { path = "crates/light-devtools-web", version = "0.21.0-alpha.2" }
 # 0.20.0 (этап 1): скелетные крейты декомпозиции `light-fw-core`.
