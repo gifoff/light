@@ -106,6 +106,29 @@ fn apply_flex_grow_shrink() {
 }
 
 #[test]
+fn apply_flex_non_negative() {
+    // Отрицательные и неконечные числа не записываются в patch.
+    let mut patch = StylePatch::default();
+    assert!(
+        patch
+            .apply(&decl(Property::FlexGrow, CssValue::Number(-1.0)))
+            .is_err()
+    );
+    assert_eq!(patch.flex_grow, None);
+    assert!(
+        patch
+            .apply(&decl(Property::FlexShrink, CssValue::Number(f32::NAN)))
+            .is_err()
+    );
+    assert_eq!(patch.flex_shrink, None);
+    // Валидное значение записывается.
+    patch
+        .apply(&decl(Property::FlexGrow, CssValue::Number(2.0)))
+        .unwrap();
+    assert_eq!(patch.flex_grow, Some(2.0));
+}
+
+#[test]
 fn apply_position() {
     let mut patch = StylePatch::default();
     patch
@@ -115,12 +138,26 @@ fn apply_position() {
         ))
         .unwrap();
     assert_eq!(patch.position, Some(PositionKind::Absolute));
+    // `static`/`relative`/`flow` — flow-позиция, `fixed`/`sticky` — ошибка.
+    patch
+        .apply(&decl(
+            Property::Position,
+            CssValue::Ident("relative".into()),
+        ))
+        .unwrap();
+    assert_eq!(patch.position, Some(PositionKind::Flow));
+    patch
+        .apply(&decl(Property::Position, CssValue::Ident("static".into())))
+        .unwrap();
+    assert_eq!(patch.position, Some(PositionKind::Flow));
     assert!(
         patch
-            .apply(&decl(
-                Property::Position,
-                CssValue::Ident("relative".into())
-            ))
+            .apply(&decl(Property::Position, CssValue::Ident("fixed".into())))
+            .is_err()
+    );
+    assert!(
+        patch
+            .apply(&decl(Property::Position, CssValue::Ident("sticky".into())))
             .is_err()
     );
 }
@@ -169,15 +206,8 @@ fn apply_z_index() {
 }
 
 #[test]
-fn apply_visibility_and_pointer_events() {
+fn apply_pointer_events() {
     let mut patch = StylePatch::default();
-    patch
-        .apply(&decl(
-            Property::Visibility,
-            CssValue::Ident("visible".into()),
-        ))
-        .unwrap();
-    assert_eq!(patch.visible, Some(true));
     patch
         .apply(&decl(
             Property::PointerEvents,
@@ -370,7 +400,6 @@ fn parse_apply_per_property() {
          color: #000 !important; \
          font-size: 16px; \
          z-index: -1; \
-         visibility: visible; \
          pointer-events: none; \
     }",
     )
@@ -423,6 +452,5 @@ fn parse_apply_per_property() {
     assert_eq!(patch.font_color, Some(0xFF));
     assert_eq!(patch.font_size, Some(16.0));
     assert_eq!(patch.z, Some(-1));
-    assert_eq!(patch.visible, Some(true));
     assert_eq!(patch.pointer_events, Some(false));
 }

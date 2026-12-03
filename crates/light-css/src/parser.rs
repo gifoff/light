@@ -20,8 +20,9 @@
 use crate::ast::*;
 use crate::error::CssError;
 use crate::property::{
-    at_eof, parse_color, parse_edges_value, parse_flex_value, parse_full_length, parse_ident_value,
-    parse_integer, parse_number, parse_px_length, skip_ws, unsupported_with_direction_hint,
+    at_eof, parse_align_value, parse_color, parse_edges_value, parse_flex_value, parse_full_length,
+    parse_ident_value, parse_integer, parse_non_negative_number, parse_px_length, skip_ws,
+    unsupported_hint,
 };
 use crate::selector::parse_selector_list;
 use crate::tokenizer::{Token, TokenKind, tokenize};
@@ -40,14 +41,27 @@ pub fn parse(input: &str) -> Result<Stylesheet, Vec<CssError>> {
     }
 }
 
+/// Результат разбора: (возможный частичный) stylesheet и все найденные ошибки.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseOutcome {
+    /// Stylesheet (может быть частичным после recovery).
+    pub stylesheet: Stylesheet,
+    /// Все найденные ошибки разбора.
+    pub errors: Vec<CssError>,
+}
+
 /// Разбирает stylesheet с восстановлением (recovery).
 ///
-/// Всегда возвращает `Stylesheet` — максимум валидных правил из повреждённого
-/// входа: несогласованные участки (at-правила, обрывы, неизвестные
-/// свойства) пропускаются, а не вызывают паник. Ошибки не возвращаются.
-pub fn parse_recover(input: &str) -> Stylesheet {
-    let (sheet, _errors) = parse_inner(input);
-    sheet
+/// Всегда возвращает `ParseOutcome` — максимум валидных правил из
+/// повреждённого входа: несогласованные участки (at-правила, обрывы,
+/// неизвестные свойства) пропускаются, а не вызывают паник. Ошибки
+/// возвращаются вместе с stylesheet.
+pub fn parse_recover(input: &str) -> ParseOutcome {
+    let (sheet, errors) = parse_inner(input);
+    ParseOutcome {
+        stylesheet: sheet,
+        errors,
+    }
 }
 
 /// Разбирает stylesheet, возвращая `(Stylesheet, Vec<CssError>)`.
@@ -61,6 +75,12 @@ fn parse_inner(input: &str) -> (Stylesheet, Vec<CssError>) {
         skip_ws(&tokens, &mut i);
         if at_eof(&tokens, i) {
             break;
+        }
+        // Лишние `;`/`}` на уровне stylesheet — пропускаем без ошибки
+        // (блок уже закрыт, а лишняя `;` — просто шум).
+        if matches!(tokens[i].kind, TokenKind::Semicolon | TokenKind::CloseBrace) {
+            i += 1;
+            continue;
         }
 
         let rule = match recover_rule(&tokens, &mut i, &mut errors, rules.len() as u32) {
@@ -93,13 +113,11 @@ fn recover_rule(
                 skip_at_rule(tokens, i);
                 return None;
             }
-            let before = *i;
-            skip_to_brace(tokens, i);
-            // Если не продвинулись (например, стоим сразу на скобке),
-            // сдвигаем на один токен, чтобы не застрять в бесконечном цикле.
-            if *i == before {
-                *i += 1;
-            }
+            // Ошибка в селекторе: пропускаем до `;` (потребляем) или до
+            // следующего блока `{ ... }` (пропускаем целиком), чтобы
+            // не дёргать лишние ошибки из тела блока и сохранить
+            // последующие валидные правила.
+            skip_to_semicolon_or_block(tokens, i);
             return None;
         }
     };
@@ -111,7 +129,7 @@ fn recover_rule(
             tokens[*i].line,
             tokens[*i].column,
         ));
-        skip_to_brace(tokens, i);
+        skip_to_semicolon_or_block(tokens, i);
         return None;
     }
     *i += 1;
@@ -165,21 +183,11 @@ fn parse_declarations(
             TokenKind::Ident(name) => match Property::from_name(name) {
                 Some(prop) => prop,
                 None => {
-                    errors.push(CssError::new(
-                        format!("неизвестное свойство: {}", name),
-                        tokens[*i].line,
-                        tokens[*i].column,
-                    ));
-                    if unsupported_with_direction_hint(name) {
-                        errors.push(CssError::new(
-                            format!(
-                                "{}: структура (Row/Column) задаётся атрибутом direction",
-                                name
-                            ),
-                            tokens[*i].line,
-                            tokens[*i].column,
-                        ));
-                    }
+                    let message = match unsupported_hint(name) {
+                        Some(hint) => format!("неизвестное свойство: {} ({hint})", name),
+                        None => format!("неизвестное свойство: {}", name),
+                    };
+                    errors.push(CssError::new(message, tokens[*i].line, tokens[*i].column));
                     *i += 1;
                     skip_to_semicolon_or_brace(tokens, i);
                     continue;
@@ -293,11 +301,17 @@ fn parse_declaration_value(
         | Property::MarginRight
         | Property::MarginBottom
         | Property::MarginLeft => parse_px_length(tokens, i),
-        Property::FlexGrow | Property::FlexShrink => parse_number(tokens, i),
+        Property::FlexGrow => parse_non_negative_number(tokens, i, "flex-grow"),
+        Property::FlexShrink => parse_non_negative_number(tokens, i, "flex-shrink"),
         Property::Flex => parse_flex_value(tokens, i),
         Property::Padding => parse_edges_value(tokens, i, "padding"),
         Property::Margin => parse_edges_value(tokens, i, "margin"),
-        Property::Position => parse_ident_value(tokens, i, &["static", "absolute"], "position"),
+        Property::Position => parse_ident_value(
+            tokens,
+            i,
+            &["static", "relative", "flow", "absolute"],
+            "position",
+        ),
         Property::Overflow | Property::OverflowX | Property::OverflowY => parse_ident_value(
             tokens,
             i,
@@ -305,18 +319,13 @@ fn parse_declaration_value(
             "overflow",
         ),
         Property::WhiteSpace => parse_ident_value(tokens, i, &["normal", "nowrap"], "white-space"),
-        Property::JustifyContent => {
-            parse_ident_value(tokens, i, &["start", "center", "end"], "justify-content")
-        }
-        Property::AlignItems => {
-            parse_ident_value(tokens, i, &["start", "center", "end"], "align-items")
-        }
+        Property::JustifyContent => parse_align_value(tokens, i, "justify-content"),
+        Property::AlignItems => parse_align_value(tokens, i, "align-items"),
         Property::Color
         | Property::Background
         | Property::BackgroundColor
         | Property::BorderColor => parse_color(tokens, i),
         Property::ZIndex => parse_integer(tokens, i),
-        Property::Visibility => parse_ident_value(tokens, i, &["visible", "hidden"], "visibility"),
         Property::PointerEvents => {
             parse_ident_value(tokens, i, &["none", "auto"], "pointer-events")
         }
@@ -371,6 +380,32 @@ fn is_bang(tokens: &[Token], i: usize) -> bool {
             ..
         })
     )
+}
+
+/// Пропускает токены до `;` (которая потребляется) или до следующего
+/// блока `{ ... }` (который пропускается целиком).
+///
+/// Используется при синхронизации после ошибки в селекторе: сломанный
+/// участок выбрасывается без разбора его содержимого (без лишних ошибок),
+/// а последующие валидные правила сохраняются. Останавливается на `Eof`
+/// и не выходит за конец массива токенов.
+fn skip_to_semicolon_or_block(tokens: &[Token], i: &mut usize) {
+    while *i < tokens.len() {
+        match &tokens[*i].kind {
+            TokenKind::Semicolon => {
+                *i += 1;
+                return;
+            }
+            TokenKind::OpenBrace => {
+                // `i` указывает на `{` — `skip_block` потребляет его и
+                // закрывающую скобку.
+                skip_block(tokens, i);
+                return;
+            }
+            TokenKind::CloseBrace | TokenKind::Eof => return,
+            _ => *i += 1,
+        }
+    }
 }
 
 /// Пропускает токены до `;` (которая потребляется) или `}`.

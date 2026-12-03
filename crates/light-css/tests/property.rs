@@ -3,8 +3,8 @@
 use light_css::ast::{CssValue, Length, Property};
 use light_css::property::{
     parse_color, parse_edges_value, parse_flex_value, parse_full_length, parse_hex_color,
-    parse_ident_value, parse_integer, parse_number, parse_px_length,
-    unsupported_with_direction_hint,
+    parse_ident_value, parse_integer, parse_non_negative_number, parse_number, parse_px_length,
+    unsupported_hint,
 };
 use light_css::tokenizer::{Token, tokenize};
 
@@ -34,10 +34,25 @@ fn property_as_str_roundtrip() {
 }
 
 #[test]
-fn unsupported_with_direction_hint_check() {
-    assert!(unsupported_with_direction_hint("display"));
-    assert!(unsupported_with_direction_hint("gap"));
-    assert!(!unsupported_with_direction_hint("width"));
+fn unsupported_hint_check() {
+    assert_eq!(
+        unsupported_hint("display"),
+        Some("структура (Row/Column) задаётся атрибутом direction; скрытие — visible или v-if")
+    );
+    assert_eq!(
+        unsupported_hint("gap"),
+        Some("отступы между детьми задаются padding/margin")
+    );
+    assert_eq!(
+        unsupported_hint("opacity"),
+        Some("прозрачность задаётся alpha-каналом цвета (например, #RRGGBBAA)")
+    );
+    assert_eq!(
+        unsupported_hint("visibility"),
+        Some("видимость задаётся атрибутом visible (элемент выпадает из раскладки) или v-if")
+    );
+    assert_eq!(unsupported_hint("border-radius"), Some("не поддерживается"));
+    assert_eq!(unsupported_hint("width"), None);
 }
 
 #[test]
@@ -131,6 +146,33 @@ fn parse_number_and_integer() {
     let mut i = 0;
     let tokens = toks("1.5");
     assert!(parse_integer(&tokens, &mut i).is_err());
+}
+
+#[test]
+fn test_parse_non_negative_number() {
+    // `flex-grow`/`flex-shrink`: только неотрицательные конечные числа.
+    let mut i = 0;
+    let tokens = toks("1.5");
+    assert_eq!(
+        parse_non_negative_number(&tokens, &mut i, "flex-grow"),
+        Ok(CssValue::Number(1.5))
+    );
+    let mut i = 0;
+    let tokens = toks("0");
+    assert_eq!(
+        parse_non_negative_number(&tokens, &mut i, "flex-grow"),
+        Ok(CssValue::Number(0.0))
+    );
+    let mut i = 0;
+    let tokens = toks("-2");
+    assert!(parse_non_negative_number(&tokens, &mut i, "flex-grow").is_err());
+    let mut i = 0;
+    let tokens = toks("-0.5");
+    assert!(parse_non_negative_number(&tokens, &mut i, "flex-shrink").is_err());
+    // Нон-число — тоже ошибка.
+    let mut i = 0;
+    let tokens = toks("auto");
+    assert!(parse_non_negative_number(&tokens, &mut i, "flex-grow").is_err());
 }
 
 #[test]

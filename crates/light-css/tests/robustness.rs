@@ -28,7 +28,6 @@ const VALID_STYLESHEET: &str = "div.card#main > span { \
     justify-content: center; \
     align-items: end; \
     z-index: -1; \
-    visibility: visible; \
     pointer-events: none; \
     flex: 1 0 auto; \
     flex-grow: 2.5; \

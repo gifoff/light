@@ -9,19 +9,23 @@ use crate::ast::{CssValue, Length, Property};
 use crate::error::CssError;
 use crate::tokenizer::{Token, TokenKind};
 
-/// Список свойств, которые явно не поддерживаются и дают hint про `direction`.
+/// Возвращает подсказку для явно неподдерживаемого свойства (если есть).
 ///
-/// Структура (Row/Column) в Light задаётся атрибутом `direction`, а не
-/// CSS-свойствами из этого списка.
-pub const UNSUPPORTED_WITH_DIRECTION_HINT: &[&str] = &[
-    "display",
-    "flex-direction",
-    "gap",
-    "opacity",
-    "border-radius",
-    "box-shadow",
-    "transition",
-];
+/// Сравнение имени нечувствительно к регистру.
+pub fn unsupported_hint(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "display" | "flex-direction" => {
+            Some("структура (Row/Column) задаётся атрибутом direction; скрытие — visible или v-if")
+        }
+        "gap" => Some("отступы между детьми задаются padding/margin"),
+        "opacity" => Some("прозрачность задаётся alpha-каналом цвета (например, #RRGGBBAA)"),
+        "visibility" => {
+            Some("видимость задаётся атрибутом visible (элемент выпадает из раскладки) или v-if")
+        }
+        "border-radius" | "box-shadow" | "transition" => Some("не поддерживается"),
+        _ => None,
+    }
+}
 
 impl crate::ast::Property {
     /// Создать вариант из имени свойства (из whitelist).
@@ -67,7 +71,6 @@ impl crate::ast::Property {
             "justify-content" => Property::JustifyContent,
             "align-items" => Property::AlignItems,
             "z-index" => Property::ZIndex,
-            "visibility" => Property::Visibility,
             "pointer-events" => Property::PointerEvents,
             _ => return None,
         })
@@ -113,7 +116,6 @@ impl crate::ast::Property {
             Property::JustifyContent => "justify-content",
             Property::AlignItems => "align-items",
             Property::ZIndex => "z-index",
-            Property::Visibility => "visibility",
             Property::PointerEvents => "pointer-events",
         }
     }
@@ -123,14 +125,6 @@ impl std::fmt::Display for crate::ast::Property {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
     }
-}
-
-/// Отдельная проверка: является ли имя свойства явно неподдерживаемым
-/// (с hint про `direction`).
-///
-/// Сравнение имени нечувствительно к регистру.
-pub fn unsupported_with_direction_hint(name: &str) -> bool {
-    UNSUPPORTED_WITH_DIRECTION_HINT.contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// Пропускает пробелы.
@@ -244,6 +238,38 @@ pub fn parse_number(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssErro
     }
 }
 
+/// Разбирает неотрицательное число (`flex-grow`/`flex-shrink`):
+/// конечное и `>= 0.0`.
+pub fn parse_non_negative_number(
+    tokens: &[Token],
+    i: &mut usize,
+    prop: &str,
+) -> Result<CssValue, CssError> {
+    match &tokens[*i].kind {
+        TokenKind::Number(text) => {
+            let (line, column) = (tokens[*i].line, tokens[*i].column);
+            let f = parse_f32(text, tokens, i)?;
+            *i += 1;
+            if !f.is_finite() || f < 0.0 {
+                return Err(CssError::new(
+                    format!(
+                        "неверное значение для {}: число должно быть неотрицательным",
+                        prop
+                    ),
+                    line,
+                    column,
+                ));
+            }
+            Ok(CssValue::Number(f))
+        }
+        _ => Err(CssError::new(
+            format!("неверное значение для {}: ожидается число", prop),
+            tokens[*i].line,
+            tokens[*i].column,
+        )),
+    }
+}
+
 /// Разбирает целое число (например, `z-index`): только целые значения.
 pub fn parse_integer(tokens: &[Token], i: &mut usize) -> Result<CssValue, CssError> {
     match &tokens[*i].kind {
@@ -301,6 +327,47 @@ pub fn parse_ident_value(
                     tokens[*i].line,
                     tokens[*i].column,
                 ))
+            }
+        }
+        _ => Err(CssError::new(
+            format!("неверное значение для {}: ожидается ключевое слово", prop),
+            tokens[*i].line,
+            tokens[*i].column,
+        )),
+    }
+}
+
+/// Разбирает `justify-content`/`align-items`: `start`/`flex-start` → `start`,
+/// `end`/`flex-end` → `end`, `center` → `center`; `space-between`, `stretch`,
+/// `baseline` — не поддерживаются в Light.
+///
+/// Значение нормализуется в lowercase (`flex-start` → `start`).
+pub fn parse_align_value(
+    tokens: &[Token],
+    i: &mut usize,
+    prop: &str,
+) -> Result<CssValue, CssError> {
+    match &tokens[*i].kind {
+        TokenKind::Ident(name) => {
+            let name = name.to_ascii_lowercase();
+            match name.as_str() {
+                "start" | "flex-start" => {
+                    *i += 1;
+                    Ok(CssValue::Ident("start".into()))
+                }
+                "end" | "flex-end" => {
+                    *i += 1;
+                    Ok(CssValue::Ident("end".into()))
+                }
+                "center" => {
+                    *i += 1;
+                    Ok(CssValue::Ident("center".into()))
+                }
+                _other => Err(CssError::new(
+                    "не поддерживается в Light",
+                    tokens[*i].line,
+                    tokens[*i].column,
+                )),
             }
         }
         _ => Err(CssError::new(

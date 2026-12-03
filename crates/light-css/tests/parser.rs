@@ -114,11 +114,11 @@ fn parse_important() {
 #[test]
 fn parse_unknown_property_with_hint() {
     let errors = parse_err("div { display: block; }");
-    // Две отдельные ошибки: «неизвестное свойство» + hint про direction.
-    assert_eq!(errors.len(), 2);
+    // Одна ошибка: «неизвестное свойство» с подсказкой в скобках.
+    assert_eq!(errors.len(), 1);
     assert!(errors[0].message.contains("неизвестное свойство: display"));
     assert!(
-        errors[1]
+        errors[0]
             .message
             .contains("структура (Row/Column) задаётся атрибутом direction")
     );
@@ -164,8 +164,48 @@ fn parse_position() {
         sheet.rules[0].declarations[0].value,
         CssValue::Ident("absolute".into())
     );
-    let errors = parse_err("div { position: relative; }");
+    // `static`/`relative`/`flow` — flow-позиция, `fixed`/`sticky` — нет.
+    let sheet = parse_ok("div { position: relative; }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        CssValue::Ident("relative".into())
+    );
+    let sheet = parse_ok("div { position: static; }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        CssValue::Ident("static".into())
+    );
+    let errors = parse_err("div { position: fixed; }");
     assert!(errors[0].message.contains("неверное значение для position"));
+    let errors = parse_err("div { position: sticky; }");
+    assert!(errors[0].message.contains("неверное значение для position"));
+}
+
+#[test]
+fn parse_align_values() {
+    // `flex-start`/`flex-end` нормализуются в `start`/`end`.
+    let sheet = parse_ok("div { justify-content: flex-start; }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        CssValue::Ident("start".into())
+    );
+    let sheet = parse_ok("div { align-items: flex-end; }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        CssValue::Ident("end".into())
+    );
+    let sheet = parse_ok("div { justify-content: center; }");
+    assert_eq!(
+        sheet.rules[0].declarations[0].value,
+        CssValue::Ident("center".into())
+    );
+    // `space-between`/`stretch`/`baseline` — не поддерживаются в Light.
+    let errors = parse_err("div { justify-content: space-between; }");
+    assert!(errors[0].message.contains("не поддерживается в Light"));
+    let errors = parse_err("div { align-items: stretch; }");
+    assert!(errors[0].message.contains("не поддерживается в Light"));
+    let errors = parse_err("div { align-items: baseline; }");
+    assert!(errors[0].message.contains("не поддерживается в Light"));
 }
 
 #[test]
@@ -270,8 +310,8 @@ fn parse_at_rule_variants() {
     assert!(errors[0].message.contains("не поддерживаются at-правила"));
     // После at-rule валидное правило всё ещё собирается (через recovery).
     let sheet = parse_recover("@media screen { div { color: #000; } } span { color: #001; }");
-    assert_eq!(sheet.rules.len(), 1);
-    assert_eq!(sheet.rules[0].declarations.len(), 1);
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(sheet.stylesheet.rules[0].declarations.len(), 1);
 }
 
 #[test]
@@ -279,17 +319,29 @@ fn parse_recover_returns_partial_sheet() {
     // At-правила и сломанные участки пропускаются, валидные правила
     // сохраняются.
     let sheet = parse_recover("@media screen { div { color: #000; } }");
-    assert_eq!(sheet.rules.len(), 0);
+    assert_eq!(sheet.stylesheet.rules.len(), 0);
     let sheet = parse_recover(
         "div { color: #000; } @media screen { div { color: #000; } } span { color: #001; }",
     );
-    assert_eq!(sheet.rules.len(), 2);
-    assert_eq!(sheet.rules[0].declarations.len(), 1);
-    assert_eq!(sheet.rules[1].declarations.len(), 1);
+    assert_eq!(sheet.stylesheet.rules.len(), 2);
+    assert_eq!(sheet.stylesheet.rules[0].declarations.len(), 1);
+    assert_eq!(sheet.stylesheet.rules[1].declarations.len(), 1);
     // Ошибки в значениях не выбрасывают правило целиком.
     let sheet = parse_recover("div { color: red; width: 100px; }");
-    assert_eq!(sheet.rules.len(), 1);
-    assert_eq!(sheet.rules[0].declarations.len(), 1);
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(sheet.stylesheet.rules[0].declarations.len(), 1);
+}
+
+#[test]
+fn parse_recover_keeps_valid_rule_with_trailing_error() {
+    // Валидное правило сохраняется, сломанный хвост даёт ошибку.
+    let sheet = parse_recover("a { width: 1px } bad-prop: 1;");
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("a".into())
+    );
+    assert!(!sheet.errors.is_empty());
 }
 
 #[test]
@@ -356,11 +408,11 @@ fn parse_font_size() {
 #[test]
 fn parse_multiple_errors_collected() {
     let errors = parse_err("div { color: red; display: block; }");
-    // 3 ошибки: hex-цвет + неизвестное свойство + hint про direction.
-    assert_eq!(errors.len(), 3);
+    // 2 ошибки: hex-цвет + неизвестное свойство (hint в той же ошибке).
+    assert_eq!(errors.len(), 2);
     assert!(errors[0].message.contains("hex-цвет"));
     assert!(errors[1].message.contains("неизвестное свойство: display"));
-    assert!(errors[2].message.contains("direction"));
+    assert!(errors[1].message.contains("direction"));
 }
 
 #[test]
@@ -369,4 +421,93 @@ fn parse_error_positions() {
     assert_eq!(errors[0].line, 2);
     // `red` начинается со столбца 10 (два пробела + `color: `).
     assert_eq!(errors[0].column, 10);
+}
+
+#[test]
+fn parse_flex_grow_shrink_non_negative() {
+    // `flex-grow`/`flex-shrink` — только неотрицательные конечные числа.
+    let errors = parse_err("div { flex-grow: -2; }");
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("flex-grow"));
+    assert!(errors[0].message.contains("неотрицательным"));
+    let errors = parse_err("div { flex-shrink: -0.5; }");
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("flex-shrink"));
+    // Ноль допустим.
+    let sheet = parse_ok("div { flex-grow: 0; }");
+    assert_eq!(sheet.rules[0].declarations[0].value, CssValue::Number(0.0));
+}
+
+#[test]
+fn parse_recover_selector_error_skips_block() {
+    // Ошибка в селекторе: сломанный блок пропускается целиком,
+    // последующие валидные правила сохраняются, лишних ошибок нет.
+    let sheet = parse_recover("div:hover { color: #000 } a { width: 1px }");
+    assert_eq!(sheet.errors.len(), 1);
+    assert!(
+        sheet.errors[0]
+            .message
+            .contains("не поддерживаются псевдоклассы")
+    );
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("a".into())
+    );
+
+    // Сломанный фрагмент до `;`: семиколон потреблён, следующее правило
+    // собирается.
+    let sheet = parse_recover("bad-prop: 1; b { width: 2px }");
+    assert_eq!(sheet.errors.len(), 1);
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("b".into())
+    );
+
+    // Атрибутный селектор.
+    let sheet = parse_recover("div[type=a] { color: #000 } a { width: 1px }");
+    assert_eq!(sheet.errors.len(), 1);
+    assert!(
+        sheet.errors[0]
+            .message
+            .contains("не поддерживаются атрибутные селекторы")
+    );
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("a".into())
+    );
+
+    // Соседний комбинатор.
+    let sheet = parse_recover("div + span { color: #000 } a { width: 1px }");
+    assert_eq!(sheet.errors.len(), 1);
+    assert!(
+        sheet.errors[0]
+            .message
+            .contains("не поддерживаются комбинаторы + и ~")
+    );
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("a".into())
+    );
+
+    // At-rule: блок пропускается, следующее правило собирается.
+    let sheet = parse_recover("@media screen { div { color: #000; } } span { width: 1px }");
+    assert_eq!(sheet.stylesheet.rules.len(), 1);
+    assert_eq!(
+        sheet.stylesheet.rules[0].selectors[0].parts[0].tag,
+        Some("span".into())
+    );
+}
+
+#[test]
+fn parse_visibility_unsupported() {
+    // `visibility` не поддерживается: ошибка с подсказкой про `visible`,
+    // без упоминания `direction`.
+    let errors = parse_err("div { visibility: hidden }");
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].message.contains("visible"));
+    assert!(!errors[0].message.contains("direction"));
 }

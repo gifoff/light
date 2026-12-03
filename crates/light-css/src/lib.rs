@@ -7,15 +7,15 @@
 //!   потомка (пробел) и детей (`>`);
 //! * составные селекторы: тег, универсальный (`*`), классы (`.a`),
 //!   идентификаторы (`#b`);
-//! * 39 свойств с валидацией значений (px/%/auto, числа, hex-цвета,
+//! * 38 свойств с валидацией значений (px/%/auto, числа, hex-цвета,
 //!   ключевые слова); `!important`;
 //! * комментарии `/* ... */` в любом месте;
 //! * специфичность селекторов `(ids, classes, types)`.
 //!
 //! Не поддерживаются (с ошибкой): `display`, `flex-direction`, `gap`,
-//! `opacity`, `border-radius`, `box-shadow`, `transition` (структура задаётся
-//! атрибутом `direction`), at-правила, псевдоклассы, атрибутные селекторы,
-//! комбинаторы `+` и `~`, named-цвета и `rgb()`/`hsl()`.
+//! `opacity`, `border-radius`, `box-shadow`, `transition`, `visibility`,
+//! at-правила, псевдоклассы, атрибутные селекторы, комбинаторы `+` и `~`,
+//! named-цвета и `rgb()`/`hsl()`.
 //!
 //! Пример:
 //! ```rust
@@ -53,5 +53,5 @@ pub mod tokenizer;
 
 pub use ast::*;
 pub use error::CssError;
-pub use parser::{parse, parse_recover};
+pub use parser::{ParseOutcome, parse, parse_recover};
 pub use patch::StylePatch;

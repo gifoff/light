@@ -159,6 +159,34 @@ fn tokenize_unterminated_comment_and_string() {
 }
 
 #[test]
+fn tokenize_strings() {
+    // Завершённая строка: содержимое без кавычек.
+    let tokens = tokenize("\"abc\"");
+    assert_eq!(
+        kinds(tokens),
+        vec![TokenKind::String("abc".into()), TokenKind::Eof]
+    );
+    // Пустая строка.
+    let tokens = tokenize("\"\"");
+    assert_eq!(
+        kinds(tokens),
+        vec![TokenKind::String("".into()), TokenKind::Eof]
+    );
+    // Пространство внутри строки сохраняется.
+    let tokens = tokenize("'a b'");
+    assert_eq!(
+        kinds(tokens),
+        vec![TokenKind::String("a b".into()), TokenKind::Eof]
+    );
+    // Незавершённая строка: до конца входа.
+    let tokens = tokenize("\"abc");
+    assert_eq!(
+        kinds(tokens),
+        vec![TokenKind::String("abc".into()), TokenKind::Eof]
+    );
+}
+
+#[test]
 fn tokenize_bom_stripped() {
     // BOM (U+FEFF) в начале текста срезается: токены начинаются с `div`.
     let tokens = tokenize("\u{FEFF}div { color: #000; }");

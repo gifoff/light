@@ -6,9 +6,7 @@
 
 use crate::ast::*;
 use crate::error::CssError;
-use crate::patch_helpers::{
-    set_align, set_bool, set_color, set_int, set_length, set_number, set_px,
-};
+use crate::patch_helpers::{set_align, set_color, set_int, set_length, set_number, set_px};
 
 /// Плоское подмножество `Style`, заполняемое из CSS-деклараций.
 ///
@@ -67,8 +65,6 @@ pub struct StylePatch {
     pub font_size: Option<f32>,
     /// `border-width`.
     pub border_size: Option<f32>,
-    /// `visibility`.
-    pub visible: Option<bool>,
     /// `z-index`.
     pub z: Option<i32>,
     /// `pointer-events`.
@@ -164,7 +160,6 @@ impl StylePatch {
             }
             Property::AlignItems => set_align("align-items", &decl.value, &mut self.align_items),
             Property::ZIndex => set_int("z-index", &decl.value, &mut self.z),
-            Property::Visibility => set_bool("visibility", &decl.value, &mut self.visible),
             Property::PointerEvents => self.apply_pointer_events(&decl.value),
         }
     }
@@ -324,11 +319,12 @@ impl StylePatch {
         Ok(())
     }
 
-    /// Применяет `position`.
+    /// Применяет `position`: `static`/`relative`/`flow` → `Flow`,
+    /// `absolute` → `Absolute`.
     fn apply_position(&mut self, value: &CssValue) -> Result<(), CssError> {
         match value {
             CssValue::Ident(name) => match name.as_str() {
-                "static" => {
+                "static" | "relative" | "flow" => {
                     self.position = Some(PositionKind::Flow);
                     Ok(())
                 }

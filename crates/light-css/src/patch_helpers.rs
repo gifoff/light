@@ -27,9 +27,22 @@ pub fn set_length(
 }
 
 /// Записывает число (`f32`) в целевое поле.
+///
+/// Отрицательные и неконечные значения не записываются (защитная
+/// валидация: парсер уже проверял `flex-grow`/`flex-shrink`).
 pub fn set_number(prop: &str, value: &CssValue, target: &mut Option<f32>) -> Result<(), CssError> {
     match value {
         CssValue::Number(f) => {
+            if !f.is_finite() || *f < 0.0 {
+                return Err(CssError::new(
+                    format!(
+                        "неверное значение для {}: число должно быть неотрицательным",
+                        prop
+                    ),
+                    0,
+                    0,
+                ));
+            }
             *target = Some(*f);
             Ok(())
         }
@@ -104,32 +117,6 @@ pub fn set_align(
             }
             "end" => {
                 *target = Some(AlignKind::End);
-                Ok(())
-            }
-            other => Err(CssError::new(
-                format!("неверное значение для {}: {}", prop, other),
-                0,
-                0,
-            )),
-        },
-        _ => Err(CssError::new(
-            format!("неверное значение для {}", prop),
-            0,
-            0,
-        )),
-    }
-}
-
-/// Записывает булево значение (visible/hidden) в целевое поле.
-pub fn set_bool(prop: &str, value: &CssValue, target: &mut Option<bool>) -> Result<(), CssError> {
-    match value {
-        CssValue::Ident(name) => match name.as_str() {
-            "visible" => {
-                *target = Some(true);
-                Ok(())
-            }
-            "hidden" => {
-                *target = Some(false);
                 Ok(())
             }
             other => Err(CssError::new(

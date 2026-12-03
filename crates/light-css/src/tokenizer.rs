@@ -369,12 +369,16 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 while i < len && chars[i] != quote {
                     i += 1;
                 }
+                // Контент строки — от открывающей до закрывающей кавычки
+                // (не включая их). Незавершённая строка идёт до конца
+                // входа; в обоих случаях срез `chars[s..end]`.
+                let end = i;
                 if i < len {
                     i += 1; // закрывающая кавычка
                 }
                 push_token(
                     &mut tokens,
-                    TokenKind::String(chars[s..i].iter().collect()),
+                    TokenKind::String(chars[s..end].iter().collect()),
                     start.0,
                     start.1,
                 );

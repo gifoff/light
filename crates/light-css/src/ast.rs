@@ -163,8 +163,6 @@ pub enum Property {
     AlignItems,
     /// `z-index`.
     ZIndex,
-    /// `visibility`.
-    Visibility,
     /// `pointer-events`.
     PointerEvents,
 }
