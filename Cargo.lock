@@ -2461,6 +2461,7 @@ dependencies = [
 name = "light-vdom"
 version = "0.21.0-alpha.2"
 dependencies = [
+ "light-fw-css",
  "light-fw-html",
  "light-reactivity",
  "linkme",

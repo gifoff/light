@@ -7,6 +7,24 @@ pub struct Stylesheet {
     pub rules: Vec<Rule>,
 }
 
+impl Stylesheet {
+    /// Добавляет правила другого stylesheet в конец.
+    ///
+    /// `Rule::order` перенумеровывается так, чтобы в объединённом наборе
+    /// порядок был непрерывным (`0..rules.len()`) и соответствовал порядку
+    /// добавления: правила из `other` идут после правил `self` и при равной
+    /// специфичности выигрывают.
+    pub fn append(&mut self, other: Stylesheet) {
+        let offset = self.rules.len() as u32;
+        for (i, rule) in other.rules.into_iter().enumerate() {
+            self.rules.push(Rule {
+                order: offset + i as u32,
+                ..rule
+            });
+        }
+    }
+}
+
 /// Rule — список селекторов и деклараций.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {

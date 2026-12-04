@@ -32,6 +32,9 @@ pub use events::{
 };
 #[cfg(feature = "image-support")]
 pub use image::ImageData;
+/// CSS-подмножество Light: типы каскада (`StylePatch`, `Length`, …),
+/// нужные сгенерированному коду и runtime-каскаду.
+pub use light_css as css;
 pub use node::{NodeKind, VElement};
 pub use ops::{Op, Patch};
 pub use parse::{
@@ -39,5 +42,5 @@ pub use parse::{
     parse_justify, parse_offset, parse_overflow, parse_position, parse_px,
     parse_required_indicator, parse_resize, parse_size_or_auto, parse_white_space,
 };
-pub use style::{SelectOption, Style};
+pub use style::{SelectOption, Style, style_from_patch};
 pub use traits::{VNode, VWindow};
