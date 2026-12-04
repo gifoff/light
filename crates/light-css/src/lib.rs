@@ -36,6 +36,8 @@
 
 /// Базовые типы данных CSS (stylesheet, правила, селекторы, декларации).
 pub mod ast;
+/// Матчинг селекторов и каскад.
+pub mod cascade;
 /// Ошибки разбора и применения CSS.
 pub mod error;
 /// Парсер stylesheet.
@@ -52,6 +54,7 @@ mod selector;
 pub mod tokenizer;
 
 pub use ast::*;
+pub use cascade::{ElementView, MatchedDeclaration, cascade, cascade_patch};
 pub use error::CssError;
 pub use parser::{ParseOutcome, parse, parse_recover};
 pub use patch::StylePatch;
