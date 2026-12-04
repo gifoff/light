@@ -62,7 +62,7 @@ light publish --yes --skip-gates --no-verify
 
 ## 5. Тег и проверка
 
-После успешной публикации всех 14 публикуемых крейтов создайте тег:
+После успешной публикации всех 16 публикуемых крейтов создайте тег:
 
 ```bash
 git tag -a vX.Y.Z -m "Release X.Y.Z"
@@ -85,17 +85,25 @@ cargo install light --version X.Y.Z
 - Не публикуйте с грязным рабочим деревом.
 - Тег ставьте только на проверенный коммит, из которого собраны пакеты.
 
-Порядок публикации крейтов (по цепочке зависимостей):
+Порядок публикации крейтов (по цепочке зависимостей; вычисляется
+автоматически топологической сортировкой):
 
-1. `light-fw-html`
-2. `light-fw-cli-core`
-3. `light-fw-devtools-web`
-4. `light-fw-macros`
-5. `light-fw-core`
-6. `light-fw-behavior-validation`
-7. `light-fw-element-form`
-8. `light-fw`
-9. `light`
+1. `light-fw-css`
+2. `light-fw-html`
+3. `light-fw-cli-core`
+4. `light-fw-devtools-web`
+5. `light`
+6. `light-fw-macros`
+7. `light-reactivity`
+8. `light-vdom`
+9. `light-gui`
+10. `light-render-cpu`
+11. `light-render-gpu`
+12. `light-fw-core`
+13. `light-fw-behavior-validation`
+14. `light-fw-element-form`
+15. `light-fw`
+16. `light-fw-ui`
 
 > `light-fw-devtools-web` — internal crate. Публикуется, потому что
 > `light` (bin) зависит от него. Не позиционируется как компонент.

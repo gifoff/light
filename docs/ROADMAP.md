@@ -175,7 +175,7 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
   `light-gui`), знаний об иконках в ядре нет.
 - **Оба пути**: статический codegen (`light-macros`) и `runtime-templates`,
   покрыты тестами.
-- **Фазы**: 1) `light-fw-css` (парсер/AST/`StylePatch`), 2) каскад на
+- **Фазы**: 1) `light-fw-css` (парсер/AST/`StylePatch`) ✅, 2) каскад на
   compile-time, 3) каскад в runtime + hot-reload `.css`, 4) `light-fw-icons`,
   5) E2E всех виджетов и событий со скриншотами «до/после».
 
