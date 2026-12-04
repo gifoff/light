@@ -10,6 +10,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, ItemStruct};
 
+use super::css::build_stylesheet;
 use super::methods::{BuiltMethods, build_methods};
 use super::parser::Generator;
 use super::parser::{load_nodes, normalize_src};
@@ -92,6 +93,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let full_path = manifest_dir.join(&relative);
     let mut stack = Vec::new();
     let loaded = load_nodes(&full_path, &mut stack)?;
+    // CSS-каскад: все `<style>` и `<link rel="stylesheet">` блоки (в порядке
+    // документа) объединяются в один stylesheet (см. `css::build_stylesheet`).
+    let (stylesheet, rule_origins) = build_stylesheet(&loaded.styles)?;
 
     // Кастомные теги текущего пакета: `[package.metadata.light.provides.elements]`.
     // Читается *умершим* манифестом (см. `crate::provides`): если `Cargo.toml`
@@ -134,6 +138,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // в процессе генерации он накапливает `arms`, `scopes`, обработчики и т. д.).
     let mut generator = Generator {
         custom_tags,
+        stylesheet,
+        rule_origins,
         ..Default::default()
     };
     if let Some(element) = &window {

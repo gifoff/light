@@ -5,6 +5,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
 use super::attrs::{dynamic_value, style_token};
+use super::css::StaticElement;
 use super::keys::KeyExpr;
 use super::parser::Generator;
 use super::tokens::{setter_expr, text_segments};
@@ -78,7 +79,9 @@ impl Generator {
         } else {
             quote!(::light_fw::vdom::NodeKind::Column)
         };
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, default_font, self.visible_token(element)?)?;
         let key = key.token();
         self.push_events(element, &key)?;
@@ -97,7 +100,9 @@ impl Generator {
     ) -> syn::Result<TokenStream> {
         validate_attrs(&element.attrs, &["v-if", "v-else-if", "v-else", "v-for"])?;
         let meta = self.node_meta(element)?;
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, None, self.visible_token(element)?)?;
         let key = key.token();
         self.push_events(element, &key)?;
@@ -224,7 +229,9 @@ impl Generator {
             },
         };
 
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, None, self.visible_token(element)?)?;
         let meta = self.node_meta(element)?;
         let key = key.token();

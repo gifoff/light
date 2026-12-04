@@ -6,6 +6,7 @@ use quote::quote;
 use syn::Ident;
 
 use super::attrs::escape_format;
+use super::css::StaticElement;
 use super::keys::KeyExpr;
 use super::keys::{child_key, condition_token, element_directive, has_attr, parse_for, static_key};
 use super::parser::Generator;
@@ -387,7 +388,9 @@ impl Generator {
         key: &KeyExpr,
     ) -> syn::Result<TokenStream> {
         let tag_literal = element.name.clone();
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let key = key.token();
         Ok(quote! {{
             let mut __children = ::std::vec::Vec::new();

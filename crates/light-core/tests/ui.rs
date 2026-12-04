@@ -11,4 +11,6 @@ fn ui() {
     let t = trybuild::TestCases::new();
     // `#[template]` с неизвестным тегом → compile_error «неизвестный элемент».
     t.compile_fail("tests/ui/component_unknown_tag.rs");
+    // `#[template]` с `<style>` из неподдерживаемого свойства → ошибка разбора CSS.
+    t.compile_fail("tests/ui/css_invalid.rs");
 }

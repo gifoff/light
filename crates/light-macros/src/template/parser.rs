@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{Span, TokenStream};
 
+use super::css::{CssBlock, StaticElement};
 use super::types::Loaded;
-use light_fw_html::{Attr, Node};
+use light_css::Stylesheet;
+use light_fw_html::{Attr, Node, Segment};
 
 pub(super) fn normalize_src(value: &str) -> Result<String, String> {
     if value.starts_with('/') || value.contains(':') {
@@ -55,23 +57,38 @@ pub(super) fn load_nodes(path: &Path, stack: &mut Vec<PathBuf>) -> syn::Result<L
     let mut loaded = Loaded {
         nodes: Vec::new(),
         files: Vec::new(),
+        styles: Vec::new(),
     };
-    if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR")
-        && let Ok(shown) = path.strip_prefix(&manifest)
-    {
-        loaded
-            .files
-            .push(shown.to_string_lossy().replace('\\', "/"));
-    }
+    let origin = display_path(path);
+    loaded.files.push(origin.clone());
 
     stack.push(canonical);
     let base = path.parent().unwrap_or(Path::new("."));
     for node in nodes {
-        let resolved = resolve_node(node, base, stack, &mut loaded.files)?;
+        let resolved = resolve_node(
+            node,
+            base,
+            stack,
+            &mut loaded.styles,
+            &mut loaded.files,
+            &origin,
+        )?;
         loaded.nodes.extend(resolved);
     }
     stack.pop();
     Ok(loaded)
+}
+
+/// Путь к шаблону в отображаемом виде: относительно `CARGO_MANIFEST_DIR`
+/// (с прямыми слэшами) или полный путь, если `strip_prefix` не удаётся.
+fn display_path(path: &Path) -> String {
+    if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR")
+        && let Ok(shown) = path.strip_prefix(&manifest)
+    {
+        shown.to_string_lossy().replace('\\', "/")
+    } else {
+        path.to_string_lossy().to_string()
+    }
 }
 
 /// Р Р°Р·СЂРµС€Р°РµС‚ РѕРґРёРЅ СѓР·РµР»: `<include>` Р В·Р В°Р СР ВµР Р…РЎРЏР ВµРЎвЂљРЎРѓРЎРЏ РЎРѓР С•Р Т‘Р ВµРЎР‚Р В¶Р С‘Р СРЎвЂ№Р С С„Р°Р№Р»Р°,
@@ -80,7 +97,9 @@ pub(super) fn resolve_node(
     node: Node,
     base: &Path,
     stack: &mut Vec<PathBuf>,
+    styles: &mut Vec<CssBlock>,
     files: &mut Vec<String>,
+    origin: &str,
 ) -> syn::Result<Vec<Node>> {
     match node {
         Node::Text(_) => Ok(vec![node]),
@@ -103,12 +122,109 @@ pub(super) fn resolve_node(
             let target = base.join(&src);
             let mut included = load_nodes(&target, stack)?;
             files.append(&mut included.files);
+            styles.append(&mut included.styles);
             Ok(included.nodes)
+        }
+        Node::Element(element) if element.name == "style" => {
+            if !element.attrs.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "<style> не принимает атрибуты",
+                ));
+            }
+            let mut source = String::new();
+            for child in &element.children {
+                match child {
+                    Node::Text(segments) => {
+                        for segment in segments {
+                            match segment {
+                                Segment::Literal(text) => source.push_str(text),
+                                Segment::Path(_) => {
+                                    return Err(syn::Error::new(
+                                        Span::call_site(),
+                                        "интерполяция {{ … }} в <style> не поддерживается",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Node::Element(_) => {
+                        return Err(syn::Error::new(
+                            Span::call_site(),
+                            "<style> не может содержать элементы",
+                        ));
+                    }
+                }
+            }
+            styles.push(CssBlock {
+                source,
+                origin: format!("{origin} (<style>)"),
+            });
+            Ok(vec![])
+        }
+        Node::Element(element) if element.name == "link" => {
+            let mut rel = None;
+            let mut href = None;
+            for attr in &element.attrs {
+                match attr.name.as_str() {
+                    "rel" => rel = Some(attr.value.clone()),
+                    "href" => href = Some(attr.value.clone()),
+                    _ => {
+                        return Err(syn::Error::new(
+                            Span::call_site(),
+                            "<link> принимает только атрибуты rel и href",
+                        ));
+                    }
+                }
+            }
+            let rel = rel.ok_or_else(|| {
+                syn::Error::new(
+                    Span::call_site(),
+                    "<link> требуется атрибут rel=\"stylesheet\"",
+                )
+            })?;
+            if !rel.eq_ignore_ascii_case("stylesheet") {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "<link> атрибут rel должен быть \"stylesheet\"",
+                ));
+            }
+            let href = href.ok_or_else(|| {
+                syn::Error::new(
+                    Span::call_site(),
+                    "<link> требуется атрибут href=\"путь/к/css-файлу\"",
+                )
+            })?;
+            if href.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "<link> атрибут href не может быть пустым",
+                ));
+            }
+            if !element.children.is_empty() {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "<link> не может содержать элементы",
+                ));
+            }
+            let src = normalize_src(&href)
+                .map_err(|message| syn::Error::new(Span::call_site(), message))?;
+            let target = base.join(&src);
+            let source = std::fs::read_to_string(&target).map_err(|error| {
+                syn::Error::new(
+                    Span::call_site(),
+                    format!("Не удалось прочитать файл `{}`: {error}", target.display()),
+                )
+            })?;
+            let origin = display_path(&target);
+            files.push(origin.clone());
+            styles.push(CssBlock { source, origin });
+            Ok(vec![])
         }
         Node::Element(mut element) => {
             let mut children = Vec::with_capacity(element.children.len());
             for child in std::mem::take(&mut element.children) {
-                children.extend(resolve_node(child, base, stack, files)?);
+                children.extend(resolve_node(child, base, stack, styles, files, origin)?);
             }
             element.children = children;
             Ok(vec![Node::Element(element)])
@@ -166,4 +282,13 @@ pub(super) struct Generator {
     /// Используется в `dispatch_vmodel`, который обходит runtime-дерево по ключу
     /// и записывает новое значение.
     pub(super) vmodel_bindings: Vec<(String, String, Option<String>)>,
+    /// stylesheet, собранный из `<style>` и `<link rel="stylesheet">` блоков
+    /// (см. `css::build_stylesheet`); `None`, если CSS-блоков нет вовсе.
+    pub(super) stylesheet: Option<Stylesheet>,
+    /// Источник каждого правила в порядке документа; индекс — `rule_order`
+    /// правила (0-based).
+    pub(super) rule_origins: Vec<String>,
+    /// Стек статических элементов-предков (от корня до родителя текущего
+    /// элемента) для матчинга селекторов каскада.
+    pub(super) ancestors: Vec<StaticElement>,
 }

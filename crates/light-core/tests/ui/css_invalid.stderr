@@ -1,0 +1,7 @@
+error: ../../../../crates/light-core/tests/templates/ui_invalid_css.html (<style>):1:7: неизвестное свойство: display (структура (Row/Column) задаётся атрибутом direction; скрытие — visible или v-if)
+  --> tests/ui/css_invalid.rs:11:1
+   |
+11 | #[template("../../../../crates/light-core/tests/templates/ui_invalid_css.html")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `template` (in Nightly builds, run with -Z macro-backtrace for more info)

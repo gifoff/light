@@ -5,6 +5,7 @@
 
 mod attrs;
 mod codegen;
+mod css;
 mod elements;
 mod forms;
 mod handlers;
