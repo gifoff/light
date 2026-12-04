@@ -183,3 +183,62 @@ fn cascade_patch_collects_errors() {
     assert_eq!(patch.flex_grow, None);
     assert_eq!(errors.len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Регрессия: матчинг должен быть линейным, а не экспоненциальным (backtracking)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn matching_exponential_case_terminates() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let css = format!("span {} a {{ color: #000 }}", "div ".repeat(12));
+        let sel = parse(&css).unwrap().rules[0].selectors[0].clone();
+        let tags = vec!["div"; 40];
+        let ancestors: Vec<ElementView<'_>> = tags
+            .iter()
+            .map(|tag| ElementView {
+                tag,
+                id: None,
+                class: None,
+            })
+            .collect();
+        let element = ElementView {
+            tag: "a",
+            id: None,
+            class: None,
+        };
+        let _ = tx.send(sel.matches(&element, &ancestors));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("selector matching must not be exponential");
+    assert!(!got);
+}
+
+#[test]
+fn matching_exponential_case_matches() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let css = format!("span {} a {{ color: #000 }}", "div ".repeat(12));
+        let sel = parse(&css).unwrap().rules[0].selectors[0].clone();
+        let tags = std::iter::once("span").chain(std::iter::repeat_n("div", 40));
+        let ancestors: Vec<ElementView<'_>> = tags
+            .map(|tag| ElementView {
+                tag,
+                id: None,
+                class: None,
+            })
+            .collect();
+        let element = ElementView {
+            tag: "a",
+            id: None,
+            class: None,
+        };
+        let _ = tx.send(sel.matches(&element, &ancestors));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("selector matching must not be exponential");
+    assert!(got);
+}

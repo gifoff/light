@@ -1,8 +1,9 @@
 //! Матчинг селекторов и каскад: подбор правил stylesheet к элементу.
 //!
-//! Матчинг идёт справа налево с backtracking: комбинатор детей проверяет
-//! только непосредственного родителя, комбинатор потомка перебирает все
-//! подходящие предки (ближайший предок не всегда подходит).
+//! Матчинг идёт справа налево с backtracking (итеративный DP, O(parts ×
+//! ancestors)): комбинатор детей проверяет только непосредственного
+//! родителя, комбинатор потомка перебирает все подходящие предки (ближайший
+//! предок не всегда подходит).
 //!
 //! Каскад собирает совпавшие декларации и сортирует их от слабейшей к
 //! сильнейшей: (`!important`, специфичность, порядок правила, порядок
@@ -62,48 +63,44 @@ impl Selector {
     /// Совпадает ли сложный селектор с элементом.
     ///
     /// `ancestors` — цепочка предков от корня к непосредственному родителю
-    /// (последний элемент — родитель). Матчинг идёт справа налево с
-    /// backtracking: сначала проверяется последний составной селектор
-    /// против элемента, затем — комбинаторы.
+    /// (последний элемент — родитель). Матчинг выполняется итеративно
+    /// (динамика справа налево) за O(parts × ancestors) времени и
+    /// O(ancestors) памяти; backtracking сохранён: комбинатор детей требует
+    /// непосредственного родителя, комбинатор потомка — любого предка.
     pub fn matches(&self, element: &ElementView<'_>, ancestors: &[ElementView<'_>]) -> bool {
-        if self.parts.is_empty() {
+        let p = self.parts.len();
+        if p == 0 {
             return false;
         }
-        self.match_from(self.parts.len() - 1, ancestors.len(), element, ancestors)
-    }
+        let n = ancestors.len();
 
-    /// Рекурсивно матчит составные селекторы `parts[part_idx..]`.
-    ///
-    /// Часть `part_idx` совмещается с элементом на позиции `anc_limit`:
-    /// если `anc_limit == ancestors.len()` — с самим элементом, иначе — с
-    /// `ancestors[anc_limit]`.
-    fn match_from(
-        &self,
-        part_idx: usize,
-        anc_limit: usize,
-        element: &ElementView<'_>,
-        ancestors: &[ElementView<'_>],
-    ) -> bool {
-        let current = if part_idx == self.parts.len() - 1 {
-            element
-        } else {
-            &ancestors[anc_limit]
-        };
-        if !self.parts[part_idx].matches(current) {
-            return false;
-        }
-        if part_idx == 0 {
-            return true;
-        }
-        match &self.combinators[part_idx - 1] {
-            Combinator::Child => {
-                anc_limit > 0 && self.match_from(part_idx - 1, anc_limit - 1, element, ancestors)
+        // next[pos] — можно ли сопоставить `parts[k + 1..]` так, чтобы
+        // `parts[k + 1]` стояла в позиции `pos` (`pos == n` — сам элемент,
+        // иначе `ancestors[pos]`). Для последней части допустима только
+        // позиция n.
+        let mut next = vec![false; n + 1];
+        next[n] = self.parts[p - 1].matches(element);
+
+        for k in (0..p - 1).rev() {
+            // suffix[i] = next[i] || next[i + 1] || … || next[n]
+            let mut suffix = vec![false; n + 2];
+            for i in (0..=n).rev() {
+                suffix[i] = next[i] || suffix[i + 1];
             }
-            Combinator::Descendant => (0..anc_limit).any(|i| {
-                self.parts[part_idx - 1].matches(&ancestors[i])
-                    && self.match_from(part_idx - 1, i, element, ancestors)
-            }),
+            let mut cur = vec![false; n + 1];
+            for pos in 0..=n {
+                let view = if pos == n { element } else { &ancestors[pos] };
+                if !self.parts[k].matches(view) {
+                    continue;
+                }
+                cur[pos] = match self.combinators[k] {
+                    Combinator::Child => pos < n && next[pos + 1],
+                    Combinator::Descendant => pos < n && suffix[pos + 1],
+                };
+            }
+            next = cur;
         }
+        next.into_iter().any(|v| v)
     }
 }
 
