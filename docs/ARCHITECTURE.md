@@ -14,7 +14,7 @@
 | `light-render-cpu` | Программная отрисовка через `softbuffer` (CPU-бэкенд). Вынесен из `light-gui` (0.20.0, этап 5). |
 | `light-render-gpu` | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0, этап 5). |
 | `light-fw-html` | Парсер HTML-шаблонов: теги, атрибуты, директивы, `{{ … }}`, `<include>`. |
-| `light-fw-css` | CSS-подмножество Light: токенайзер, парсер селекторов/деклараций (38 свойств, `!important`), `StylePatch`, специфичность, матчинг селекторов и каскад (`ElementView`, `cascade`). Без зависимости от `light-vdom` (0.22.0). |
+| `light-fw-css` | CSS-подмножество Light: токенайзер, парсер селекторов/деклараций (38 свойств, `!important`), `StylePatch`, специфичность, матчинг селекторов и каскад (`ElementView`, `cascade`). Без зависимости от `light-vdom`; используется в `light-macros` (compile-time каскад `<style>`/`<link>`) и `light-vdom` (0.22.0). |
 | `light-fw-macros` | Процедурные макросы `#[template]` и `#[proxy]`. |
 | `light-fw` | Фасад **GUI-first**: реэкспортирует ядро, макросы и подключённые компоненты. Default-фичи: `elements-basic`, `window`, `softbuffer-backend`, `a11y-winit`. |
 | `light-fw-element-form` | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`, `<option>`. |

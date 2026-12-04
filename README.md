@@ -195,7 +195,7 @@ Light разделён на крейты, чтобы вы подключали �
 | **`light-render-gpu`** | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0). |
 | **`light-fw-macros`** | Процедурные макросы `#[template]` и `#[proxy]`. |
 | **`light-fw-html`** | Разбор HTML-шаблонов. |
-| **`light-fw-css`** | CSS-подмножество Light: парсер, `StylePatch`, специфичность, матчинг и каскад (0.22.0). |
+| **`light-fw-css`** | CSS-подмножество Light: парсер, `StylePatch`, специфичность, матчинг и каскад; `<style>`/`<link rel="stylesheet">` в шаблонах на этапе компиляции (0.22.0). |
 | **`light-fw-element-form`** | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`. |
 | **`light-fw-behavior-validation`** | Валидация: `required`, `:validator`, `@validate`. |
 | **`light-fw-cli-core`** | Внутренняя логика CLI. |

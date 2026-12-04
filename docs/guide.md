@@ -715,6 +715,52 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 
 `z` управляет порядком **среди соседей** (локально для родителя) — как «слои» внутри одного контейнера. Соседи с большим `z` рисуются поверх и первыми перехватывают события мыши; при равных `z` сохраняется порядок в разметке (поздний ребёнок выше). Значение может быть отрицательным. `z` не влияет на раскладку (координаты и размеры не меняются) и не выносит поддерево за пределы родителя.
 
+### CSS-стили (`<style>` и `<link rel="stylesheet">`)
+
+С версии 0.22.0 шаблон может подключать CSS-подмножество Light. Стили
+применяются на этапе компиляции `#[template]`:
+
+```html
+<style>
+    #main { width: 300px; background: #FF0000; }
+    .card { color: #00FF00 !important; padding: 4px; }
+    div > span { height: 50%; }
+</style>
+<link rel="stylesheet" href="css/theme.css">
+<window title="CSS">
+    <div id="main" class="card"><span>Текст</span></div>
+</window>
+```
+
+Поддерживаются селекторы `tag`, `.class`, `#id`, `*`, составные (`.a.b`),
+списки через запятую, потомки (пробел) и дети (`>`); `!important` и
+специфичность (`id` > `class` > `tag`). CSS-имена свойств стандартные:
+`color` → `font-color`, `border-width` → `border-size`, `z-index` → `z`;
+остальные (`width`, `height`, `padding`, `margin`, `flex`, `overflow`,
+`background`, `font-size`, `white-space`, `justify-content`, `align-items`,
+`pointer-events`, `top`/`right`/`bottom`/`left`) совпадают с атрибутами.
+
+Приоритет: **по умолчанию → CSS → инлайн-атрибуты Light**. Например,
+`<div width="50">` выигрывает у `div { width: 100px }`.
+
+`<link>` — void-элемент: `/>` не обязателен, `href` разрешается
+относительно файла шаблона. `<style>`/`<link>` не рендерятся.
+
+Ограничения 0.22.0:
+
+- CSS применяется на этапе компиляции; в `runtime-templates` (`light dev`)
+  каскад и hot-reload `.css` появятся в следующей фазе — до этого
+  используется статическое дерево, собранное при сборке;
+- динамические `:id`/`:class` не участвуют в compile-time матчинге;
+- ошибки внутри `<style>` сообщаются с `line = 1` (HTML-парсер схлопывает
+  переводы строк); для `<link>`-файлов строки корректны;
+- Light-специфичные `position-x`/`position-y`/`position-offset-*` в CSS
+  не поддерживаются (для `position: absolute` используйте
+  `top`/`right`/`bottom`/`left`);
+- не поддерживаются `display`, `visibility`, `opacity`, `border-radius`,
+  `box-shadow`, псевдоклассы, атрибутные селекторы, `+`/`~`, at-правила,
+  named-цвета и `rgb()`/`hsl()`.
+
 ### Динамические атрибуты (`:attr`)
 
 Любой атрибут стиля можно привязать к свойству компонента через префикс `:` — значение пересчитывается при каждой перерисовке:
