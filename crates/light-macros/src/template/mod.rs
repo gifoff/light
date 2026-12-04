@@ -14,6 +14,7 @@ mod methods;
 mod parser;
 mod pipeline;
 mod state;
+mod style;
 mod tokens;
 mod types;
 mod validation;

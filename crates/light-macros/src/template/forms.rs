@@ -4,9 +4,10 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
-use super::attrs::{dynamic_value, style_token};
+use super::attrs::dynamic_value;
 use super::keys::KeyExpr;
 use super::parser::Generator;
+use super::style::style_token;
 use super::tokens::{setter_expr, text_segments};
 use super::validation::{attr_value, validate_attrs};
 use light_fw_html::{Element, Node};

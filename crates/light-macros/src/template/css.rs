@@ -74,26 +74,37 @@ pub(super) fn build_stylesheet(
 pub(super) struct StaticElement {
     /// Тег элемента.
     pub(super) tag: String,
-    /// Атрибут `id` (только статический, `:id` игнорируется).
+    /// Атрибут `id` (только статический; если есть динамический `:id` — `None`).
     pub(super) id: Option<String>,
-    /// Атрибут `class` (только статический, `:class` игнорируется).
+    /// Атрибут `class` (только статический; если есть динамический `:class` — `None`).
     pub(super) class: Option<String>,
 }
 
 impl StaticElement {
     /// Строит из HTML-элемента: учитываются только статические атрибуты
-    /// `id`/`class`; динамические `:id`/`:class` дают `None`.
+    /// `id`/`class`; если у элемента есть динамическая привязка `:id` или
+    /// `:class`, соответствующее поле — `None` (элемент не матчится по
+    /// этому селектору).
     pub(super) fn from_element(element: &light_fw_html::Element) -> Self {
-        let id = element
-            .attrs
-            .iter()
-            .find(|attr| attr.name == "id")
-            .map(|attr| attr.value.clone());
-        let class = element
-            .attrs
-            .iter()
-            .find(|attr| attr.name == "class")
-            .map(|attr| attr.value.clone());
+        let has_dynamic = |name: &str| element.attrs.iter().any(|attr| attr.name == name);
+        let id = if has_dynamic(":id") {
+            None
+        } else {
+            element
+                .attrs
+                .iter()
+                .find(|attr| attr.name == "id")
+                .map(|attr| attr.value.clone())
+        };
+        let class = if has_dynamic(":class") {
+            None
+        } else {
+            element
+                .attrs
+                .iter()
+                .find(|attr| attr.name == "class")
+                .map(|attr| attr.value.clone())
+        };
         Self {
             tag: element.name.clone(),
             id,
@@ -149,7 +160,7 @@ impl Generator {
 }
 
 /// Генерирует токен [`StylePatch`] из значения: только непустые (`Some`)
-/// поля плюс `..Default::default()`. Поле `pointer_events` не выводится.
+/// поля плюс `..Default::default()`.
 pub(super) fn style_patch_token(patch: &StylePatch) -> TokenStream {
     let mut fields: Vec<TokenStream> = Vec::new();
     if let Some(width) = &patch.width {
@@ -243,6 +254,9 @@ pub(super) fn style_patch_token(patch: &StylePatch) -> TokenStream {
     }
     if let Some(z) = &patch.z {
         fields.push(quote!(z: ::std::option::Option::Some(#z)));
+    }
+    if let Some(pointer_events) = &patch.pointer_events {
+        fields.push(quote!(pointer_events: ::std::option::Option::Some(#pointer_events)));
     }
     quote!(::light_fw::vdom::css::StylePatch { #(#fields,)* ..::core::default::Default::default() })
 }

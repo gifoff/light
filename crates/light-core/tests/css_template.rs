@@ -33,7 +33,11 @@ fn style_block_applies_cascade_to_nodes() {
     );
 
     let main = tree.get("0").expect("div#main");
-    assert_eq!(main.style.width, Size::Px(300.0), "width из правила div");
+    assert_eq!(
+        main.style.width,
+        Size::Px(300.0),
+        "width из правила #main (id > class > tag)"
+    );
     assert_eq!(
         main.style.font_color,
         Some(0x00FF00FF),
@@ -153,4 +157,85 @@ fn dynamic_attrs_beat_css_cascade() {
         "динамический :width выигрывает у CSS"
     );
     assert_eq!(div.style.height, Size::Px(200.0), "height остаётся из CSS");
+}
+
+/// Компонент из `templates/css_pointer_events.html`: `pointer-events` из
+/// CSS-каскада, инлайнового атрибута и динамической привязки.
+#[template("tests/templates/css_pointer_events.html")]
+#[proxy]
+struct CssPointerEventsApp {
+    pe: bool,
+}
+
+#[test]
+fn pointer_events_from_css_and_attrs() {
+    let app = CssPointerEventsApp::new();
+    let tree = app.render();
+    let css_none = tree.get("0").expect("div.no-mouse");
+    assert_eq!(
+        css_none.style.pointer_events,
+        Some(false),
+        "pointer-events: none из CSS"
+    );
+    let attr_none = tree.get("1").expect("div pointer-events=\"none\"");
+    assert_eq!(
+        attr_none.style.pointer_events,
+        Some(false),
+        "pointer-events=\"none\" → Some(false)"
+    );
+    let attr_auto = tree.get("2").expect("div pointer-events=\"auto\"");
+    assert_eq!(
+        attr_auto.style.pointer_events,
+        Some(true),
+        "pointer-events=\"auto\" → Some(true)"
+    );
+    let dynamic = tree.get("3").expect("div :pointer-events");
+    assert_eq!(
+        dynamic.style.pointer_events,
+        Some(false),
+        "динамический :pointer-events с pe=false → Some(false)"
+    );
+
+    let app = CssPointerEventsApp::new();
+    app.set_pe(true);
+    let tree = app.render();
+    let dynamic = tree.get("3").expect("div :pointer-events");
+    assert_eq!(
+        dynamic.style.pointer_events,
+        Some(true),
+        "динамический :pointer-events с pe=true → Some(true)"
+    );
+}
+
+/// Компонент из `templates/css_dynamic_id.html`: динамические `:id`/`:class`
+/// исключают элемент из матчинга CSS-селекторов.
+#[template("tests/templates/css_dynamic_id.html")]
+#[proxy]
+struct CssDynamicIdApp {
+    dyn_id: String,
+    dyn_class: String,
+}
+
+#[test]
+fn dynamic_id_and_class_skip_css_matching() {
+    let app = CssDynamicIdApp::new();
+    let tree = app.render();
+    let a = tree.get("0").expect("div A");
+    assert_eq!(
+        a.style.width,
+        Size::Auto,
+        "динамический :id → селектор #stat не матчится"
+    );
+    let b = tree.get("1").expect("div B");
+    assert_eq!(
+        b.style.height,
+        Size::Auto,
+        "динамический :class → селектор .card не матчится"
+    );
+    let c = tree.get("2").expect("div C");
+    assert_eq!(
+        c.style.width,
+        Size::Px(44.0),
+        "статический id по-прежнему матчит селектор #stat"
+    );
 }
