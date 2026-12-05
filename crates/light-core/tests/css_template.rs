@@ -5,9 +5,11 @@
 //! CSS-каскад → инлайн-атрибуты Light.
 //!
 //! Эти тесты проверяют компиляционный путь макроса. При включённой фиче
-//! `runtime-templates` рендер идёт через runtime-парсер, который пока не
-//! поддерживает `<style>`/`<link>` — поэтому тесты отключаются при
-//! `runtime-templates`.
+//! `runtime-templates` рендер идёт через runtime-парсер (который тоже
+//! поддерживает `<style>`/`<link>` — см. `runtime_css.rs`), но возвращает
+//! дерево с другими ключами узлов (`.0` вместо `0`), поэтому assertions по
+//! ключам здесь работают только для статического дерева — тесты отключаются
+//! при `runtime-templates`.
 
 #![cfg(not(feature = "runtime-templates"))]
 
@@ -56,7 +58,7 @@ fn style_block_applies_cascade_to_nodes() {
             bottom: 4.0,
             left: 4.0,
         },
-        "padding: !important (.card) побеждает правило div"
+        "padding: class (.card) побеждает правило div"
     );
 
     let fixed = tree.get("0.1").expect("div с width=50");

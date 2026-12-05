@@ -30,7 +30,8 @@ mod custom_smoke_tests {
             ])],
         };
         assert!(
-            build_custom_element::<NullComponent>(&el, "0", &NullComponent).is_none(),
+            build_custom_element::<NullComponent>(&el, "0", &NullComponent, None, &mut Vec::new())
+                .is_none(),
             "незарегистрированный тег должен давать None"
         );
     }
@@ -142,7 +143,7 @@ mod v_if_tests {
         let comp = BoolComp { show: true };
         let el = div_with_v_if("show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "вложенный элемент <div v-if=\"show\"> должен существовать при show=true"
         );
     }
@@ -153,7 +154,7 @@ mod v_if_tests {
         let comp = BoolComp { show: false };
         let el = div_with_v_if("show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &comp).is_none(),
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
             "узел с ложным v-if обязан исчезнуть (не роняя весь парсинг)"
         );
     }
@@ -164,12 +165,12 @@ mod v_if_tests {
         let hidden = BoolComp { show: true };
         let el = div_with_v_if("!show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &hidden).is_none(),
+            build_element::<BoolComp>(&el, "0.0", None, &hidden, None, &mut Vec::new()).is_none(),
             "!show при show=true должно скрывать"
         );
         let shown = BoolComp { show: false };
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &shown).is_some(),
+            build_element::<BoolComp>(&el, "0.0", None, &shown, None, &mut Vec::new()).is_some(),
             "!show при show=false должно показывать"
         );
     }
@@ -180,7 +181,7 @@ mod v_if_tests {
         let comp = EmptyComp;
         let el = div_with_v_if("some_method()");
         assert!(
-            build_element::<EmptyComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "непонятное условие в runtime не должно прятать узел (compile-time: показать)"
         );
     }
@@ -275,7 +276,7 @@ mod v_if_tests {
         let comp = MethodComp { active: true };
         let el = div_with_v_if("is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<MethodComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "v-if на метод-геттер (true) обязан построить узел"
         );
     }
@@ -286,7 +287,7 @@ mod v_if_tests {
         let comp = MethodComp { active: false };
         let el = div_with_v_if("is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &comp).is_none(),
+            build_element::<MethodComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
             "v-if на метод-геттер (false) обязан скрыть узел"
         );
     }
@@ -297,12 +298,12 @@ mod v_if_tests {
         let hidden = MethodComp { active: true };
         let el = div_with_v_if("!is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &hidden).is_none(),
+            build_element::<MethodComp>(&el, "0.0", None, &hidden, None, &mut Vec::new()).is_none(),
             "!is_active при active=true должно скрывать"
         );
         let shown = MethodComp { active: false };
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &shown).is_some(),
+            build_element::<MethodComp>(&el, "0.0", None, &shown, None, &mut Vec::new()).is_some(),
             "!is_active при active=false должно показывать"
         );
     }
@@ -380,7 +381,7 @@ mod pointer_events_tests {
             attrs: Vec::new(),
             children: Vec::new(),
         };
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, None);
     }
 
@@ -388,7 +389,7 @@ mod pointer_events_tests {
     #[test]
     fn none_gives_some_false() {
         let e = el("pointer-events", "none");
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, Some(false));
     }
 
@@ -396,7 +397,7 @@ mod pointer_events_tests {
     #[test]
     fn auto_gives_some_true() {
         let e = el("pointer-events", "auto");
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, Some(true));
     }
 
@@ -405,7 +406,7 @@ mod pointer_events_tests {
     fn case_insensitive_and_falsey_values() {
         for v in ["NONE", "False", "0"] {
             let e = el("pointer-events", v);
-            let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+            let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
             assert_eq!(s.pointer_events, Some(false), "значение {v} → Some(false)");
         }
     }
@@ -718,7 +719,8 @@ mod custom_attr_interpolation_tests {
             }],
             children: Vec::new(),
         };
-        let result = build_custom_element::<SevenComp>(&el, "0.0", &SevenComp);
+        let result =
+            build_custom_element::<SevenComp>(&el, "0.0", &SevenComp, None, &mut Vec::new());
         assert!(
             result.is_none(),
             "незарегистрированный тег → None (attrs не используются)"
@@ -855,5 +857,129 @@ mod custom_attr_interpolation_tests {
             }
         }
         assert!(found, "в дереве должен быть Custom-узел test-progress");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CSS-каскад в runtime-шаблонах (0.22.0): [`element_view`] и [`build_style`]
+// с CSS-патчем (приоритет: дефолт → CSS → инлайн-атрибуты).
+// ---------------------------------------------------------------------------
+mod css_cascade_tests {
+    use crate::component::Component;
+    use crate::runtime::css::element_view;
+    use crate::runtime::style::build_style;
+    use crate::vdom::{Edges, NodeKind, Size, VElement, intern_key};
+    use light_css::{ElementView, cascade_patch, parse};
+    use light_fw_html::{Attr, Element};
+
+    /// Компонент без полей (`_component` не используется).
+    struct Null;
+    impl Component for Null {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+    }
+
+    fn attr(name: &str, value: &str) -> Attr {
+        Attr {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    /// `element_view`: тег и статические `id`/`class` берутся из атрибутов.
+    #[test]
+    fn element_view_from_static_attrs() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("id", "main"), attr("class", "card box")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.tag, "div");
+        assert_eq!(view.id, Some("main"));
+        assert_eq!(view.class, Some("card box"));
+    }
+
+    /// Динамический `:id` → `id` в `ElementView` = `None` (элемент не матчится
+    /// по селектору `#id`).
+    #[test]
+    fn element_view_dynamic_id_is_none() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("id", "main"), attr(":id", "dyn")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.id, None, "динамический :id исключает матчинг");
+    }
+
+    /// Динамический `:class` → `class` в `ElementView` = `None` (не матчится
+    /// по селектору `.class`).
+    #[test]
+    fn element_view_dynamic_class_is_none() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("class", "card"), attr(":class", "dyn")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.class, None, "динамический :class исключает матчинг");
+    }
+
+    /// `build_style` с CSS-патчем: значения из патча применяются к стилю.
+    #[test]
+    fn build_style_applies_css_patch() {
+        let sheet = parse(".card { width: 200px; padding: 4px; }").unwrap();
+        let view = ElementView {
+            tag: "div",
+            id: None,
+            class: Some("card"),
+        };
+        let (patch, errors) = cascade_patch(&sheet, &view, &[]);
+        assert!(errors.is_empty(), "ошибки каскада: {errors:?}");
+
+        let el = Element {
+            name: "div".to_string(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        };
+        let s = build_style::<Null>("div", &el.attrs, None, &Null, Some(&patch)).unwrap();
+        assert_eq!(s.width, Size::Px(200.0), "width из CSS");
+        assert_eq!(
+            s.padding,
+            Edges {
+                top: 4.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 4.0,
+            },
+            "padding из CSS"
+        );
+    }
+
+    /// Инлайн-атрибут выигрывает у CSS-патча (приоритет: CSS → атрибут).
+    #[test]
+    fn build_style_inline_attr_overrides_css() {
+        let sheet = parse(".card { width: 200px; height: 300px; }").unwrap();
+        let view = ElementView {
+            tag: "div",
+            id: None,
+            class: Some("card"),
+        };
+        let (patch, errors) = cascade_patch(&sheet, &view, &[]);
+        assert!(errors.is_empty(), "ошибки каскада: {errors:?}");
+
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("width", "75")],
+            children: Vec::new(),
+        };
+        let s = build_style::<Null>("div", &el.attrs, None, &Null, Some(&patch)).unwrap();
+        assert_eq!(s.width, Size::Px(75.0), "инлайн-атрибут выигрывает у CSS");
+        assert_eq!(s.height, Size::Px(300.0), "height остаётся из CSS");
     }
 }

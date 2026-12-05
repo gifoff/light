@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use light_css::{ElementView, Stylesheet};
+
 use crate::{
     component::Component,
     plugins,
@@ -40,11 +42,13 @@ pub fn drain_custom_instances() -> HashMap<String, Box<dyn plugins::CustomElemen
 }
 
 /// Строит список дочерних узлов.
-pub(crate) fn build_children<C: Component + ?Sized>(
-    nodes: &[light_fw_html::Node],
+pub(crate) fn build_children<'a, C: Component + ?Sized>(
+    nodes: &'a [light_fw_html::Node],
     base: &str,
     parent_kind: &NodeKind,
     component: &C,
+    stylesheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<Vec<VElement>> {
     let mut out = Vec::with_capacity(nodes.len());
     let mut index = 0usize;
@@ -73,6 +77,12 @@ pub(crate) fn build_children<C: Component + ?Sized>(
                 out.push(text);
             }
             light_fw_html::Node::Element(element) => {
+                // CSS-блоки не рендерятся как узлы (0.22.0): пропускаем их без
+                // потребления индекса — ключи обязаны совпадать со статическим
+                // деревом (макрос убирает их из списка до присвоения ключей).
+                if element.name == "style" || element.name == "link" {
+                    continue;
+                }
                 let positional = child_key(base, index);
                 // Ключ узла для диспетчеризации: явный `key` (литерал) имеет
                 // приоритет; если его нет, берётся нормализованное имя
@@ -93,7 +103,13 @@ pub(crate) fn build_children<C: Component + ?Sized>(
                 let key = explicit_key
                     .or(event_name.as_deref().filter(|n| !n.is_empty()))
                     .unwrap_or(&positional);
-                match build_element(element, key, None, component) {
+                // Здесь НЕ делаем `ancestors.push(...)` намеренно: при матчинге
+                // CSS-селекторов элемент должен видеть в `ancestors` только
+                // своих предков, а не себя (иначе комбинатор «дочь» сломается).
+                // Добавление элемента в цепочку предков для его собственных
+                // детей происходит внутри [`build_element`] (для контейнеров).
+                let child = build_element(element, key, None, component, stylesheet, ancestors);
+                match child {
                     Some(child) => out.push(child),
                     // `v-if="..."` с ложным условием — узел «скрываем»
                     // легитимно: пропускаем только его, не прерывая остаток
