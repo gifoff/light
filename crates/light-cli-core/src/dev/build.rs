@@ -52,7 +52,8 @@ pub fn file_hash(path: &Path, verbose: bool) -> Option<u64> {
 /// Тип изменения файла для классификации hot-reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
-    /// HTML-шаблон: runtime-перезагрузка без пересборки (`RELOAD_TEMPLATE`).
+    /// Runtime-reload без пересборки: `.html`, `.css`, `.png`
+    /// (команда `RELOAD_TEMPLATE` в DevTools).
     Html,
     /// Rust-исходник или `Cargo.toml`: полная пересборка + рестарт.
     Source,
@@ -60,16 +61,17 @@ pub enum ChangeKind {
 
 /// Классифицирует путь изменённого файла в [`ChangeKind`].
 ///
-/// `.html` → [`ChangeKind::Html`]; `.rs`/`Cargo.toml` → [`ChangeKind::Source`].
-/// Любой другой расширение (например, `.json`, `.png`) считается нерелевантным
-/// и классифицируется как `Source` (консервативно: лучше лишняя пересборка).
+/// `.html`/`.css`/`.png` → [`ChangeKind::Html`] (runtime-reload без пересборки);
+/// `.rs` и `Cargo.toml` → [`ChangeKind::Source`] (полная пересборка + рестарт).
+/// Остальные расширения (например, `.json`, `.txt`) считаются нерелевантными
+/// и классифицируются как `None`.
 pub fn classify_change(path: &std::path::Path) -> Option<ChangeKind> {
     let file_name = path.file_name()?.to_string_lossy();
     if file_name == "Cargo.toml" {
         return Some(ChangeKind::Source);
     }
-    match path.extension()?.to_string_lossy().as_ref() {
-        "html" => Some(ChangeKind::Html),
+    match path.extension()?.to_string_lossy().to_lowercase().as_ref() {
+        "html" | "css" | "png" => Some(ChangeKind::Html),
         "rs" => Some(ChangeKind::Source),
         _ => None,
     }

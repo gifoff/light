@@ -12,7 +12,7 @@ mod tests {
         parse_workspace_package_version, prune_stale_run_exes, read_fw_core_version_from_lock,
         read_fw_core_version_from_workspace_toml, same_minor, save_build_info,
     };
-    use crate::dev::watch::resolve_package_root;
+    use crate::dev::watch::{resolve_package_root, watch_mode, watch_paths};
     use std::io::Write as _;
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
@@ -291,6 +291,34 @@ mod tests {
         );
     }
 
+    /// `.css` → `ChangeKind::Html` (runtime-reload без пересборки), в том числе
+    /// вложенные пути (`templates/css/theme.css`).
+    #[test]
+    fn classify_css_file() {
+        assert_eq!(
+            classify_change(Path::new("templates/style.css")),
+            Some(ChangeKind::Html)
+        );
+        assert_eq!(
+            classify_change(Path::new("templates/css/theme.css")),
+            Some(ChangeKind::Html)
+        );
+    }
+
+    /// `.png` → `ChangeKind::Html` (runtime-reload без пересборки), в том числе
+    /// с заглавным расширением.
+    #[test]
+    fn classify_png_file() {
+        assert_eq!(
+            classify_change(Path::new("assets/logo.png")),
+            Some(ChangeKind::Html)
+        );
+        assert_eq!(
+            classify_change(Path::new("assets/logo.PNG")),
+            Some(ChangeKind::Html)
+        );
+    }
+
     /// `.rs` → `ChangeKind::Source`.
     #[test]
     fn classify_rs_file() {
@@ -312,7 +340,7 @@ mod tests {
     /// Неизвестное расширение → `None` (игнорируется).
     #[test]
     fn classify_unknown_extension_returns_none() {
-        assert_eq!(classify_change(Path::new("assets/logo.png")), None);
+        assert_eq!(classify_change(Path::new("notes.txt")), None);
         assert_eq!(classify_change(Path::new("data.json")), None);
     }
 
@@ -320,6 +348,64 @@ mod tests {
     #[test]
     fn classify_no_extension_returns_none() {
         assert_eq!(classify_change(Path::new("README")), None);
+    }
+
+    // ===================== watch_mode / watch_paths ========================
+
+    /// `watch_mode`: каталог → `Recursive` (вложенные файлы отслеживаются).
+    #[test]
+    fn watch_mode_dir_is_recursive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            watch_mode(dir.path()),
+            notify::RecursiveMode::Recursive
+        ));
+    }
+
+    /// `watch_mode`: отдельный файл → `NonRecursive`.
+    #[test]
+    fn watch_mode_file_is_non_recursive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("Cargo.toml");
+        std::fs::write(&file, "").expect("write");
+        assert!(matches!(
+            watch_mode(&file),
+            notify::RecursiveMode::NonRecursive
+        ));
+    }
+
+    /// `watch_paths`: каждый каталог (`src/`, `templates/`, `assets/`) и
+    /// `Cargo.toml` включаются только если существуют.
+    #[test]
+    fn watch_paths_includes_only_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(root.join("Cargo.toml"), "").expect("write");
+
+        // Только `Cargo.toml` — каталогов нет.
+        assert_eq!(watch_paths(root), vec![root.join("Cargo.toml")]);
+
+        // Все каталоги созданы → список в порядке src, templates, assets, Cargo.toml.
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::create_dir_all(root.join("templates")).expect("mkdir");
+        std::fs::create_dir_all(root.join("assets")).expect("mkdir");
+        assert_eq!(
+            watch_paths(root),
+            vec![
+                root.join("src"),
+                root.join("templates"),
+                root.join("assets"),
+                root.join("Cargo.toml"),
+            ]
+        );
+
+        // Удалили `assets/` и `src/` → они исчезают из списка.
+        std::fs::remove_dir(root.join("assets")).expect("remove");
+        std::fs::remove_dir(root.join("src")).expect("remove");
+        assert_eq!(
+            watch_paths(root),
+            vec![root.join("templates"), root.join("Cargo.toml")]
+        );
     }
 
     // ===================== file_hash (дедупликация) ========================

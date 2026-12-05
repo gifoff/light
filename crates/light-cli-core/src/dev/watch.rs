@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use notify::RecursiveMode;
+
 /// Определяет корневой каталог пакета по имени (через cargo metadata).
 pub fn resolve_package_root(package: Option<&str>, cwd: &Path) -> PathBuf {
     let Some(name) = package else {
@@ -163,11 +165,13 @@ pub(super) fn common_path_len(a: &str, b: &str) -> usize {
         .count()
 }
 
-/// Строит список путей для наблюдения: `src/` и `templates/` (только если
-/// существуют) плюс `Cargo.toml` (если есть).
+/// Watcher следит за `src/`, `templates/`, `assets/` и `Cargo.toml`.
+///
+/// Каталоги (`src/`, `templates/`, `assets/`) добавляются только если они
+/// существуют; `Cargo.toml` — если файл есть.
 pub fn watch_paths(root: &std::path::Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    for dir in ["src", "templates"] {
+    for dir in ["src", "templates", "assets"] {
         let p = root.join(dir);
         if p.is_dir() {
             paths.push(p);
@@ -178,6 +182,16 @@ pub fn watch_paths(root: &std::path::Path) -> Vec<PathBuf> {
         paths.push(manifest);
     }
     paths
+}
+
+/// Режим наблюдения для пути: каталог → [`RecursiveMode::Recursive`] (слежим
+/// за вложенными файлами), отдельный файл → [`RecursiveMode::NonRecursive`].
+pub fn watch_mode(path: &Path) -> RecursiveMode {
+    if path.is_dir() {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
+    }
 }
 
 /// Путь файла состояния относительно `root` (по умолчанию `.light/state.json`;

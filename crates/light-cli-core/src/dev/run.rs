@@ -10,7 +10,7 @@ use std::os::unix::process::ExitStatusExt as _;
 #[cfg(windows)]
 use std::os::windows::process::ExitStatusExt as _;
 
-use notify::{Config, PollWatcher, RecursiveMode, Watcher as _};
+use notify::{Config, PollWatcher, Watcher as _};
 use sha2::Digest as _;
 
 use super::args::{
@@ -28,8 +28,8 @@ use super::version::{
 };
 use super::watch::{
     apply_state_env, apply_window_env, detect_package_from_cwd, is_port_open, request_save_all,
-    request_save_state, resolve_package_root, resolve_workspace_root, state_file_path, watch_paths,
-    window_file_path,
+    request_save_state, resolve_package_root, resolve_workspace_root, state_file_path, watch_mode,
+    watch_paths, window_file_path,
 };
 
 /// Точка входа команды `light dev`: запускает дочерний процесс и цикл
@@ -351,7 +351,9 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
     let done_flag_watch = done_flag.clone();
     let watcher = thread::spawn(move || {
         if watch_paths_copy.is_empty() {
-            eprintln!("light dev: нет путей для наблюдения (нет src/, templates/, Cargo.toml)");
+            eprintln!(
+                "light dev: нет путей для наблюдения (нет src/, templates/, assets/, Cargo.toml)"
+            );
             return;
         }
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
@@ -372,7 +374,7 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
             }
         };
         for path in &watch_paths_copy {
-            if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
+            if let Err(e) = watcher.watch(path, watch_mode(path)) {
                 eprintln!("light dev: не удалось следить за {}: {e}", path.display());
             }
         }
