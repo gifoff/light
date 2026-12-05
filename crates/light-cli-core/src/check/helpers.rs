@@ -17,11 +17,17 @@ pub(crate) const STANDARD_TAGS: &[&str] = &[
     // отсутствие из списка приводило к ложному «неизвестный тег» в `light dev`/
     // `light check` (регрессия 0.20.2).
     "window", "text", "password", "image", "titlebar", // HTML5-строка.
-    "html", "head", "body", "div", "span", "p", "a", "ul", "ol", "li", "h1", "h2", "h3", "h4",
-    "h5", "h6", "button", "input", "label", "form", "table", "tr", "td", "th", "img", "video",
-    "audio", "canvas", "svg", "section", "article", "header", "footer", "nav", "main", "aside",
-    "dialog", "details", "summary", "select", "option", "textarea", "pre", "code", "strong", "em",
-    "b", "i", "small", "sup", "sub", "hr", "br", "wbr", "u", "s", "strike",
+    // Ядро шаблона 0.22.0: `<style>`/`<link>` (CSS-каскад, PHASE3-01) и
+    // `<include>`/`<template>` (конструкции шаблона) поддерживаются ядром без
+    // внешнего компонента. Их отсутствие из списка приводило к ложному
+    // «неизвестный тег» в `light dev`/`light check`, и `light dev` не стартовал
+    // для валидных шаблонов с CSS.
+    "link", "style", "include", "template", "html", "head", "body", "div", "span", "p", "a", "ul",
+    "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "button", "input", "label", "form", "table",
+    "tr", "td", "th", "img", "video", "audio", "canvas", "svg", "section", "article", "header",
+    "footer", "nav", "main", "aside", "dialog", "details", "summary", "select", "option",
+    "textarea", "pre", "code", "strong", "em", "b", "i", "small", "sup", "sub", "hr", "br", "wbr",
+    "u", "s", "strike",
 ];
 
 /// Установка: стандартные теги не требуют компонентов.
