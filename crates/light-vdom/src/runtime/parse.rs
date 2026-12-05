@@ -18,34 +18,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "runtime-templates")]
 use std::time::SystemTime;
 
-#[cfg(feature = "runtime-templates")]
-use super::css::collect_css_deps;
-use super::css::{collect_styles, element_view};
+use super::css::{build_stylesheet, element_view};
 use super::custom::{build_children, store_custom_instance};
 /// Перенесено в [`super::element`]; реэкспортируется, чтобы путь
 /// `crate::runtime::parse::build_element` оставался стабильным (используется в
 /// тестах и в [`super::custom`]).
 pub(crate) use super::element::build_element;
 use super::fields::ROOT_KEY;
+#[cfg(feature = "runtime-templates")]
+use super::include::resolve_file;
+use super::include::resolve_nodes;
 use super::style::{build_window_config, eval_simple, interpolate_attr_value};
 
-/// Кэш одного шаблона: HTML-строка, её mtime, собранный stylesheet (если в
-/// шаблоне есть CSS) и зависимости CSS-файлов (`<link rel="stylesheet">`)
-/// для hot-reload.
+/// Кэш одного шаблона: разобранный HTML-дерево (после вставки `<include>`),
+/// собранный stylesheet (если в шаблоне есть CSS) и зависимости (само шаблон,
+/// все `<include>`, все `.css`) с mtime для hot-reload.
 ///
 /// [`VElement`] в кэш не кладётся: дерево пересобирается при каждом рендере,
 /// чтобы `{{ поле }}` всегда вычислялось из актуального state компонента.
 #[derive(Clone)]
 #[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
 pub(crate) struct CachedTemplate {
-    /// Содержимое HTML-шаблона.
-    html: String,
-    /// mtime файла шаблона (ср. hot-reload).
-    template_mtime: Duration,
+    /// Разобранное HTML-дерево (после вставки `<include>`).
+    nodes: Arc<Vec<light_fw_html::Node>>,
     /// Собранный stylesheet (`None`, если CSS-блоков нет).
     stylesheet: Option<Arc<Stylesheet>>,
-    /// Зависимости CSS: `(путь, mtime)` для каждого `<link>`.
-    css_deps: Vec<(PathBuf, Option<Duration>)>,
+    /// Зависимости: `(путь, mtime)` для шаблона, всех `<include>` и всех `.css`.
+    deps: Vec<(PathBuf, Option<Duration>)>,
 }
 
 #[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
@@ -69,7 +68,14 @@ static FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 /// используется статическое дерево из бинарника.
 #[cfg(feature = "runtime-templates")]
 fn log_fallback_once() {
-    let _ = FALLBACK_LOGGED.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed);
+    if FALLBACK_LOGGED
+        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        eprintln!(
+            "light: runtime-шаблон не разобрался — используется статическое дерево из бинарника"
+        );
+    }
 }
 
 /// Логирует ошибку разбора конкретного атрибута элемента.
@@ -113,12 +119,12 @@ pub(crate) fn normalize_event_handler(handler: &str) -> String {
 /// прочитать не удалось; `component` — инстанс, чьи поля читаются при разрешении
 /// `{{ … }}`, а методы вызываются из `dispatch_by_name`.
 ///
-/// Кэшируются **HTML-строка и stylesheet**, а не [`VElement`]: при каждом
-/// вызове шаблон повторно разбирается (через [`parse_template`]), так что
-/// `{{ поле }}` всегда вычисляется с актуальным state компонента. Hot-reload:
-/// если mtime шаблона изменился — HTML перечитывается и CSS пересобирается;
-/// если изменился только CSS-файл (`<link>`) — перечитывается он, а HTML
-/// берётся из кэша.
+/// Кэшируются **разобранное дерево и stylesheet**, а не [`VElement`]: при каждом
+/// вызове VDOM пересобирается, так что `{{ поле }}` всегда вычисляется с
+/// актуальным state компонента. Hot-reload: если мtime любой зависимости
+/// (самого шаблона, любого `<include>` или любого `.css`) изменился — шаблон
+/// перечитывается и пересобирается; если ничего не изменилось — дерево и
+/// stylesheet берутся из кэша.
 ///
 /// Возвращает `None`, если шаблон содержит неподдерживаемую на этапе выполнения
 /// конструкцию или не читается, и fallback тоже не разбирается; в этом случае
@@ -132,15 +138,10 @@ pub fn render_dynamic<C: Component + ?Sized>(
 ) -> Option<VElement> {
     #[cfg(feature = "runtime-templates")]
     {
-        let base_dir = Path::new(path).parent();
-        // mtime шаблона: если файла нет или mtime недоступен — fallback.
-        let template_mtime = match std::fs::metadata(path) {
-            Ok(metadata) => metadata
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())?,
-            Err(_) => return parse_template(fallback, component),
-        };
+        // Основной шаблон обязан существовать; иначе — статическое дерево.
+        if std::fs::metadata(path).is_err() {
+            return fallback_to_static(fallback, component);
+        }
 
         // Заглянуть в кэш не держит мутекс во время I/O: копируем запись
         // (или её отсутствие) и сразу освобождаем.
@@ -149,66 +150,38 @@ pub fn render_dynamic<C: Component + ?Sized>(
             cache.get(path).cloned()
         };
 
-        // HTML: из кэша, если mtime не изменился, иначе перечитываем с диска.
-        let html = match &cached {
-            Some(c) if c.template_mtime == template_mtime => c.html.clone(),
-            _ => match std::fs::read_to_string(path) {
-                Ok(html) => html,
-                Err(_) => return parse_template(fallback, component),
-            },
-        };
-        let nodes = match light_fw_html::parse(&html) {
-            Ok(nodes) => nodes,
-            Err(_) => return parse_template(fallback, component),
-        };
-
-        // Stylesheet и зависимости CSS: из кэша, если ничего не изменилось;
-        // иначе пересобираем из (возможно перечитанного) HTML.
-        let (stylesheet, css_deps) = match &cached {
-            Some(c) if c.template_mtime == template_mtime => {
-                // Проверка mtime каждого CSS-файла (I/O — вне мутекса).
-                let changed = c.css_deps.iter().any(|(dep_path, dep_mtime)| {
-                    match std::fs::metadata(dep_path) {
-                        Ok(metadata) => {
-                            let new_mtime = metadata
-                                .modified()
-                                .ok()
-                                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
-                            *dep_mtime != new_mtime
-                        }
-                        // Файл исчез — считаем изменённым.
-                        Err(_) => true,
-                    }
-                });
-                if changed {
-                    match collect_styles(&nodes, base_dir) {
-                        Ok(sheet) => (sheet.map(Arc::new), collect_css_deps(&nodes, base_dir)),
-                        Err(_) => return parse_template(fallback, component),
-                    }
-                } else {
-                    (c.stylesheet.clone(), c.css_deps.clone())
+        // Дерево и stylesheet: из кэша, если mtime всех зависимостей не
+        // изменился, иначе перечитываем и пересобираем с диска.
+        let (nodes, stylesheet) = match (&cached, deps_changed(&cached)) {
+            (Some(c), false) => (c.nodes.clone(), c.stylesheet.clone()),
+            _ => {
+                let mut stack = Vec::new();
+                let resolved = match resolve_file(Path::new(path), &mut stack) {
+                    Ok(resolved) => resolved,
+                    Err(_) => return fallback_to_static(fallback, component),
+                };
+                let stylesheet = match build_stylesheet(&resolved.blocks) {
+                    Ok(sheet) => sheet.map(Arc::new),
+                    Err(_) => return fallback_to_static(fallback, component),
+                };
+                let nodes = Arc::new(resolved.nodes);
+                // Обновляем кэш (без I/O под замком).
+                {
+                    let mut cache = cache();
+                    cache.insert(
+                        path,
+                        CachedTemplate {
+                            nodes: nodes.clone(),
+                            stylesheet: stylesheet.clone(),
+                            deps: resolved.deps,
+                        },
+                    );
                 }
+                (nodes, stylesheet)
             }
-            _ => match collect_styles(&nodes, base_dir) {
-                Ok(sheet) => (sheet.map(Arc::new), collect_css_deps(&nodes, base_dir)),
-                Err(_) => return parse_template(fallback, component),
-            },
         };
 
-        let result = parse_template_with_nodes(&nodes, component, base_dir, stylesheet.as_deref());
-        // Обновляем кэш (без I/O под замком).
-        {
-            let mut cache = cache();
-            cache.insert(
-                path,
-                CachedTemplate {
-                    html,
-                    template_mtime,
-                    stylesheet,
-                    css_deps,
-                },
-            );
-        }
+        let result = parse_template_with_nodes(&nodes, component, stylesheet.as_deref());
         if result.is_none() {
             log_fallback_once();
             let result = parse_template(fallback, component);
@@ -226,6 +199,38 @@ pub fn render_dynamic<C: Component + ?Sized>(
     }
 }
 
+/// Изменился ли mtime хотя бы одной из зависимостей кэшированного шаблона
+/// (шаблон, `<include>`, `.css`). Кэш не найден — считается изменённым.
+#[cfg(feature = "runtime-templates")]
+fn deps_changed(cached: &Option<CachedTemplate>) -> bool {
+    match cached {
+        Some(c) => c.deps.iter().any(|(dep_path, dep_mtime)| {
+            match std::fs::metadata(dep_path) {
+                Ok(metadata) => {
+                    let new_mtime = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+                    *dep_mtime != new_mtime
+                }
+                // Файл исчез — считаем изменённым.
+                Err(_) => true,
+            }
+        }),
+        None => true,
+    }
+}
+
+/// Откат к статическому дереву из бинарника (с однократной диагностикой).
+#[cfg(feature = "runtime-templates")]
+fn fallback_to_static<C: Component + ?Sized>(
+    fallback: &'static str,
+    component: &C,
+) -> Option<VElement> {
+    log_fallback_once();
+    parse_template(fallback, component)
+}
+
 /// Разбирает текст HTML-шаблона в корневой [`VElement`].
 ///
 /// Это строгое runtime-подмножество синтаксиса шаблонов. Поддерживается:
@@ -238,10 +243,11 @@ pub fn render_dynamic<C: Component + ?Sized>(
 ///   элементов, иначе `None`;
 /// - интерполяция `{{ поле }}` (простой идентификатор, без точек), атрибуты
 ///   раскладки из [`Style`], статические атрибуты (без директив);
-/// - CSS-каскад: `<style>` и `<link rel="stylesheet">` (0.22.0).
+/// - CSS-каскад: `<style>` и `<link rel="stylesheet">` (0.22.0);
+/// - `<include src="...">` (0.22.0) — вставка вложенного шаблона.
 ///
-/// `<link>` без базового каталога не поддерживается (см.
-/// [`parse_template_in_dir`]) — возвращает `None`.
+/// `<include>` и `<link>` без базового каталога не поддерживаются (см.
+/// [`parse_template_in_dir`]) — возвращают `None`.
 ///
 /// Неподдерживаемые конструкции возвращают `None` — без panics.
 pub fn parse_template<C: Component + ?Sized>(html: &str, component: &C) -> Option<VElement> {
@@ -249,10 +255,11 @@ pub fn parse_template<C: Component + ?Sized>(html: &str, component: &C) -> Optio
 }
 
 /// Разбирает текст HTML-шаблона в корневой [`VElement`], разрешая
-/// `<link rel="stylesheet">` относительно `base_dir`.
+/// `<include>`, `<style>` и `<link rel="stylesheet">`.
 ///
 /// `base_dir` — каталог файла шаблона (например, [`Path::new(path).parent()`]);
-/// `None` — только `<style>` поддерживается, `<link>` — ошибка.
+/// используется для разрешения путей `<include>` и `<link>`. `None` — только
+/// инлайн-`<style>` поддерживается, `<include>`/`<link>` — ошибка.
 ///
 /// Всё остальное совпадает с [`parse_template`].
 pub fn parse_template_in_dir<C: Component + ?Sized>(
@@ -266,55 +273,43 @@ pub fn parse_template_in_dir<C: Component + ?Sized>(
             return None;
         }
     };
-    parse_template_with_nodes(&nodes, component, base_dir, None)
+    // Без base_dir поддерживается только инлайн-`<style>`: `<include>` и
+    // `<link>` требуют каталога, чтобы разрешить пути.
+    if base_dir.is_none() && has_include_or_link(&nodes) {
+        return None;
+    }
+    let base = base_dir.unwrap_or(Path::new(""));
+    let resolved = match resolve_nodes(nodes, base, "<template>", &mut Vec::new()) {
+        Ok(resolved) => resolved,
+        Err(_) => return None,
+    };
+    let stylesheet = match build_stylesheet(&resolved.blocks) {
+        Ok(sheet) => sheet,
+        Err(_) => return None,
+    };
+    parse_template_with_nodes(&resolved.nodes, component, stylesheet.as_ref())
 }
 
 /// Разбирает уже разобранное дерево в корневой [`VElement`].
 ///
-/// `sheet` — уже собранный stylesheet (из кэша в [`render_dynamic`]); если
-/// `None`, собирается из дерева через [`collect_styles`].
+/// Дерево должно быть уже обработано [`resolve_nodes`] (включённые `<include>`
+/// вставлены на месте, `<style>`/`<link>` удалены). `sheet` — уже собранный
+/// stylesheet (из кэша в [`render_dynamic`] или построенный в
+/// [`parse_template_in_dir`]); если `None`, stylesheet не применяется.
 fn parse_template_with_nodes<C: Component + ?Sized>(
     nodes: &[light_fw_html::Node],
     component: &C,
-    base_dir: Option<&Path>,
     sheet: Option<&Stylesheet>,
 ) -> Option<VElement> {
-    // Собираем stylesheet, если не передан. `collected` живёт до конца
-    // функции, чтобы заимствовать его в `sheet`.
-    let collected: Option<Stylesheet> = match sheet {
-        Some(_) => None,
-        None => match collect_styles(nodes, base_dir) {
-            Ok(s) => s,
-            Err(msg) => {
-                parse_fail("style", "css", &msg);
-                return None;
-            }
-        },
-    };
-    let sheet = sheet.or(collected.as_ref());
-    // `<style>`/`<link>` не рендерятся и не занимают место в дереве (так же,
-    // как в compile-time макросе, где они вынимаются из списка узлов до
-    // генерации). Отфильтровываем до определения корня: иначе `<style>` как
-    // sibling `<window>` добавил бы лишнюю Column-обёртку и сдвинул ключи.
-    let visible: Vec<light_fw_html::Node> = nodes
-        .iter()
-        .filter(|n| {
-            !matches!(
-                n,
-                light_fw_html::Node::Element(el) if el.name == "style" || el.name == "link"
-            )
-        })
-        .cloned()
-        .collect();
-    match visible.len() {
+    match nodes.len() {
         0 => Some(VElement::container("", NodeKind::Column, Vec::new())),
         1 => {
             let is_window = matches!(
-                &visible[0],
+                &nodes[0],
                 light_fw_html::Node::Element(el) if el.name == "window"
             );
             if is_window {
-                let light_fw_html::Node::Element(window) = &visible[0] else {
+                let light_fw_html::Node::Element(window) = &nodes[0] else {
                     unreachable!();
                 };
                 build_element(
@@ -326,11 +321,26 @@ fn parse_template_with_nodes<C: Component + ?Sized>(
                     &mut Vec::new(),
                 )
             } else {
-                wrap_nodes(&visible, component, sheet, &mut Vec::new())
+                wrap_nodes(nodes, component, sheet, &mut Vec::new())
             }
         }
-        _ => wrap_nodes(&visible, component, sheet, &mut Vec::new()),
+        _ => wrap_nodes(nodes, component, sheet, &mut Vec::new()),
     }
+}
+
+/// Содержит ли дерево (рекурсивно) узел `<include>` или `<link>`.
+fn has_include_or_link(nodes: &[light_fw_html::Node]) -> bool {
+    for node in nodes {
+        if let light_fw_html::Node::Element(element) = node {
+            if element.name == "include" || element.name == "link" {
+                return true;
+            }
+            if has_include_or_link(&element.children) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Оборачивает плоскую последовательность узлов (без корневого `<window>`)
