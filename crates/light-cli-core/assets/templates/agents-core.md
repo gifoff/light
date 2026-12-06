@@ -82,12 +82,16 @@ Light предоставляет headless-инструменты для авто
    DevTools port: 9229
    Web UI: http://127.0.0.1:9228/
    Log: .light/agent-sessions/dev-detach.log
-   Остановка: light devtools session stop   (или taskkill /PID 12345 на Windows)
+   Остановка: light dev --stop   (также: light devtools session stop)
    ```
    Внутри создаётся `.light/agent-sessions/<id>/`; каждый вызов
-   `light devtools` пишется в `actions.jsonl`. Подожди 3–5 секунд после
-   возврата из `--detach` (пока окно откроется), прежде чем вызывать
-   `light devtools`.
+   `light devtools` пишется в `actions.jsonl`. С 0.22.0 `--detach` ждёт
+   готовности (sidecar `.light/dev-instance.json`) и печатает фактические
+   порты; при провале — JSON `{"ok":false,…}`, хвост лога и код 1.
+   Повторный `light dev` останавливает предыдущий экземпляр (последний
+   выигрывает), порты фиксированы: 9229 DevTools, 9228 Web UI.
+   Подожди 3–5 секунд после возврата из `--detach` (пока окно откроется),
+   прежде чем вызывать `light devtools`.
 2. **Скриншот:** `light devtools shot --path shots` → сохраняет PNG в
    `shots/<YYYYMMDD_HHMMSS>.png`. Без `--path` печатает сырой base64 в stdout.
 3. **Поиск элемента:** `light devtools find --tag button --text "+1"` →

@@ -99,7 +99,7 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
 - **Web UI DevTools**: браузерный интерфейс для инспекции VDOM, State и логов ✓.
 - Крейт `light-fw-devtools-web` (tiny_http, без tokio/axum/tungstenite), HTTP 127.0.0.1:9228 + SSE (500 мс) ✓.
 - Флаги `light dev --no-web` и `--web-port <ПОРТ>` ✓.
-- Конфиг `dev.devtools.web.{enabled, port}` в `light.config.json`, приоритет флагов > конфиг > дефолт, fallback порта +1..+10 ✓.
+- Конфиг `dev.devtools.web.{enabled, port}` в `light.config.json`, приоритет флагов > конфиг > дефолт, fallback порта +1..+10 ✓ (удалён в 0.22.0: порты фиксированные, занят → ошибка).
 - Визуализация дерева VDOM (ключи, теги, текст, дети) + панель State (SNAPSHOT) + Event Log ✓.
 - Команды из браузера: Click selected, Screenshot (base64), Refresh ✓.
 - JSON-контракт: HTTP → `{ok, result}`, SSE → `{kind, data}` ✓.
@@ -163,8 +163,9 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
   селекторы по стандартной CSS-семантике (`tag`, `.class`, `#id`, составные,
   потомки/дети); каскад со специфичностью; инлайн-атрибуты имеют приоритет;
   маппинг на существующий `Style`; ошибки на неизвестные свойства.
-- **Внешние стили** ✅ (compile-time): подключение `.css` (через
-  `<link rel="stylesheet">`); hot-reload в `light dev` — фаза 3.
+- **Внешние стили** ✅ (compile-time и runtime): подключение `.css` (через
+  `<link rel="stylesheet">`); hot-reload `.css`, вложенных `<include>` и
+  `.png` в `light dev` — без пересборки.
 - **Новый крейт `light-fw-css`**: токенайзер, парсер селекторов/деклараций,
   `StylePatch` и специфичность; без зависимостей от `light-vdom` (его
   используют и `light-macros`, и `light-vdom`).
@@ -176,8 +177,12 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
 - **Оба пути**: статический codegen (`light-macros`) и `runtime-templates`,
   покрыты тестами.
 - **Фазы**: 1) `light-fw-css` (парсер/AST/`StylePatch`) ✅, 2) каскад на
-  compile-time ✅, 3) каскад в runtime + hot-reload `.css`, 4) `light-fw-icons`,
-  5) E2E всех виджетов и событий со скриншотами «до/после».
+  compile-time ✅, 3) каскад в runtime + hot-reload `.css`/`<include>`/`.png` ✅,
+  4) `light-fw-icons`, 5) E2E всех виджетов и событий со скриншотами «до/после».
+- **Один экземпляр `light dev`** ✅: последний запуск останавливает предыдущий
+  (определение по `PING` → `PONG`, `SHUTDOWN`), фиксированные порты
+  (9229 DevTools / 9228 Web, без фолбэка), `light dev --stop` (идемпотентен),
+  код 1 при занятом чужим порту, код 2 если приложение не заняло DevTools.
 
 ---
 
