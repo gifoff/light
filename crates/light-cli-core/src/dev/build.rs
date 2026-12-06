@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::args::{RELOAD_POLL_INTERVAL, RELOAD_WAIT_MAX};
+use super::instance::ping;
 use super::watch::{is_port_open, request_reload_template};
 
 pub(super) const FILE_HASH_RETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -225,8 +226,23 @@ pub fn request_reload_template_with_retry(port: u16) -> std::result::Result<(), 
         RELOAD_WAIT_MAX
     );
     if wait_port_available(port, RELOAD_WAIT_MAX, RELOAD_POLL_INTERVAL) {
-        eprintln!("light dev: порт DevTools снова доступен — повторяю RELOAD_TEMPLATE");
-        request_reload_template(port)
+        // ТЗ PHASE3-04: порт мог стать «открытым», но его может уже занимать
+        // чужой (не-Light) процесс. Проверяем по протоколу DevTools (PING →
+        // PONG) и отправляем RELOAD_TEMPLATE только нашему приложению.
+        if ping(port) {
+            eprintln!("light dev: порт DevTools снова доступен — повторяю RELOAD_TEMPLATE");
+            request_reload_template(port)
+        } else {
+            eprintln!(
+                "light dev: порт DevTools {} занят не-Light процессом — \
+                 пропускаю RELOAD_TEMPLATE",
+                port
+            );
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "DevTools port owned by a foreign process",
+            ))
+        }
     } else {
         eprintln!(
             "light dev: порт DevTools {} так и не открылся за {:?} — \

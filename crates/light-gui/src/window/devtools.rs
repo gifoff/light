@@ -486,6 +486,11 @@ impl App {
                 }
                 let _ = response_tx.send(handled);
             }
+            // ТЗ PHASE3-04: Shutdown — реальное завершение приложения происходит
+            // в `window/events.rs` (`event_loop.exit()`), до попадания сюда.
+            // Эта ветка защитная (no-op): если команда каким-то образом
+            // дошла до обработчика команд — ничего не делаем.
+            crate::devtools::DevToolsCommand::Shutdown => {}
         }
     }
 }

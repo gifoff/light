@@ -12,7 +12,11 @@ pub fn minor_version() -> String {
 }
 
 /// Содержимое `.gitignore` нового проекта.
-pub const GITIGNORE: &str = "target/\n";
+///
+/// `.light/` — служебный каталог `light dev` (lock, sidecar, agent-sessions):
+/// без него `dev.lock`/`dev-instance.json` попадут в `git status` нового
+/// проекта (ТЗ PHASE3-04).
+pub const GITIGNORE: &str = "target/\n.light/\n";
 
 /// Алиасы `cargo dev` / `cargo prod`: отладочный режим (DevTools) и релиз.
 pub const CARGO_CONFIG: &str =

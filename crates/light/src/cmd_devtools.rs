@@ -186,6 +186,35 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                     "Session stopped. Summary: {:?}",
                     summary.strip_prefix(&cwd)?
                 );
+                // ТЗ PHASE3-04: останавливаем и экземпляр `light dev` (lock +
+                // sidecar + порты 9228/9229) — best effort, как и сессия.
+                let outcome = light_fw_cli_core::dev::instance::stop(
+                    &cwd,
+                    light_fw_cli_core::dev::DEVTOOLS_PORT,
+                );
+                match outcome {
+                    Ok(light_fw_cli_core::dev::StopOutcome::Stopped {
+                        supervisor_pid,
+                        app_pid,
+                    }) => {
+                        println!(
+                            "light dev instance stopped: supervisor {}, app {}; ports 9228/9229 freed",
+                            supervisor_pid
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "-".to_owned()),
+                            app_pid
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "-".to_owned())
+                        );
+                    }
+                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {}
+                    Err(e) => {
+                        eprintln!(
+                            "light devtools session stop: не удалось остановить instance: {e}"
+                        );
+                        return Ok(1);
+                    }
+                }
             }
         }
         return Ok(0);

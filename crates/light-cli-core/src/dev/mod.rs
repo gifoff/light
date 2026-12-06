@@ -16,7 +16,8 @@
 ///
 /// Подмодули: [`args`] (константы и аргументы), [`watch`] (наблюдение за
 /// файлами и портами), [`build`] (пересборка и управление процессом),
-/// [`version`] (версионирование и кэш), [`run`] (главный цикл).
+/// [`version`] (версионирование и кэш), [`run`] (главный цикл),
+/// [`instance`] (единственный экземпляр `light dev`: lock + sidecar + stop).
 /// Константы и аргументы команды `light dev`.
 ///
 /// Определяет порты, интервалы опроса, дебаунс-задержки и структуру
@@ -27,6 +28,10 @@ pub mod args;
 /// Хеширование файлов, классификация изменений, машина состояний пересборки
 /// и утилиты для работы с бинарником (`bin_name`, `fresh_bin_path`).
 pub mod build;
+/// Единственный экземпляр `light dev` на проект: lock-файл, sidecar-состояние,
+/// остановка предыдущего экземпляра, идентификация Light по протоколу DevTools
+/// (`PING` → `PONG`).
+pub mod instance;
 /// Главный цикл супервизора `light dev`.
 ///
 /// Функция [`run`] запускает дочерний процесс, устанавливает watcher на
@@ -45,14 +50,15 @@ pub mod version;
 /// переменных окружения состояния/окна и запросы сохранения через DevTools.
 pub mod watch;
 
-pub use args::{DevArgs, parse_dev_command};
+pub use args::{DEVTOOLS_PORT, DevArgs, parse_dev_command};
 pub use build::{
     ChangeKind, RebuildOutcome, RebuildStateMachine, WatchAction, WatchState, classify_change,
     cleanup_run_dir, copy_fresh_to_run, file_hash, fresh_bin_path, handle_watch_event, kill_child,
     request_reload_template_with_retry, resolve_startup_completion, run_exe_path,
     wait_port_available,
 };
-pub use run::run;
+pub use instance::{DevInstance, InstanceError, StopOutcome};
+pub use run::{run, run_with_instance};
 pub use version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,
     read_fw_core_version_from_lock, read_fw_core_version_from_workspace_toml, save_build_info,

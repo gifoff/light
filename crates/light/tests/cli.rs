@@ -1100,3 +1100,53 @@ fn devtools_session_roundtrip() {
     assert!(summary.contains("# Agent Session Summary"));
     assert!(summary.contains("**Actions:**"));
 }
+
+/// ТЗ PHASE3-04: `light dev --stop` без запущенного экземпляра — выход с кодом
+/// 0 и сообщением «нет запущенного экземпляра light dev» (idempotent).
+#[test]
+fn dev_stop_no_instance_exits_zero() {
+    let scratch = scratch_dir("dev-stop-no-instance");
+    let output = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("нет запущенного экземпляра light dev"),
+        "не найден текст в stdout: {stdout}"
+    );
+}
+
+/// ТЗ PHASE3-04: `light dev --stop` идемпотентен: второй вызов тоже exit 0
+/// и тот же текст (ничего не создаётся/не ломается при повторном вызове).
+#[test]
+fn dev_stop_idempotent() {
+    let scratch = scratch_dir("dev-stop-idempotent");
+    for i in 0..2 {
+        let output = light()
+            .arg("dev")
+            .arg("--stop")
+            .current_dir(scratch.path())
+            .output()
+            .expect("run light");
+        assert!(
+            output.status.success(),
+            "вызов #{i}: ожидался exit 0, got {:?}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("нет запущенного экземпляра light dev"),
+            "вызов #{i}: не найден текст в stdout: {stdout}"
+        );
+    }
+}

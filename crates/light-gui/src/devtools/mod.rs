@@ -152,6 +152,14 @@ pub enum DevToolsCommand {
         /// Канал возврата: `true` — обработано, `false` — нет.
         response_tx: std::sync::mpsc::Sender<bool>,
     },
+    /// ТЗ PHASE3-04: завершить приложение — UI-поток завершает event loop.
+    ///
+    /// Используется `light dev --stop` и `light devtools session stop`:
+    /// supervisor отправляет `SHUTDOWN\n` по TCP (до/вместо убийства
+    /// процесса), приложение gracefully завершается, а supervisor получает
+    /// подтверждение закрытия порта. Команда выполняется асинхронно;
+    /// TCP-сервер отвечает клиенту `ok\n` сразу после отправки.
+    Shutdown,
 }
 
 /// Сериализация дерева и раскладки для DevTools.

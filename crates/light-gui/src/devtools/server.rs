@@ -326,6 +326,13 @@ fn dispatch_command(command: &str) -> String {
                 "missing key".to_owned()
             }
         }
+        "SHUTDOWN" => {
+            // ТЗ PHASE3-04: graceful-завершение приложения. Выполняется
+            // асинхронно в UI-потоке (завершает event loop); сервер отвечает
+            // сразу, не ожидая закрытия.
+            super::send_command(super::DevToolsCommand::Shutdown);
+            "ok".to_owned()
+        }
         _ => "unknown command".to_owned(),
     }
 }
@@ -345,4 +352,16 @@ fn write_response(stream: &mut TcpStream, text: &str) -> Option<()> {
     writeln!(stream, "{}", text).ok()?;
     stream.flush().ok()?;
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dispatch_command;
+
+    /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
+    /// команды в UI-поток (завершение асинхронно).
+    #[test]
+    fn dispatch_shutdown_returns_ok() {
+        assert_eq!(dispatch_command("SHUTDOWN"), "ok");
+    }
 }

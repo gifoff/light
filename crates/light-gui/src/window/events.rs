@@ -72,6 +72,13 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         #[cfg(all(feature = "devtools", feature = "async-runtime"))]
         if let crate::async_runtime::UserEvent::DevTools(cmd) = event {
+            // ТЗ PHASE3-04: SHUTDOWN — graceful-завершение приложения. Завершаем
+            // event loop и выходим из `user_event`; процесс завершится, и порты
+            // 9228/9229 освободятся.
+            if let crate::devtools::DevToolsCommand::Shutdown = cmd {
+                event_loop.exit();
+                return;
+            }
             self.handle_devtools_command(cmd);
             // Перерисовываем все открытые окна: состояние могло измениться в
             // любом из них, а `invalidate()` вызывается только для окна, к
