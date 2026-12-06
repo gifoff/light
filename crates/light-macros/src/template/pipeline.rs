@@ -246,11 +246,17 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 self
             }
 
-            fn render(&self) -> ::light_fw::vdom::VElement {
-                #runtime_render_check
+            fn render_static(&self) -> ::light_fw::vdom::VElement {
+                // Статическое дерево, сгенерированное на этапе компиляции
+                // (`#[template]`): без проверки шаблона на диске.
                 let mut __children = ::std::vec::Vec::new();
                 #(#pushes)*
                 #render_body
+            }
+
+            fn render(&self) -> ::light_fw::vdom::VElement {
+                #runtime_render_check
+                self.render_static()
             }
 
             fn dispatch(&self, __key: &str, __event: ::light_fw::vdom::Event) -> bool {

@@ -368,7 +368,7 @@ pub(super) fn collect_interpolations(nodes: &[Node]) -> std::collections::HashSe
 /// один `{{ … }}`-блок (BUG 0e). Возвращает `None` для статических значений
 /// и сложных выражений (с точками, несколькими блоками, не-идентификаторами
 /// и т.п.).
-fn extract_attr_interpolation(value: &str) -> Option<String> {
+pub(super) fn extract_attr_interpolation(value: &str) -> Option<String> {
     let (start, end) = match (value.find("{{"), value.find("}}")) {
         (Some(s), Some(e)) if s < e && !value[e + 2..].contains("{{") => (s, e),
         _ => return None,

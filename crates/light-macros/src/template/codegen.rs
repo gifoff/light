@@ -11,8 +11,8 @@ use super::keys::KeyExpr;
 use super::keys::{child_key, condition_token, element_directive, has_attr, parse_for, static_key};
 use super::parser::Generator;
 use super::tokens::{
-    is_plain_click_handler, is_plain_mouse_handler, normalize_click_name, normalize_mouse_name,
-    split_path, to_ident,
+    extract_attr_interpolation, is_plain_click_handler, is_plain_mouse_handler,
+    normalize_click_name, normalize_mouse_name, split_path, to_ident,
 };
 use super::validation::{attr_value, validate_a11y_attrs, validate_attrs};
 use super::window::parse_bool;
@@ -370,12 +370,13 @@ impl Generator {
     /// Кастомный элемент (плагин, ТЗ 0.19.0 Этап 4): объявлен в
     /// `[package.metadata.light.provides.elements]` текущего пакета.
     ///
-    /// Статически генерируется как контейнер `NodeKind::Custom(<тег>)`.
-    /// На самом деле контент подставляется runtime'ом в
-    /// `runtime::build_custom_element`, где фабрика (созданная через
+    /// Статически генерируется как вызов `render_custom_static`: атрибуты из
+    /// HTML (с интерполяцией `{{ field }}` и привязками `:name`) и дети
+    /// передаются ядру, а ядро вызывает `render` фабрики (созданной через
     /// `#[linkme::distributed_slice(REGISTERED_COMPONENTS)]` в `#[component]`)
-    /// вызывает `render` плагина и перекрашивает корень в `Custom(тег)`.
-    /// Атрибуты и дочерние узлы из HTML передаются плагину тем же путём.
+    /// и перекрашивает корень в `Custom(тег)` — точно так же, как в
+    /// `runtime::build_custom_element` (одна и та же финализация
+    /// `finish_custom_render`).
     ///
     /// Важно: генерирует **блок-выражение** (как `gen_container`), а не
     /// statement. Вызывающий код (`gen_push_node`) оборачивает результат в
@@ -388,16 +389,66 @@ impl Generator {
         key: &KeyExpr,
     ) -> syn::Result<TokenStream> {
         let tag_literal = element.name.clone();
+        // Атрибуты кастомного элемента (статический путь): те же правила, что
+        // в runtime-пути (`runtime::style::interpolate_attr_value`), но
+        // значения вычисляются на этапе компиляции. `node_meta` не подходит:
+        // он не интерполирует `{{ }}`.
+        // Если поле в `{{ field }}` не существует — компиляция упадёт:
+        // ошибка интеграции ловится на этапе компиляции (в runtime-пути
+        // `{{ … }}` остаётся как есть).
+        let mut pairs = Vec::new();
+        for attr in &element.attrs {
+            let name = attr.name.as_str();
+            if name.starts_with('@')
+                || name.starts_with("v-")
+                || name == ":validator"
+                || name == ":src"
+                || name == "required-indicator"
+                || name == "key"
+            {
+                continue;
+            }
+            if let Some(base) = name.strip_prefix(':') {
+                // `:name="path"` — значение берётся из поля компонента.
+                let base = base.to_owned();
+                let value = self.path_expr(&attr.value)?;
+                pairs.push(quote! {
+                    (#base, ::std::string::ToString::to_string(&(#value)))
+                });
+            } else if let Some(field) = extract_attr_interpolation(&attr.value) {
+                // `name="{{ field }}"` — интерполяция с сохранением префикса
+                // и суффикса вокруг блока (как `a{{ val }}b` → `a<val>b`).
+                let start = attr.value.find("{{").unwrap();
+                let end = attr.value.find("}}").unwrap();
+                let prefix = &attr.value[..start];
+                let suffix = &attr.value[end + 2..];
+                let value = self.path_expr(&field)?;
+                pairs.push(quote! {
+                    (#name, format!("{0}{1}{2}", #prefix, #value, #suffix))
+                });
+            } else {
+                // Литеральное значение.
+                let name = name.to_owned();
+                let value = &attr.value;
+                pairs.push(quote! {
+                    (#name, ::std::string::String::from(#value))
+                });
+            }
+        }
         self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
         self.ancestors.pop();
         let key = key.token();
+        // `@click`/`@mouseenter` и т. п. на кастомном элементе работают и в
+        // статическом пути (см. `gen_container`).
+        self.push_events(element, &key)?;
         Ok(quote! {{
             let mut __children = ::std::vec::Vec::new();
             #(#pushes)*
-            ::light_fw::vdom::VElement::container(
+            ::light_fw::plugins::render_custom_static(
+                #tag_literal,
                 #key,
-                ::light_fw::vdom::NodeKind::Custom(::light_fw::vdom::intern_key(#tag_literal)),
+                ::std::vec![#(#pairs),*],
                 __children,
             )
         }})

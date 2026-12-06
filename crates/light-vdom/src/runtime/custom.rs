@@ -9,7 +9,7 @@ use crate::{
     vdom::{NodeKind, Size, VElement, intern_key},
 };
 
-use super::fields::{child_key, render_segments};
+use super::fields::{ROOT_KEY, child_key, render_segments};
 use super::parse::build_element;
 use super::style::attr_value;
 
@@ -39,6 +39,39 @@ pub fn store_custom_instance(key: &str, instance: Box<dyn plugins::CustomElement
 /// экземпляры и проверить контракт `on_event`.
 pub fn drain_custom_instances() -> HashMap<String, Box<dyn plugins::CustomElement>> {
     INSTANCES.with_borrow_mut(std::mem::take)
+}
+
+/// Внутренний: общая финализация кастомного элемента для обоих путей
+/// (runtime-шаблоны и сгенерированный `#[template]`).
+///
+/// Плагин возвращает произвольное поддерево: перекрашиваем корень в
+/// `Custom(tag)`, ядро узнаёт, что это чужой элемент, и layout/paint/diff
+/// обрабатывают его как атомарное целое. Дочерние узлы остаются в поддереве —
+/// layout развернёт их как у обычного контейнера. Если плагин вернул лист
+/// (Text/Button и т. п.), оборачиваем его в `Column`, чтобы Custom
+/// гарантированно оставался контейнером. Экземпляр сохраняем по ключу
+/// родительского узла, чтобы окно могло доставить ему события через
+/// `on_event` (Этап 5).
+pub(crate) fn finish_custom_render(
+    instance: Box<dyn plugins::CustomElement>,
+    mut rendered: VElement,
+    tag: &'static str,
+    key: &str,
+) -> VElement {
+    if !matches!(
+        rendered.kind,
+        NodeKind::Column
+            | NodeKind::Row
+            | NodeKind::TitleBar
+            | NodeKind::Window
+            | NodeKind::Custom(_)
+    ) {
+        let col = VElement::container(intern_key(ROOT_KEY), NodeKind::Column, vec![rendered]);
+        rendered = col;
+    }
+    rendered.kind = NodeKind::Custom(tag);
+    store_custom_instance(key, instance);
+    rendered
 }
 
 /// Строит список дочерних узлов.

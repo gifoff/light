@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use super::css::{build_stylesheet, element_view};
-use super::custom::{build_children, store_custom_instance};
+use super::custom::{build_children, finish_custom_render};
 /// Перенесено в [`super::element`]; реэкспортируется, чтобы путь
 /// `crate::runtime::parse::build_element` оставался стабильным (используется в
 /// тестах и в [`super::custom`]).
@@ -485,32 +485,13 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
     )?;
     ancestors.pop();
     let instance = (factory.factory)();
-    let mut rendered = instance.render(&attrs, &children);
-    // Плагин вернул произвольное поддерево. Перекрашиваем корень в
-    // Custom(tag): ядро узнаёт, что это чужой элемент, и layout/paint/diff
-    // обрабатывают его как атомарное целое. Дочерние узлы остаются в
-    // поддереве — layout развернёт их как у обычного контейнера.
-    // Если плагин вернул лист (Text/Button и т. п.), оборачиваем его в
-    // Column, чтобы Custom гарантированно оставался контейнером.
-    if !matches!(
-        rendered.kind,
-        NodeKind::Column
-            | NodeKind::Row
-            | NodeKind::TitleBar
-            | NodeKind::Window
-            | NodeKind::Custom(_)
-    ) {
-        let col = VElement::container(intern_key(ROOT_KEY), NodeKind::Column, vec![rendered]);
-        rendered = col;
-    }
+    let rendered = instance.render(&attrs, &children);
+    // Плагин вернул произвольное поддерево: общая финализация для обоих
+    // путей (runtime-шаблоны и статический `#[template]`) — перекраска
+    // корня в Custom(tag), обёртка листа в Column, сохранение экземпляра
+    // для доставки on_event (Этап 5). См. [`finish_custom_render`].
     let tag = intern_key(&element.name);
-    rendered.kind = NodeKind::Custom(tag);
-    // Сохраняем экземпляр по ключу родительского узла, чтобы окно могло
-    // доставить ему события через on_event (Этап 5). Ключ интернируется:
-    // при следующем рендере того же дерева запись перезапишется, при другом
-    // дереве — старая запись будет удалена вместе с map при drain в redraw.
-    store_custom_instance(key, instance);
-    Some(rendered)
+    Some(finish_custom_render(instance, rendered, tag, key))
 }
 
 // ---------------------------------------------------------------------------
