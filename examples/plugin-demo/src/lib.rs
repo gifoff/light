@@ -83,6 +83,16 @@ mod static_path_tests {
         label: String,
     }
 
+    impl StaticProbe {
+        /// Обработчик `@click` в шаблоне: ничего не делает. Его наличие
+        /// подтверждает, что статический путь генерирует ветку `self.noop()`;
+        /// сам `@click` в плагин не попадает (фильтруется
+        /// `is_skipped_plugin_attr`).
+        pub fn noop(&self) -> bool {
+            true
+        }
+    }
+
     fn texts(node: &VElement, out: &mut Vec<String>) {
         if let NodeKind::Text { content } = &node.kind {
             out.push(content.clone());

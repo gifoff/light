@@ -421,6 +421,14 @@ pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> bo
 /// [`NodeKind::Custom`] с интернированным ключом — так layout/paint/diff
 /// видят его как атомарное целое, а окно может доставлять события плагину.
 ///
+/// Атрибуты, переданные в `CustomElement::render`, определяются правилом
+/// [`is_skipped_plugin_attr`]: каркасные директивы (`@*`, `v-*` кроме
+/// `v-model`, `key`, `:id`, `:class`) отбрасываются; `:attr="поле"` резолвится
+/// в значение поля через [`resolve_plugin_attr`] (аналог `path_expr` в
+/// compile-time); остальные значения интерполируются с `{{ поле }}`. Если
+/// `:`-атрибут не резолвился (нет такого поля) — `None` и откат на статическое
+/// дерево.
+///
 /// Ключ узла (`key`) — ключ родительского тега (например `"0.1"`). С ним
 /// связывается созданный экземпляр элемента в карте [`custom_instances`]:
 /// при следующем рендере того же дерева запись перезаписывается свежим
@@ -428,9 +436,9 @@ pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> bo
 /// оконному бэкенду для доставки событий через [`CustomElement::on_event`].
 ///
 /// Возвращает `None`, если тег не зарегистрирован (это обычный
-/// «неподдерживаемый тег» — откат к статическому дереву) или если версия
-/// ядра несовместима с требованием плагина. В обоих случаях запись в лог идёт
-/// через [`parse_fail`].
+/// «неподдерживаемый тег» — откат к статическому дереву), если версия ядра
+/// несовместима с требованием плагина или если `:`-атрибут не резолвился (нет
+/// такого поля). Во всех случаях запись в лог идёт через [`parse_fail`].
 /// Внутренний: кастомный элемент (Plugin API).
 pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
     element: &'a light_fw_html::Element,
@@ -450,23 +458,33 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
         parse_fail(&element.name, "core-version", &msg.to_string());
         return None;
     }
-    // Атрибуты тега (имя + значение) передаются плагину; значения с
-    // `{{ поле }}` интерполируются через [`interpolate_attr_value`] (BUG 0e,
-    // 0.21.0) — кастомные атрибуты обязаны обновляться так же, как нативные
-    // (инвариант ТЗ). Директивы (`@click`/`:attr`/`v-if`) не поддерживаются
-    // в runtime-шаблонах и уже отсеяны вызывающим кодом — сюда доходят только
-    // простые атрибуты. `v-model` (если задан) уже присутствует в списке —
-    // плагин может использовать его как имя поля в `on_event` (Этап 5).
-    let attrs: Vec<(&'static str, String)> = element
-        .attrs
-        .iter()
-        .map(|a| {
-            (
-                intern_key(&a.name),
-                interpolate_attr_value(component, &a.value),
-            )
-        })
-        .collect();
+    // Атрибуты, передаваемые плагину (единое правило с compile-time путём —
+    // `codegen::gen_custom_element`):
+    //  - директивы каркаса отбрасываются (`is_skipped_plugin_attr`);
+    //  - `:name="поле"` резолвится как значение поля — как `path_expr` в макросе;
+    //  - `{{ поле }}` интерполируется с сохранением префикса/суффикса.
+    // Не удалось резолвить `:`-атрибут (нет такого поля) — `parse_fail` и
+    // `None`: дерево откатится на статическое, где значение гарантированно
+    // корректно (сгенерировано на этапе компиляции).
+    let mut attrs: Vec<(&'static str, String)> = Vec::with_capacity(element.attrs.len());
+    for attr in &element.attrs {
+        if is_skipped_plugin_attr(&attr.name) {
+            continue;
+        }
+        match attr.name.strip_prefix(':') {
+            Some(base) => {
+                let Some(value) = resolve_plugin_attr(component, &attr.value) else {
+                    parse_fail(&element.name, &attr.name, &attr.value);
+                    return None;
+                };
+                attrs.push((intern_key(base), value));
+            }
+            None => attrs.push((
+                intern_key(&attr.name),
+                interpolate_attr_value(component, &attr.value),
+            )),
+        }
+    }
     // Дочерние узлы разбираем с обычным компонентом: тексты с `{{ }}`
     // интёрполируются геттером компонента, элементы — рекурсивно. Кастомный
     // тег внутри (если плагин вкладывает свой же тег) снова попадёт в
@@ -492,6 +510,38 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
     // для доставки on_event (Этап 5). См. [`finish_custom_render`].
     let tag = intern_key(&element.name);
     Some(finish_custom_render(instance, rendered, tag, key))
+}
+
+/// Атрибуты, которые **не** передаются плагину (директивы каркаса).
+///
+/// Правило обязано совпадать с `is_skipped_plugin_attr` в
+/// `light-macros/src/template/codegen.rs` (compile-time не может вызвать этот
+/// код — список дублируется осознанно, оба места ссылаются друг на друга).
+///
+/// Передаются: обычные атрибуты, `v-model` (как имя поля для `on_event`),
+/// `:attr` (резолвится в значение поля). Не передаются: `@*` (события),
+/// `v-*` кроме `v-model`, `key`, `:id` и `:class` (CSS не применяется к корню
+/// кастомного элемента).
+pub(crate) fn is_skipped_plugin_attr(name: &str) -> bool {
+    name.starts_with('@')
+        || (name.starts_with("v-") && name != "v-model")
+        || name == "key"
+        || name == ":id"
+        || name == ":class"
+}
+
+/// Резолвит `:attr="поле"` кастомного элемента — значение поля компонента.
+///
+/// **Не** [`eval_simple`]: она отдаёт `Some("")` для несуществующего поля
+/// (это сделано для нативных `:style-*`, где пустая строка — валидное
+/// «не задано»), и опечатка в имени молча превратилась бы в пустой атрибут.
+/// Здесь `None` означает «поля нет» → откат на статическое дерево.
+fn resolve_plugin_attr<C: Component + ?Sized>(component: &C, name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('.') {
+        return None;
+    }
+    component.eval_field(name)
 }
 
 // ---------------------------------------------------------------------------

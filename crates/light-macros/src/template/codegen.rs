@@ -18,6 +18,24 @@ use super::validation::{attr_value, validate_a11y_attrs, validate_attrs};
 use super::window::parse_bool;
 use light_fw_html::{Element, Node, Segment};
 
+/// Атрибуты, которые **не** передаются плагину (директивы каркаса).
+///
+/// Правило обязано совпадать с `is_skipped_plugin_attr` в
+/// `light-vdom/src/runtime/parse.rs` (runtime не может вызвать этот код —
+/// список дублируется осознанно, оба места ссылаются друг на друга).
+///
+/// Передаются: обычные атрибуты, `v-model` (как имя поля для `on_event`),
+/// `:attr` (резолвится в значение поля). Не передаются: `@*` (события),
+/// `v-*` кроме `v-model`, `key`, `:id` и `:class` (CSS не применяется к корню
+/// кастомного элемента).
+fn is_skipped_plugin_attr(name: &str) -> bool {
+    name.starts_with('@')
+        || (name.starts_with("v-") && name != "v-model")
+        || name == "key"
+        || name == ":id"
+        || name == ":class"
+}
+
 impl Generator {
     /// Выражение пути с учётом локальных переменных `v-for`.
     ///
@@ -390,22 +408,17 @@ impl Generator {
     ) -> syn::Result<TokenStream> {
         let tag_literal = element.name.clone();
         // Атрибуты кастомного элемента (статический путь): те же правила, что
-        // в runtime-пути (`runtime::style::interpolate_attr_value`), но
-        // значения вычисляются на этапе компиляции. `node_meta` не подходит:
-        // он не интерполирует `{{ }}`.
+        // в runtime-пути (`is_skipped_plugin_attr` в `light-vdom`) — набор
+        // переданных атрибутов обязан совпадать с ним, а не со списком
+        // `node_meta` (у нативных элементов свои директивы). Значения
+        // вычисляются на этапе компиляции.
         // Если поле в `{{ field }}` не существует — компиляция упадёт:
         // ошибка интеграции ловится на этапе компиляции (в runtime-пути
         // `{{ … }}` остаётся как есть).
         let mut pairs = Vec::new();
         for attr in &element.attrs {
             let name = attr.name.as_str();
-            if name.starts_with('@')
-                || name.starts_with("v-")
-                || name == ":validator"
-                || name == ":src"
-                || name == "required-indicator"
-                || name == "key"
-            {
+            if is_skipped_plugin_attr(name) {
                 continue;
             }
             if let Some(base) = name.strip_prefix(':') {
@@ -578,5 +591,32 @@ impl Generator {
             }
         }
         Ok(branches)
+    }
+}
+
+#[cfg(test)]
+mod is_skipped_plugin_attr_tests {
+    use super::is_skipped_plugin_attr;
+
+    #[test]
+    fn skips_framework_directives() {
+        // `@*`, `v-*` (кроме `v-model`), `key`, `:id`, `:class` — каркас.
+        assert!(is_skipped_plugin_attr("@click"));
+        assert!(is_skipped_plugin_attr("@mouseenter"));
+        assert!(is_skipped_plugin_attr("v-if"));
+        assert!(is_skipped_plugin_attr("v-for"));
+        assert!(is_skipped_plugin_attr("key"));
+        assert!(is_skipped_plugin_attr(":id"));
+        assert!(is_skipped_plugin_attr(":class"));
+    }
+
+    #[test]
+    fn passes_plugin_attrs() {
+        // Обычные атрибуты и `v-model` / `:attr` передаются плагину.
+        assert!(!is_skipped_plugin_attr("v-model"));
+        assert!(!is_skipped_plugin_attr(":src"));
+        assert!(!is_skipped_plugin_attr(":validator"));
+        assert!(!is_skipped_plugin_attr("season"));
+        assert!(!is_skipped_plugin_attr("name"));
     }
 }

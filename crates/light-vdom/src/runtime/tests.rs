@@ -858,6 +858,182 @@ mod custom_attr_interpolation_tests {
         }
         assert!(found, "в дереве должен быть Custom-узел test-progress");
     }
+
+    /// Компонент с числовым полем `val` и полем `empty`, значением которого
+    /// может быть пустая строка. Используется для проверки резолвинга `:attr`
+    /// в runtime.
+    struct AttrComp {
+        val: f32,
+        empty: String,
+    }
+    impl Component for AttrComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+        fn eval_field(&self, name: &str) -> Option<String> {
+            match name {
+                "val" => Some(self.val.to_string()),
+                "empty" => Some(self.empty.clone()),
+                _ => None,
+            }
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// (4.1.1) `:attr="поле"` резолвится в значение поля — фабрика получает
+    /// `("kind", <значение>)`, а не литеральную строку.
+    #[test]
+    fn resolved_colon_attr_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress season="winter" :kind="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("резолvable :attr парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert_eq!(received.len(), 2, "два атрибута: season и kind");
+        assert!(
+            received
+                .iter()
+                .any(|(n, v)| *n == "season" && v == "winter"),
+            "{received:?}"
+        );
+        assert!(
+            received.iter().any(|(n, v)| *n == "kind" && v == "42"),
+            ":kind=\"val\" должен резолвиться в \"42\"; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.2) Директивы каркаса (`@click`, `v-if`, `key`, `:id`, `:class`)
+    /// НЕ передаются плагину; в attrs остаются только обычные атрибуты.
+    #[test]
+    fn directives_not_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress season="winter" @click="noop" v-if="true" key="k1" :id="val" :class="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("директивы не ломають парсинг");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert_eq!(
+            received.len(),
+            1,
+            "в плагин попадает только season; директивы отбрасываются: {received:?}"
+        );
+        assert_eq!(received[0].0, "season");
+        assert_eq!(received[0].1, "winter");
+        let _ = tree;
+    }
+
+    /// (4.1.3) `v-model` передаётся плагину как имя поля (для `on_event`).
+    #[test]
+    fn v_model_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress v-model="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("v-model парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().any(|(n, v)| *n == "v-model" && v == "val"),
+            "v-model должно передаваться как имя поля; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.4) Неразрешимый `:attr` (нет такого поля) → `None`, фабрика НЕ
+    /// вызывается (откат на статическое дерево).
+    #[test]
+    fn unresolvable_colon_attr_returns_none() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress :kind="no_such_field"></test-progress>"#;
+        assert!(
+            parse_template(html, &comp).is_none(),
+            "неразрешимый :attr → None (откат на статическое дерево)"
+        );
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.is_empty(),
+            "фабрика не должна быть вызвана; got {received:?}"
+        );
+    }
+
+    /// (4.1.5) Поле, которое `eval_field` отдаёт как `Some("")`, даёт пару
+    /// `("kind", "")`, а не `None` — ключевая разница с `eval_simple` (иначе
+    /// регресс вернётся: пустое поле станет «откатом»).
+    #[test]
+    fn empty_field_value_still_passed() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "".to_string(),
+        };
+        let html = r#"<test-progress :kind="empty"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("пустое поле резолвится в пустую строку");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().any(|(n, v)| *n == "kind" && v.is_empty()),
+            "пустое значение поля → (\"kind\", \"\"), не None; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.6) Путь `a.b` и метод → `None` без паники (runtime резолвит только
+    /// поля — см. раздел 7 ТЗ).
+    #[test]
+    fn dotted_and_method_attrs_return_none() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        assert!(
+            parse_template(r#"<test-progress :kind="a.b"></test-progress>"#, &comp).is_none(),
+            "путь с точками → None"
+        );
+        assert!(
+            parse_template(
+                r#"<test-progress :kind="some_method"></test-progress>"#,
+                &comp
+            )
+            .is_none(),
+            "метод → None"
+        );
+    }
+
+    /// (4.2) Копия `is_skipped_plugin_attr` в light-vdom — та же семантика, что
+    /// в light-macros (две копии списка не должны разъехаться незаметно).
+    #[test]
+    fn skipped_plugin_attr_matches_compile_time() {
+        use crate::runtime::parse::is_skipped_plugin_attr;
+        assert!(is_skipped_plugin_attr("@click"));
+        assert!(is_skipped_plugin_attr("v-if"));
+        assert!(is_skipped_plugin_attr("key"));
+        assert!(is_skipped_plugin_attr(":id"));
+        assert!(is_skipped_plugin_attr(":class"));
+        assert!(!is_skipped_plugin_attr("v-model"));
+        assert!(!is_skipped_plugin_attr(":src"));
+        assert!(!is_skipped_plugin_attr(":validator"));
+        assert!(!is_skipped_plugin_attr("season"));
+        assert!(!is_skipped_plugin_attr("name"));
+    }
 }
 
 // ---------------------------------------------------------------------------
