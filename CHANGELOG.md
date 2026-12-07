@@ -53,6 +53,12 @@
 
 ### Fixed
 
+- **Кастомные элементы в release-сборке (0.22.0)**: статический путь
+  (`#[template]`) теперь вызывает `CustomElement::render` плагина и передаёт
+  ему атрибуты (`{{ поле }}`, `:атрибут`) и дочерние узлы — раньше
+  генерировался пустой `NodeKind::Custom`, поэтому `<tooltip>`, `<dialog>`,
+  `<progress>` и `<toast-container>` из `light-fw-ui` были невидимы вне
+  `light dev`. Финализация обоих путей вынесена в `finish_custom_render`.
 - **`pointer-events` в compile-time `#[template]`**: CSS `pointer-events`,
   атрибут `pointer-events="none|auto"` и `:pointer-events` теперь попадают
   в `Style`; раньше поле молча терялось.
