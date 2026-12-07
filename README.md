@@ -198,6 +198,7 @@ Light разделён на крейты, чтобы вы подключали �
 | **`light-fw-css`** | CSS-подмножество Light: парсер, `StylePatch`, специфичность, матчинг и каскад; `<style>`/`<link rel="stylesheet">` в шаблонах на этапе компиляции (0.22.0). |
 | **`light-fw-element-form`** | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`. |
 | **`light-fw-behavior-validation`** | Валидация: `required`, `:validator`, `@validate`. |
+| **`light-fw-icons`** | Иконки: `<icon name="..." size="..." color="..." />` — 1001 монохромная иконка, отдельный крейт-плагин (0.22.0). |
 | **`light-fw-cli-core`** | Внутренняя логика CLI. |
 | **`light-fw-devtools-web`** | Web UI DevTools (внутренний, публикуется как зависимость `light`). |
 

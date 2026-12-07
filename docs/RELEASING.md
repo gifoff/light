@@ -7,6 +7,12 @@
 
 1. **Убедитесь, что рабочее дерево абсолютно чистое.** Выполните `git status --short`. Если есть модифицированные файлы, закоммитьте их. **Публикация с грязным деревом приведет к сбою.**
 2. Проверьте, что версия обновлена во всех манифестах и внутренних зависимостях.
+   Для крейтов-плагинов (`light-fw-ui`, `light-fw-icons`, компоненты) версия
+   ядра задаётся **в трёх местах**, и все три нужно поднять одновременно:
+   `[package.metadata.light] core` в `Cargo.toml`, `core_version_req` в
+   фабрике (`src/lib.rs`) и `core`/`version` в `crates/light-cli-core/registry.toml`.
+   Например, для 0.22.0: `core = "^0.22"`, `core_version_req: "^0.22"`,
+   `version = "0.22.0"` в реестре.
 3. Обновите `CHANGELOG.md` и `docs/ROADMAP.md`.
 4. Прогоните проверки:
 
@@ -62,7 +68,7 @@ light publish --yes --skip-gates --no-verify
 
 ## 5. Тег и проверка
 
-После успешной публикации всех 16 публикуемых крейтов создайте тег:
+После успешной публикации всех 17 публикуемых крейтов создайте тег:
 
 ```bash
 git tag -a vX.Y.Z -m "Release X.Y.Z"
@@ -104,6 +110,7 @@ cargo install light --version X.Y.Z
 14. `light-fw-element-form`
 15. `light-fw`
 16. `light-fw-ui`
+17. `light-fw-icons`
 
 > `light-fw-devtools-web` — internal crate. Публикуется, потому что
 > `light` (bin) зависит от него. Не позиционируется как компонент.
