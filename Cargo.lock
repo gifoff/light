@@ -1324,6 +1324,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-icons-demo"
+version = "0.1.0"
+dependencies = [
+ "light-fw",
+ "light-fw-icons",
+]
+
+[[package]]
 name = "example-multi-window"
 version = "0.10.3"
 dependencies = [
@@ -2395,6 +2403,16 @@ name = "light-fw-html"
 version = "0.21.0-alpha.2"
 
 [[package]]
+name = "light-fw-icons"
+version = "0.21.0-alpha.2"
+dependencies = [
+ "ab_glyph",
+ "light-fw-core",
+ "light-gui",
+ "linkme",
+]
+
+[[package]]
 name = "light-fw-macros"
 version = "0.21.0-alpha.2"
 dependencies = [
@@ -2428,6 +2446,7 @@ dependencies = [
  "futures",
  "light-reactivity",
  "light-vdom",
+ "linkme",
  "png",
  "rfd",
  "serde",

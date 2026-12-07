@@ -12,6 +12,26 @@ use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
 use crate::Error;
 use light_vdom::layout::TextMetrics;
 
+/// Дополнительный шрифт, регистрируемый плагином (например, набор иконок).
+///
+/// Плагин добавляет запись в distributed-slice [`EXTRA_FONTS`]; [`FontMetrics`]
+/// загружает их при старте и ищет в них глифы **раньше** основного шрифта для
+/// Private Use Area (U+E000..=U+F8FF), чтобы иконки не «перехватывались»
+/// системным шрифтом (на Windows `seguisym.ttf` покрывает часть PUA).
+pub struct ExtraFont {
+    /// Имя набора (для диагностики), например `"lfw-icons"`.
+    pub name: &'static str,
+    /// Байты TTF/OTF. Обычно `include_bytes!("…")` в крейте-плагине.
+    pub bytes: &'static [u8],
+}
+
+/// Все дополнительные шрифты, зарегистрированные плагинами.
+///
+/// Пустой слайс, если ни один плагин не подключён. Плагин добавляет запись:
+/// `#[linkme::distributed_slice(EXTRA_FONTS)] static F: ExtraFont = …;`
+#[linkme::distributed_slice]
+pub static EXTRA_FONTS: [ExtraFont];
+
 /// Шрифты, которые пробуются по порядку: сначала типовые для Windows,
 /// затем для Linux/Unix, затем macOS-названия.
 const CANDIDATES: &[&str] = &[
@@ -172,10 +192,39 @@ pub fn load_fallback_fonts() -> Vec<FontVec> {
     result
 }
 
+/// Загружает дополнительные шрифты из плагинного хука [`EXTRA_FONTS`].
+///
+/// Возвращает пустой `Vec`, если ни один плагин не подключён — это нормальная
+/// ситуация для сборок без иконок. Некорректный файл пропускается с
+/// диагностической строкой (не падает): плагин не должен ломать стартовое
+/// окно. Порядок — как объявлены в слайсе.
+fn load_extra_fonts() -> Vec<FontVec> {
+    let mut result = Vec::new();
+    for entry in EXTRA_FONTS.iter() {
+        if let Ok(font) = FontVec::try_from_vec(entry.bytes.to_vec()) {
+            // Отладочный лог — только в debug-сборке (как у эмодзи-фолбэков).
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "light: loaded extra font {:?} ({} bytes)",
+                    entry.name,
+                    entry.bytes.len()
+                );
+            }
+            result.push(font);
+        } else {
+            eprintln!("light: extra font {:?} is invalid", entry.name);
+        }
+    }
+    result
+}
+
 /// Метрики текста на системном шрифте + цепочка фолбэков.
 pub struct FontMetrics {
-    /// Полный набор шрифтов: [основной, фолбэки...]. Индекс 0 — основной.
+    /// Полный набор шрифтов: [основной, extras..., фолбэки...]. Индекс 0 —
+    /// основной; `1..=extra_len` — дополнительные шрифты плагинов.
     fonts: Vec<FontVec>,
+    /// Количество дополнительных (плагинных) шрифтов после основного.
+    extra_len: usize,
     texts: RefCell<HashMap<(u32, String), (f32, f32)>>,
     advances: RefCell<HashMap<(u32, char, usize), f32>>,
     heights: RefCell<HashMap<u32, f32>>,
@@ -187,11 +236,15 @@ impl FontMetrics {
     /// Загружает системный шрифт + все доступные фолбэки.
     pub fn load() -> Result<Self, Error> {
         let primary = load_system_font()?;
+        let extras = load_extra_fonts();
+        let extra_len = extras.len();
         let fallbacks = load_fallback_fonts();
         let mut fonts = vec![primary];
+        fonts.extend(extras);
         fonts.extend(fallbacks);
         Ok(Self {
             fonts,
+            extra_len,
             texts: RefCell::new(HashMap::new()),
             advances: RefCell::new(HashMap::new()),
             heights: RefCell::new(HashMap::new()),
@@ -217,6 +270,20 @@ impl FontMetrics {
     ///
     /// Если глиф не найден нигде — `None` (рисуется плейсхолдер U+25A1).
     pub fn glyph_for(&self, ch: char) -> Option<(usize, GlyphId)> {
+        // 0. PUA (Private Use Area): сначала extras — плагины-наборы иконок.
+        //    На Windows/Linux системный шрифт (seguisym/DejaVu) может содержать
+        //    часть PUA, поэтому без этого приоритета иконки «перехватываются».
+        //    (Ссылка на `extra_len` здесь — extras идут сразу после основного,
+        //    поэтому индексы 1..=extra_len — именно они.)
+        let cp = ch as u32;
+        if (0xE000..=0xF8FF).contains(&cp) {
+            for idx in 1..=self.extra_len {
+                let id = self.fonts[idx].glyph_id(ch);
+                if id.0 != 0 && self.fonts[idx].outline(id).is_some() {
+                    return Some((idx, id));
+                }
+            }
+        }
         // 1. Основной шрифт — первым, для любого символа.
         let id = self.fonts[0].glyph_id(ch);
         if id.0 != 0 {
@@ -436,5 +503,15 @@ mod tests {
             let (idx, _) = m.glyph_for(ch).unwrap();
             assert_eq!(idx, 0, "whitespace {:?} must be in primary", ch);
         }
+    }
+
+    /// Гарантирует, что в тестовом бинарнике `light-gui` плагинных шрифтов
+    /// нет: distributed-slice [`EXTRA_FONTS`] пустой и не «протекает» из
+    /// других крейтов. Это важно для изолированности: если бы какой-то
+    /// другой тест/демо подключил шрифт, он бы помешал проверкам
+    /// «основной шрифт = индекс 0».
+    #[test]
+    fn extra_fonts_slice_empty_in_light_gui_tests() {
+        assert_eq!(EXTRA_FONTS.iter().count(), 0);
     }
 }

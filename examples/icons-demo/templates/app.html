@@ -1,0 +1,10 @@
+<div direction="vertical" align-items="center" padding="24" gap="16">
+  <h2>Иконки</h2>
+  <div direction="horizontal" gap="16" align-items="center">
+    <icon name="user" size="28" />
+    <icon name="search" size="28" color="#2563EB" />
+    <icon name="heart" size="28" color="#DC2626" />
+    <icon :name="icon_name" size="28" color="#16A34A" />
+  </div>
+  <button @click="next()" type="button">Следующая ({{ clicks }})</button>
+</div>

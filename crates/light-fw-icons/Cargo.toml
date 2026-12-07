@@ -1,0 +1,43 @@
+[package]
+name = "light-fw-icons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+description = "Light FW Icons: <icon name=\"...\" /> — 1001 монохромная иконка (SIL OFL 1.1 / CC BY 4.0), отдельный плагин (0.22.0)"
+
+[lib]
+name = "light_fw_icons"
+
+# Манифест light: `kind`/`display-name` обязательны для парсинга
+# `[package.metadata.light]` (иначе `light check`/`light dev` пропускают
+# пакет и считают `<icon>` «неизвестным тегом»). `provides.elements` — список
+# тегов, разрешённых потребителю; макрос `#[template]` берёт их из манифеста
+# текущего пакета (см. docs/cli.md, «Кастомные элементы»).
+[package.metadata.light]
+kind = "widget"
+display-name = "Light Icons"
+core = "^0.21"   # TODO(release 0.22.0): поднять до "^0.22" в chore(release)
+
+[package.metadata.light.provides]
+elements = ["icon"]
+
+[dependencies]
+# Базовый фреймворк: Plugin API (`CustomElement`) и VDOM (`VElement`,
+# `parse_color`), на которых строится `<icon>`.
+light-fw-core = { workspace = true }
+# Окно winit и шрифтовой стек — слой, в котором объявлен generic-хук
+# `EXTRA_FONTS` (`window::font`). Фича `window` обязательна: без неё модуль
+# `window` не компилируется и хук недоступен.
+light-gui = { workspace = true, features = ["window"] }
+# Регистрация `<icon>` и шрифта через distributed-slice (linkme).
+linkme = "0.3"
+
+[dev-dependencies]
+# Проверка приоритета PUA-глифов в `FontMetrics` (test: icons_font_is_registered_and_priority_for_pua).
+ab_glyph = { workspace = true }
+
+[lints]
+workspace = true

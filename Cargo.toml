@@ -19,6 +19,8 @@ members = [
     "examples/multi-window",
     "examples/devtools-demo",
     "examples/plugin-demo",
+    # --- 0.22.0: демо для light-fw-icons (<icon>) -------------------------
+    "examples/icons-demo",
     # --- 0.20.0: декомпозиция light-fw-core (этап 1, скелет) -------------
     # Пустые крейты-место будущего переноса слоёв из `light-fw-core`:
     # реактивность, VDOM/layout, окно (winit), CPU/GPU-рендер.
@@ -29,6 +31,8 @@ members = [
     "crates/light-render-gpu",
     # --- 0.21.0: UI Foundation (виджеты Tooltip/Toast/Modal/Progress) --------
     "crates/light-fw-ui",
+    # --- 0.22.0: Icons (CSS Foundation & Icons) ---
+    "crates/light-fw-icons",
 ]
 
 [workspace.package]
@@ -76,6 +80,8 @@ light-render-gpu = { path = "crates/light-render-gpu", version = "0.21.0-alpha.2
 # 0.21.0: UI Foundation — готовые виджеты (Tooltip/Toast/Modal/Progress).
 # Первая версия нового слоя; светится на 0.21.0 (не 0.20.2) до релиза 0.21.0.
 light-fw-ui = { path = "crates/light-fw-ui", version = "0.21.0-alpha.2" }
+# 0.22.0: Icons — `<icon>` (1001 монохромная иконка, отдельный плагин).
+light-fw-icons = { path = "crates/light-fw-icons", version = "0.21.0-alpha.2" }
 
 syn = { version = "2", features = ["full"] }
 quote = "1"

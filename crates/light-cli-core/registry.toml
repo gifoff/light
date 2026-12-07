@@ -56,3 +56,13 @@ display-name = "UI Widgets"
 version = "0.21.0-alpha.2"
 core = "^0.21"
 elements = ["tooltip", "toast-container", "dialog", "progress"]
+
+# 0.22.0: иконки. Отдельный крейт-плагин (как light-fw-ui); ядро про иконки
+# не знает, шрифт подключается generic-хуком EXTRA_FONTS.
+[[components]]
+name = "light-fw-icons"
+kind = "widget"
+display-name = "Icons"
+version = "0.21.0-alpha.2"
+core = "^0.21"
+elements = ["icon"]

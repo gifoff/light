@@ -29,6 +29,9 @@ rfd = { workspace = true, optional = true }
 accesskit = { version = "0.25", optional = true, features = ["serde"] }
 accesskit_winit = { version = "0.34", optional = true }
 futures = { version = "0.3", optional = true }
+# Склеивание distributed-slice `EXTRA_FONTS` (window::font): плагины (например
+# иконки) добавляют шрифты, а light-gui загружает их при старте.
+linkme = { version = "0.3", optional = true }
 
 thiserror = "2"
 serde = { version = "1.0", features = ["derive"] }
@@ -42,8 +45,9 @@ accesskit_consumer = "0.39"
 [features]
 default = []
 
-# Базовое окно на winit: цикл событий, шрифт (ab_glyph), PNG (иконки/SHOT).
-window = ["dep:winit", "dep:ab_glyph", "dep:png"]
+# Базовое окно на winit: цикл событий, шрифт (ab_glyph), PNG (иконки/SHOT),
+# и `linkme` для distributed-slice `EXTRA_FONTS` (window::font).
+window = ["dep:winit", "dep:ab_glyph", "dep:png", "dep:linkme"]
 # Фичи бэкендов (0.20.0, Этап 5): сами реализации переехали в отдельные крейты
 # — `light-render-cpu` (softbuffer) и `light-render-gpu` (pixels/wgpu). В этом
 # крейте они сохраняются только как «метки» (не тянут ни softbuffer, ни pixels):
