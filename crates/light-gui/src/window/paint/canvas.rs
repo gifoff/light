@@ -253,9 +253,11 @@ impl<'a> Canvas<'a> {
 
     /// Рисует строку: `(x, y)` — левый верхний угол типографской строки.
     ///
-    /// Высота строки — `ascent - descent` (см. [`crate::window::font::measure`]),
-    /// поэтому базовая линия находится на `y + ascent`, а нижние выносные
-    /// элементы доходят до `y + height`.
+    /// Высота строки — `ascent - descent` по фолбэк-цепочке (см.
+    /// [`crate::window::font::FontMetrics::line_metrics`]): базовая линия —
+    /// `y + ascent`, где `ascent` — максимум по шрифтам, чьи глифы участвуют в
+    /// строке, поэтому глифы из extra-шрифтов (иконки) не выходят за пределы
+    /// прямоугольника текста и не отрезаются клипом.
     ///
     /// Поддерживает фолбэк-шрифты для эмодзи: символ, отсутствующий в
     /// основном шрифте, ищется по цепочке фолбэков.
@@ -274,7 +276,7 @@ impl<'a> Canvas<'a> {
         let primary = metrics.font();
         let scale_px = PxScale::from(size);
         let scaled = primary.as_scaled(scale_px);
-        let baseline = y + scaled.ascent();
+        let baseline = y + metrics.line_metrics(text, size).0;
         let mut pen = x;
         for ch in text.chars() {
             match metrics.glyph_for(ch) {

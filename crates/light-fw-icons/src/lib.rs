@@ -148,6 +148,7 @@ fn warn_name(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ab_glyph::{Font, ScaleFont};
     use light_gui::window::font::FontMetrics;
 
     /// Иконный шрифт зарегистрирован ровно один раз в generic-хуке, и PUA-глифы
@@ -175,5 +176,39 @@ mod tests {
 
         // 3. Обычный текст остаётся в основном шрифте.
         assert_eq!(metrics.glyph_for('A').map(|(i, _)| i), Some(0));
+    }
+
+    /// PHASE4-02: метрики строки с иконным глифом должны вмещать весь глиф:
+    /// `ascent` >= ascent шрифта иконок (24.5 px при size=28), иначе paint
+    /// (clipped по прямоугольнику текста) обрежет верх глифа на ~1.8 px.
+    #[test]
+    fn icon_line_metrics_fit_glyph() {
+        // Как в существующем тесте крейта: без системного шрифта — SKIP.
+        let Ok(m) = FontMetrics::load() else {
+            eprintln!("SKIP: системный шрифт недоступен");
+            return;
+        };
+        let (ascent, descent) = m.line_metrics("\u{F007}", 28.0);
+        // Глиф user: bbox top 448/512 em → 24.5 px при size=28. Верх строки обязан
+        // быть не выше верха глифа — иначе paint обрежет его (canvas.clipped).
+        // Descent берётся из основного шрифта (Segoe UI −5.28, DejaVu −5.67, ...),
+        // поэтому не хардкодим высоту — проверяем только нижнюю границу.
+        assert!((ascent - 24.5).abs() < 0.01, "ascent={ascent}");
+        assert!(ascent - descent >= 27.99, "height={}", ascent - descent);
+
+        // Обычный текст: высота не изменилась — `line_metrics` возвращает ровно
+        // метрики основного шрифта (сравниваем с `as_scaled`, не с числом).
+        let primary = m.font().as_scaled(ab_glyph::PxScale::from(28.0));
+        let (a, d) = m.line_metrics("Hello", 28.0);
+        assert!(
+            (a - primary.ascent()).abs() < 0.01,
+            "ascent for plain text {a} must equal primary ascent {}",
+            primary.ascent()
+        );
+        assert!(
+            (d - primary.descent()).abs() < 0.01,
+            "descent for plain text {d} must equal primary descent {}",
+            primary.descent()
+        );
     }
 }
