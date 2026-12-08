@@ -19,6 +19,16 @@ impl App {
         }
     }
 
+    /// Активное окно для команд DevTools (по токену активного окна).
+    #[cfg(all(feature = "devtools", feature = "async-runtime"))]
+    fn devtools_window_mut(&mut self) -> Option<&mut super::state::WindowState> {
+        let id = self
+            .tokens
+            .get(&light_vdom::window_backend::active_window())
+            .copied()?;
+        self.windows.get_mut(&id)
+    }
+
     /// Применяет команду инспектора DevTools ([`UserEvent::DevTools`]) к
     /// активному окну.
     ///
@@ -477,6 +487,90 @@ impl App {
                 // TЗ 0.21.0: `invoke_handler` как fallback — см. комментарий
                 // в ветке `MoveEnter` выше (runtime-templates хранят
                 // `@mouseleave` в табл. handlers сгенерированного макроса).
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Dblclick { key, response_tx } => {
+                // ТЗ PHASE5-01: двойной клик — та же цепочка доставки, что у
+                // `MoveEnter`/`MoveLeave`: `dispatch` → `dispatch_vmodel` →
+                // `dispatch_custom_event` → `invoke_handler`.
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Dblclick;
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mousedown {
+                key,
+                button,
+                response_tx,
+            } => {
+                // ТЗ PHASE5-01: нажатие кнопки мыши (те же шаги, что у
+                // `MoveEnter`/`MoveLeave`).
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Mousedown(button);
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mouseup {
+                key,
+                button,
+                response_tx,
+            } => {
+                // ТЗ PHASE5-01: отпускание кнопки мыши (симметрично
+                // `Mousedown`).
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Mouseup(button);
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mousemove { key, response_tx } => {
+                // ТЗ PHASE5-01: движение курсора. Координаты — центр узла из
+                // раскладки (`Event::Mousemove` относителен узла); узел не в
+                // раскладке → `(0.0, 0.0)`, событие всё равно доставляется.
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let (x, y) = window
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.node(&key))
+                    .map(|n| (n.rect.w / 2.0, n.rect.h / 2.0))
+                    .unwrap_or((0.0, 0.0));
+                let event = DomEvent::Mousemove { x, y };
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
                     || window.dispatch_custom_event(&key, &event)

@@ -1036,6 +1036,95 @@ fn devtools_move_leave_parses_key() {
     );
 }
 
+/// ТЗ PHASE5-01: clap парсит `dblclick --key` (симуляция двойного клика).
+#[test]
+fn devtools_dblclick_parses() {
+    let output = light()
+        .arg("devtools")
+        .arg("dblclick")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги dblclick должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: clap парсит `mouse-down --key --button right`.
+#[test]
+fn devtools_mouse_down_parses_button() {
+    let output = light()
+        .arg("devtools")
+        .arg("mouse-down")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--button")
+        .arg("right")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги mouse-down должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: clap парсит `mouse-move --key`.
+#[test]
+fn devtools_mouse_move_parses() {
+    let output = light()
+        .arg("devtools")
+        .arg("mouse-move")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги mouse-move должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: `--button sideways` → exit 2 (clap: invalid value).
+#[test]
+fn devtools_mouse_up_invalid_button() {
+    light()
+        .arg("devtools")
+        .arg("mouse-up")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--button")
+        .arg("sideways")
+        .assert()
+        .failure()
+        .code(2);
+}
+
 /// ТЗ 0.16.0: неизвестный подаргумент → clap exit 2.
 #[test]
 fn devtools_unknown_subcommand_is_clap_error() {

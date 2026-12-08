@@ -9,6 +9,17 @@
 //!   UI-поток (имитация нажатия элемента с ключом `key`) и ждёт результата:
 //!   `ok:true\n`, если клик обработан, `ok:false\n`, если нет, либо
 //!   `timeout\n`, если UI не ответил в течение секунды.
+//! * Клиент шлёт `DBLCLICK <key>\n` — сервер отправляет команду двойного
+//!   клика в UI-поток и ждёт результата: `ok:true\n` / `ok:false\n` /
+//!   `timeout\n` (как для `CLICK`).
+//! * Клиент шлёт `MOUSEDOWN <key> [left|right|middle]\n` или
+//!   `MOUSEUP <key> [left|right|middle]\n` — нажатие/отпускание кнопки мыши
+//!   (кнопка по умолчанию — `left`): сервер отправляет команду в UI-поток и
+//!   ждёт результата: `ok:true\n` / `ok:false\n` / `timeout\n`. Пустой ключ —
+//!   `missing key`, неверное имя кнопки — `invalid button: <x>`.
+//! * Клиент шлёт `MOUSEMOVE <key>\n` — сервер отправляет команду движения
+//!   курсора в UI-поток (координаты — центр узла из раскладки) и ждёт
+//!   результата: `ok:true\n` / `ok:false\n` / `timeout\n`.
 //! * Клиент шлёт `SET_STATE <field> <json>\n` — сервер отправляет команду
 //!   изменения реактивного поля в UI-поток (применяет значение к активному
 //!   окну) и ждёт результата: `ok:true\n`, если состояние применено,
@@ -124,6 +135,28 @@ fn handle_client(mut stream: TcpStream) {
     }
 }
 
+/// Отправляет управляющую команду и ждёт булев результат (1 с).
+/// Используется новыми командами; существующие (`CLICK`, `MOVE`, …) не трогаем.
+fn wait_bool(send: impl FnOnce(std::sync::mpsc::Sender<bool>)) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    send(tx);
+    match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+        Ok(true) => "ok:true".to_owned(),
+        Ok(false) => "ok:false".to_owned(),
+        _ => "timeout".to_owned(),
+    }
+}
+
+/// Разбирает кнопку мыши: `""`/`left` → Left, `right` → Right, `middle` → Middle.
+fn parse_button(raw: &str) -> Option<light_vdom::vdom::MouseButton> {
+    match raw.trim() {
+        "" | "left" => Some(light_vdom::vdom::MouseButton::Left),
+        "right" => Some(light_vdom::vdom::MouseButton::Right),
+        "middle" => Some(light_vdom::vdom::MouseButton::Middle),
+        _ => None,
+    }
+}
+
 /// Выполняет одну команду протокола и возвращает строку-ответ.
 fn dispatch_command(command: &str) -> String {
     // Разбираем команду: первое слово — имя, остальное — аргументы.
@@ -153,6 +186,59 @@ fn dispatch_command(command: &str) -> String {
             } else {
                 "missing key".to_owned()
             }
+        }
+        "DBLCLICK" => {
+            let key = rest.trim();
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            wait_bool(|response_tx| {
+                super::send_command(super::DevToolsCommand::Dblclick {
+                    key: key.to_owned(),
+                    response_tx,
+                });
+            })
+        }
+        "MOUSEDOWN" | "MOUSEUP" => {
+            // `rest` = `<key> [button]`.
+            let mut sp = rest.splitn(2, ' ');
+            let key = sp.next().unwrap_or("").trim();
+            let raw_button = sp.next().unwrap_or("").trim();
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            let Some(button) = parse_button(raw_button) else {
+                return format!("invalid button: {raw_button}");
+            };
+            let is_down = name == "MOUSEDOWN";
+            wait_bool(|response_tx| {
+                let cmd = if is_down {
+                    super::DevToolsCommand::Mousedown {
+                        key: key.to_owned(),
+                        button,
+                        response_tx,
+                    }
+                } else {
+                    super::DevToolsCommand::Mouseup {
+                        key: key.to_owned(),
+                        button,
+                        response_tx,
+                    }
+                };
+                super::send_command(cmd);
+            })
+        }
+        "MOUSEMOVE" => {
+            let key = rest.trim();
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            wait_bool(|response_tx| {
+                super::send_command(super::DevToolsCommand::Mousemove {
+                    key: key.to_owned(),
+                    response_tx,
+                });
+            })
         }
         "SET_STATE" => {
             // `rest` = `<field> <json>` (JSON может содержать пробелы).

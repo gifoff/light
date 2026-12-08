@@ -575,6 +575,27 @@ fn events_dispatch_to_handlers() {
     assert_eq!(app.key(), "up:Escape");
 }
 
+/// ТЗ PHASE5-01: явный `key="..."` адресует не-click события в статическом
+/// дереве: `dispatch` по этому ключу вызывает обработчик (та же ветка, что у
+/// `CLICK` — она же используется в DevTools-командах `dblclick`,
+/// `mouse-down`, `mouse-up`, `mouse-move`).
+#[test]
+fn explicit_key_addresses_non_click_events() {
+    let app = EventsApp::new();
+    let tree = app.render();
+    let area = key_of(&tree, "Область");
+    assert_eq!(area, "area");
+
+    app.dispatch(area, Event::Dblclick);
+    assert_eq!(app.mouse(), "dblclick");
+    app.dispatch(area, Event::Mousedown(MouseButton::Right));
+    assert_eq!(app.mouse(), "down:Right");
+    app.dispatch(area, Event::Mouseup(MouseButton::Middle));
+    assert_eq!(app.mouse(), "up:Middle");
+    app.dispatch(area, Event::Mousemove { x: 1.5, y: 2.5 });
+    assert_eq!(app.mouse(), "move:1.5,2.5");
+}
+
 /// Дочерний компонент модального окна из `templates/modal_child.html`.
 #[template("tests/templates/modal_child.html")]
 #[proxy]

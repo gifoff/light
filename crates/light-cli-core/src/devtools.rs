@@ -33,7 +33,7 @@ pub type Result<T> = std::io::Result<T>;
 #[derive(Debug, Clone)]
 pub struct DevtoolsRequest {
     /// Имя подкоманды: tree, layout, find, click, type, key, state, shot,
-    /// move, move-leave, session.
+    /// move, move-leave, dblclick, mouse-down, mouse-up, mouse-move, session.
     pub cmd: String,
     /// Строковое тело запроса после имени команды (может быть пустым).
     pub body: Option<String>,
@@ -50,12 +50,13 @@ impl DevtoolsRequest {
     pub fn to_wire(&self) -> String {
         let name = self.cmd.to_ascii_uppercase();
         // Специальный случай: CLI-подкоманда `state` → серверная SNAPSHOT.
-        let name = if name == "STATE" {
-            "SNAPSHOT".to_owned()
-        } else if name == "MOVE-LEAVE" {
-            "MOVE_LEAVE".to_owned()
-        } else {
-            name
+        let name = match name.as_str() {
+            "STATE" => "SNAPSHOT".to_owned(),
+            "MOVE-LEAVE" => "MOVE_LEAVE".to_owned(),
+            "MOUSE-DOWN" => "MOUSEDOWN".to_owned(),
+            "MOUSE-UP" => "MOUSEUP".to_owned(),
+            "MOUSE-MOVE" => "MOUSEMOVE".to_owned(),
+            _ => name,
         };
         match &self.body {
             Some(b) => format!("{name} {b}"),

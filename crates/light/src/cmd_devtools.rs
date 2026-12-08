@@ -43,6 +43,14 @@ pub enum DevtoolsCmd {
     Move(MoveArgs),
     /// Симулировать уход курсора с элемента (Mouseleave).
     MoveLeave(MoveArgs),
+    /// Двойной клик по ключу.
+    Dblclick(MoveArgs),
+    /// Нажатие кнопки мыши.
+    MouseDown(MouseButtonArgs),
+    /// Отпускание кнопки мыши.
+    MouseUp(MouseButtonArgs),
+    /// Движение курсора над узлом (координаты — центр узла из раскладки).
+    MouseMove(MoveArgs),
     /// Управление session recorder: start / stop.
     Session(SessionArgs),
 }
@@ -160,6 +168,40 @@ pub struct MoveArgs {
     /// Ключ узла, к которому применяется событие.
     #[arg(long, required = true)]
     key: String,
+}
+
+#[derive(Args, Debug)]
+pub struct MouseButtonArgs {
+    /// Порт DevTools (по умолчанию 9229).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Выдавать JSON как есть.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+    /// Ключ узла.
+    #[arg(long, required = true)]
+    key: String,
+    /// Кнопка мыши.
+    #[arg(long, value_enum, default_value_t = ButtonArg::Left)]
+    button: ButtonArg,
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum ButtonArg {
+    Left,
+    Right,
+    Middle,
+}
+
+impl ButtonArg {
+    /// Строковое имя для протокола DevTools.
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
@@ -380,6 +422,46 @@ fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsReques
             m.json,
             DevtoolsRequest {
                 cmd: "move-leave".into(),
+                body: Some(m.key.clone()),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::Dblclick(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "dblclick".into(),
+                body: Some(m.key.clone()),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseDown(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-down".into(),
+                body: Some(format!("{} {}", m.key, m.button.as_wire())),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseUp(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-up".into(),
+                body: Some(format!("{} {}", m.key, m.button.as_wire())),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseMove(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-move".into(),
                 body: Some(m.key.clone()),
                 save_path: None,
                 json: m.json,
