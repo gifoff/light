@@ -112,6 +112,31 @@ pub(crate) fn normalize_event_handler(handler: &str) -> String {
         .to_owned()
 }
 
+/// Обработчик, подходящий для runtime-диспетчеризации: простой идентификатор
+/// (без аргументов, без `::`, без пробелов), опционально с префиксом `this.`
+/// и/или пустыми скобками вызова — `increment`, `this.increment()` и т. п.
+/// Сложные выражения не диспетчеризуются во runtime.
+///
+/// Семантика 1:1 с `light-macros::template::tokens::is_plain_click_handler`:
+/// если проверки разойдутся, runtime-ключ перестанет совпадать с ключом,
+/// ради которого всё и сделано.
+pub(crate) fn is_plain_event_handler(handler: &str) -> bool {
+    let trimmed = handler.trim();
+    let body = trimmed.strip_prefix("this.").unwrap_or(trimmed);
+    let name = body.strip_suffix("()").unwrap_or(body);
+    is_plain_ident(name.trim())
+}
+
+/// ASCII-идентификатор: начинается буквой или `_`, далее буквы/цифры/`_`.
+fn is_plain_ident(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Читает HTML-шаблон с диска и разбирает его в [`VElement`], используя mtime-кэш.
 ///
 /// `path` — `'static` путь к файлу (генерируется макросом); `fallback` — текст

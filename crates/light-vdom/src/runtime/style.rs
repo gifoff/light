@@ -306,15 +306,29 @@ pub(crate) fn attr_value<'a>(attrs: &'a [light_fw_html::Attr], name: &str) -> Op
 
 /// Поддерживаемые в runtime обработчики событий (`@...`-атрибуты).
 ///
-/// 0.21.0: `@mouseenter`/`@mouseleave` на контейнерах (`div`/`span`) —
-/// имена сохраняются в узле (см. [`crate::vdom::VElement`]) и доставляются
-/// через [`Component::invoke_handler`](crate::component::Component::invoke_handler);
-/// `@click` — как и раньше, по имени обработчика.
-pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 3] = ["@click", "@mouseenter", "@mouseleave"];
+/// 0.21.0: `@mouseenter`/`@mouseleave`; 0.22.0 — все события таблицы
+/// `docs/guide.md` § «События». Имена сохраняются в узле атрибутами
+/// `data-event-*` (см. `element.rs`) и доставляются через
+/// [`Component::invoke_handler`](crate::component::Component::invoke_handler);
+/// `@click` — отдельный путь (`dispatch_by_name`, ключ узла = имя обработчика).
+///
+/// `@validate` здесь **нет намеренно**: это compile-time директива формы
+/// (`record_form_validator` в `light-macros`), в runtime она не поддержана —
+/// шаблон с ней рендерится статическим деревом.
+pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 9] = [
+    "@click",
+    "@dblclick",
+    "@mousedown",
+    "@mouseup",
+    "@mouseenter",
+    "@mouseleave",
+    "@mousemove",
+    "@keydown",
+    "@keyup",
+];
 
 /// Является ли имя атрибута конструкцией, не поддерживаемой во время выполнения
-/// (директива `v-*` или обработчик, кроме простых `v-if`, `v-model` и
-/// `@click`/`@mouseenter`/`@mouseleave` — см. [`RUNTIME_EVENT_ATTRS`]).
+/// (директива `v-*` или обработчик вне [`RUNTIME_EVENT_ATTRS`]).
 ///
 /// `v-if` поддерживается в runtime с 0.21.0 (см. [`eval_v_if`](super::parse::eval_v_if)):
 /// она эвалюируется **до** попадания сюда, поэтому здесь тоже исключена.

@@ -36,7 +36,7 @@ pub(super) fn build_methods(
     field_fields: &Vec<(Ident, &syn::Type)>,
     _arms: &Vec<TokenStream>,
     click_handlers: &[(TokenStream, (TokenStream, String))],
-    mouse_handlers: &[(String, TokenStream)],
+    event_handlers: &[(String, TokenStream)],
     vmodel_bindings: &Vec<(String, String, Option<String>)>,
     field_validators: &[(String, TokenStream)],
     form_validators: &[(String, TokenStream)],
@@ -72,55 +72,88 @@ pub(super) fn build_methods(
         } });
     }
 
-    // Runtime-доставка мышиных событий (`@mouseenter`/`@mouseleave`, 0.21.0):
-    // runtime-парсер хранит имена ВСЕХ обработчиков в ОТДЕЛЬНЫХ атрибутах узла
-    // `data-event-enter="NAME"` / `data-event-leave="NAME"` (один общий
-    // `data-event` не работает — `VElement::attr` читает только первую пару,
-    // см. баг 4-го раунда E2E). Каждая ветка: проверяем соответствие варианта
-    // события атрибуту и вызываем метод; если ветка не совпала (другой вариант
-    // или узла нет) — продолжаем обход.
+    // Runtime-доставка всех не-click событий (0.22.0): runtime-парсер хранит
+    // имя каждого обработчика в ОТДЕЛЬном атрибуте узла
+    // `data-event-<event>="NAME"` (один общий `data-event` не работает —
+    // `VElement::attr` читает только первую пару, см. баг 4-го раунда E2E).
+    // Каждая ветка: проверяем соответствие варианта события атрибуту и
+    // вызываем метод; если ветка не совпала (другой вариант или узла нет) —
+    // продолжаем обход.
     //
-    // Источник — отдельный список `mouse_handlers` (codegen.rs регистрирует
-    // `@mouseenter`/`@mouseleave` независимо от `@click`): чисто-мышиный
-    // шаблон (tooltip при onhover, без единого клика) тоже получает ветку,
-    // иначе `light devtools move/move-leave` молча игнорируется. Два разных
+    // Источник — список `event_handlers` (codegen.rs регистрирует все не-click
+    // обработчики независимо от `@click`): чисто-мышиные/клавиатурные шаблоны
+    // (tooltip при onhover, без единого клика) тоже получают ветки, иначе
+    // `light devtools dblclick/mouse-down/…` молча игнорируется. Два разных
     // обработчика на одном элементе больше не конфликтуют: каждый вариант
     // идёт в СВОЙ атрибут и вызывает СВОЙ метод.
-    let mut mouse_arms: Vec<TokenStream> = Vec::new();
-    for (name, call_tokens) in mouse_handlers.iter() {
-        let call = call_tokens.clone();
-        for (variant, attr) in [
-            ("Mouseenter", "data-event-enter"),
-            ("Mouseleave", "data-event-leave"),
-        ] {
-            let variant_ident = syn::Ident::new(variant, Span::call_site());
-            mouse_arms.push(quote! {
-                if let ::light_fw::vdom::Event::#variant_ident = __event_ref
-                    && let Some(node) = __root.get(__handler)
-                    && node.attr(#attr).is_some_and(|n| n == #name)
-                {
-                    #call();
-                    return true;
-                }
-            });
+    //
+    // Быстрый выход: если в шаблоне нет обработчиков этого события, рендер
+    // дерева не нужен (`@mousemove` приходит десятки раз в секунду).
+    // `has_*` выводятся из ключей `event_handlers` ("<Variant>:<name>"),
+    // поэтому отдельные параметры в `build_methods` не нужны.
+    let mut wanted_arms: Vec<TokenStream> = Vec::new();
+    for variant in [
+        "Dblclick",
+        "Mousedown",
+        "Mouseup",
+        "Mouseenter",
+        "Mouseleave",
+        "Mousemove",
+        "Keydown",
+        "Keyup",
+    ] {
+        let marker = format!("{variant}:");
+        if !event_handlers
+            .iter()
+            .any(|(key, _)| key.starts_with(&marker))
+        {
+            continue;
         }
+        let ident = Ident::new(variant, Span::call_site());
+        let pat = match variant {
+            "Mousedown" | "Mouseup" | "Keydown" | "Keyup" => {
+                quote!(::light_fw::vdom::Event::#ident(_))
+            }
+            "Mousemove" => quote!(::light_fw::vdom::Event::#ident { .. }),
+            _ => quote!(::light_fw::vdom::Event::#ident),
+        };
+        wanted_arms.push(quote! { #pat => true, });
     }
-    // Генерация метода: нужны ЛИБО кликовые (имена/ключи), ЛИБО мышиные
+
+    let event_arms: Vec<TokenStream> = event_handlers.iter().map(|(_, arm)| arm.clone()).collect();
+    // Блок runtime-доставки генерируется ТОЛЬКО при наличии не-click
+    // обработчиков: пустой `match { _ => false }` — clippy::match_single_binding
+    // (в CI `-D warnings`).
+    let runtime_event_block = if event_handlers.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            if ::light_fw::FEATURE_RUNTIME_TEMPLATES {
+                let __event_ref = &__event;
+                let __wanted = match __event_ref {
+                    #(#wanted_arms)*
+                    _ => false,
+                };
+                if __wanted {
+                    let __root = self.render();
+                    #(#event_arms)*
+                }
+            }
+        }
+    };
+    // Генерация метода: нужны ЛИБО кликовые (имена/ключи), ЛИБО не-click
     // обработчики — чисто-мышиные шаблоны тоже должны дотягиваться до
     // обработчиков через invoke_handler.
-    let invoke_handler_method = if click_handlers.is_empty() && mouse_handlers.is_empty() {
+    let invoke_handler_method = if click_handlers.is_empty() && event_handlers.is_empty() {
         quote! {}
     } else {
         quote! {
             fn invoke_handler(&self, __handler: &str, __event: ::light_fw::vdom::Event) -> bool {
-                // Runtime-доставка мыши (`@mouseenter`/`@mouseleave` на
-                // контейнерах, 0.21.0): активна только при включённой
-                // runtime-шаблонизации (флаг — из light-fw, без cfg-фичи
-                // макросного крейта). Без data-атрибута обход инертен.
-                if ::light_fw::FEATURE_RUNTIME_TEMPLATES {
-                    let __root = self.render();
-                    let __event_ref = &__event;
-                    #(#mouse_arms)*
+                #runtime_event_block
+                // Ветки @click — только для Click (иначе mouseenter/mousemove на узле
+                // с @click тайно вызывал бы click-обработчик).
+                if !::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
+                    return false;
                 }
                 match __handler {
                     #(#invoke_arms)*

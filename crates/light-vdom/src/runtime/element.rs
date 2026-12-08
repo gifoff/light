@@ -17,7 +17,9 @@ use crate::vdom::ImageData;
 use super::css::element_view;
 use super::custom::build_children;
 use super::fields::{build_checkbox, build_radio, build_select, build_text_field};
-use super::parse::{build_custom_element, eval_v_if, normalize_event_handler, parse_fail};
+use super::parse::{
+    build_custom_element, eval_v_if, is_plain_event_handler, normalize_event_handler, parse_fail,
+};
 use super::style::{
     attr_value, build_style, collect_meta, is_unsupported_directive, resolve_button_type,
     resolve_disabled,
@@ -73,12 +75,29 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     {
         return None;
     }
+    // Литеральный `key="..."` делает статический арм `if __key == "<key>"`
+    // рабочим и в runtime-дереве (ключи совпадают), поэтому сложный обработчик
+    // с ключом диспетчеризуется штатно. Без ключа ключом узла стала бы строка
+    // выражения — ветки для неё нет: откатываемся на static, где выражение
+    // скомпилировано (это же лечит потерю клика у `@click="f(1)"`).
+    let has_explicit_key = attr_value(&element.attrs, "key").is_some_and(|k| {
+        let k = k.trim();
+        !k.is_empty() && !k.starts_with(':')
+    });
     for attr in &element.attrs {
         // `v-if` уже обработан выше — пропускаем его здесь.
         if attr.name == "v-if" {
             continue;
         }
         if is_unsupported_directive(&attr.name) {
+            parse_fail(&element.name, &attr.name, &attr.value);
+            return None;
+        }
+        // Сложный обработчик (`f(1)`, `Dom::…`) runtime не диспетчеризует
+        // (ветки `invoke_handler` генерируются только для простых имён).
+        // Без литерального ключа это молчаливая потеря события — откатываемся
+        // на статическое дерево, где выражение работает.
+        if attr.name.starts_with('@') && !has_explicit_key && !is_plain_event_handler(&attr.value) {
             parse_fail(&element.name, &attr.name, &attr.value);
             return None;
         }
@@ -253,28 +272,31 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     {
         attrs.push(("data-value", val.to_owned()));
     }
-    // Runtime-обработчики мыши (`@mouseenter`/`@mouseleave`, 0.21.0): имена ВСЕХ
-    // существующих сохраняются в узле через ОТДЕЛЬНЫЕ атрибуты
-    // `data-event-enter="name"` / `data-event-leave="name"`. Общий атрибут
-    // `data-event` не работает: `VElement::attr` возвращает ПЕРВУЮ совпадающую
-    // пару, и второй обработчик (например `@mouseleave`) оставался невидимым
-    // (баг 6-го раунда E2E). Окно доставляет событие через
+    // Runtime-обработчики ВСЕХ событий (0.22.0): имя каждого обработчика
+    // сохраняется в узле отдельным атрибутом `data-event-<event>`. Общий
+    // атрибут `data-event` не годится: `VElement::attr` возвращает ПЕРВУЮ
+    // совпадающую пару, и второй обработчик (например `@mouseleave`) оставался
+    // невидимым (баг 6-го раунда E2E). Окно доставляет событие через
     // `Component::invoke_handler` (devtools.rs L454–483), где сгенерированные
-    // ветки читают оба атрибута и вызывают СВОЙ метод по каждому варианту
-    // независимо от ключа узла. Два разных обработчика на одном элементе
-    // больше не конфликтуют: каждый вариант события идёт в свой атрибут.
-    // `@click` не сохраняется: для кнопок работает существующий путь
-    // `dispatch_by_name` по имени.
-    if let Some(handler) = attr_value(&element.attrs, "@mouseenter") {
-        let name = normalize_event_handler(handler);
-        if !name.is_empty() {
-            attrs.push((intern_key("data-event-enter"), name));
-        }
-    }
-    if let Some(handler) = attr_value(&element.attrs, "@mouseleave") {
-        let name = normalize_event_handler(handler);
-        if !name.is_empty() {
-            attrs.push((intern_key("data-event-leave"), name));
+    // ветки читают свой атрибут и вызывают СВОЙ метод по каждому варианту
+    // независимо от ключа узла. Атрибуты покрывают 8 событий; `@click` не
+    // дублируется: для него работает существующий путь `dispatch_by_name`
+    // (ключ узла = имя обработчика).
+    for (attr, data_attr) in [
+        ("@dblclick", "data-event-dblclick"),
+        ("@mousedown", "data-event-mousedown"),
+        ("@mouseup", "data-event-mouseup"),
+        ("@mouseenter", "data-event-enter"),
+        ("@mouseleave", "data-event-leave"),
+        ("@mousemove", "data-event-move"),
+        ("@keydown", "data-event-keydown"),
+        ("@keyup", "data-event-keyup"),
+    ] {
+        if let Some(handler) = attr_value(&element.attrs, attr) {
+            let name = normalize_event_handler(handler);
+            if !name.is_empty() {
+                attrs.push((intern_key(data_attr), name));
+            }
         }
     }
     let mut elem = leaf.with_style(style).with_tag(tag).with_attrs(attrs);

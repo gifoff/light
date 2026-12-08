@@ -356,6 +356,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         // Регистрируются только простые пути (без точек): сеттер `set_<поле>`
@@ -435,6 +438,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         // Записываем имя поля без вложенных путей (только простые идентификаторы),

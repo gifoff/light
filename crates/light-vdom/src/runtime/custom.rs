@@ -126,12 +126,26 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
                 let explicit_key = attr_value(&element.attrs, "key")
                     .map(str::trim)
                     .filter(|k| !k.is_empty() && !k.starts_with(':'));
-                // Имя обработчика для ключа: `@click` либо `@mouseenter` (0.21.0:
-                // чисто-мышиные шаблоны — tooltip при наведении, без единого клика —
-                // тоже обязаны иметь рабочее runtime-имя, иначе DevTools move/move-leave
-                // не найдёт узел). Нормализация общая (см. [`normalize_click`]).
-                let event_name = attr_value(&element.attrs, "@click")
-                    .or_else(|| attr_value(&element.attrs, "@mouseenter"))
+                // Имя обработчика для ключа узла: `@click` → `@dblclick` → `@mousedown` →
+                // `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` →
+                // `@keyup`. `@click` остаётся первым (совместимость с 0.20/0.21), остальные
+                // добавлены 0.22.0: иначе `find` отдаёт безымянный `.0.1`, и
+                // `invoke_handler` не дотянется до обработчика по имени. Узел с
+                // `@mouseenter` и новым событием меняет ключ — намеренно, см. §0/CHANGELOG.
+                const KEY_EVENT_ATTRS: [&str; 9] = [
+                    "@click",
+                    "@dblclick",
+                    "@mousedown",
+                    "@mouseup",
+                    "@mouseenter",
+                    "@mouseleave",
+                    "@mousemove",
+                    "@keydown",
+                    "@keyup",
+                ];
+                let event_name = KEY_EVENT_ATTRS
+                    .iter()
+                    .find_map(|attr| attr_value(&element.attrs, attr))
                     .map(normalize_click);
                 let key = explicit_key
                     .or(event_name.as_deref().filter(|n| !n.is_empty()))
@@ -159,7 +173,8 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
     Some(out)
 }
 
-/// Имя обработчика события (`@click`/`@mouseenter`) для диспетчеризации по имени.
+/// Имя обработчика события (`@click`, `@dblclick`, …) для диспетчеризации по
+/// имени и для выбора ключа узла в runtime-дереве.
 ///
 /// Убирает скобки вызова (`"increment()"` → `"increment"`), пробельные
 /// символы вокруг и ведущее `this.` — генерируемый макросом

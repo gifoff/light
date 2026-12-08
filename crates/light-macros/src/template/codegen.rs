@@ -3,7 +3,7 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::Ident;
+use syn::{Ident, LitStr};
 
 use super::attrs::escape_format;
 use super::css::StaticElement;
@@ -34,6 +34,24 @@ fn is_skipped_plugin_attr(name: &str) -> bool {
         || name == "key"
         || name == ":id"
         || name == ":class"
+}
+
+/// Является ли обработчик «полным вызовом»: с непустыми аргументами
+/// (`self.open('x')`) или `::`-выражением (`Dom::window().map(...)`). В таком
+/// случае `handler_call` уже возвращает готовый вызов, и добавлять `()`
+/// сверху нельзя (метод-ссылка + `#call();` — E0615).
+fn is_full_handler_call(handler: &str) -> bool {
+    let trimmed = handler.trim();
+    let has_non_empty_args = trimmed
+        .find('(')
+        .and_then(|i| {
+            let rest = &trimmed[i..];
+            let close = rest.rfind(')')?;
+            let inner = rest[1..close].trim();
+            (!inner.is_empty()).then_some(())
+        })
+        .is_some();
+    has_non_empty_args || trimmed.contains("::")
 }
 
 impl Generator {
@@ -478,6 +496,22 @@ impl Generator {
                 }
             });
         }
+        self.push_runtime_handlers(element, key)
+    }
+
+    /// Регистрирует runtime-обработчики элемента (`click_handlers` +
+    /// `event_handlers`), НЕ добавляя статических веток `dispatch`.
+    ///
+    /// Нужен и `push_events` (контейнеры/кнопки/кастомные), и генераторам
+    /// form-элементов, которые собирают ветки вручную (v-model). Отдельно от
+    /// `push_events`, потому что его арм-блок ставит `__handled = true` при
+    /// совпадении ключа — у листовых элементов это «съело» бы необработанные
+    /// события (тихая деградация).
+    pub(super) fn push_runtime_handlers(
+        &mut self,
+        element: &Element,
+        key: &TokenStream,
+    ) -> syn::Result<()> {
         // Запоминаем @click для runtime-диспетчеризации (фича `runtime-templates`):
         // имя обработчика (без скобок вызова) сопоставляется в `invoke_handler`.
         // Ключи не дедуплицируются: у двух узлов с одним и тем же именем — один
@@ -489,23 +523,130 @@ impl Generator {
             let call = self.handler_call(handler, None)?;
             self.click_handlers.push((key.clone(), (call, name)));
         }
-        // `@mouseenter`/`@mouseleave`: отдельный список (`mouse_handlers`) —
-        // мышиный обработчик без единого `@click` в шаблоне тоже обязан
-        // получать ветку `invoke_handler` (0.21.0). Имя нормализуется так же,
-        // как в `light-vdom::runtime` (атрибуты `data-event-enter`/`data-event-leave`),
-        // поэтому сопоставление с runtime-деревом точное. Дедупликация по имени:
-        // несколько узлов с одним именем — одна рабочая ветка.
-        for attr in ["@mouseenter", "@mouseleave"] {
-            if let Some(handler) = attr_value(&element.attrs, attr)
-                && is_plain_mouse_handler(handler)
-            {
-                let call = self.handler_call(handler, None)?;
-                let name = normalize_mouse_name(handler);
-                if !self.mouse_handlers.iter().any(|(n, _)| n == &name) {
-                    self.mouse_handlers.push((name, call));
-                }
-            }
+        // 0.22.0: runtime-доставка ВСЕХ событий. Для каждого обработчика — ветка
+        // `invoke_handler`, которая проверяет вариант события, находит узел по
+        // ключу (`__root.get(__handler)`) и сверяет СВОЙ `data-event-*` атрибут
+        // с именем обработчика (приём 0.21.0, обобщён).
+        self.push_event_handler(
+            element,
+            "@dblclick",
+            "data-event-dblclick",
+            "Dblclick",
+            quote!(::light_fw::vdom::Event::Dblclick),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mousedown",
+            "data-event-mousedown",
+            "Mousedown",
+            quote!(::light_fw::vdom::Event::Mousedown(__button)),
+            Some(quote!(*__button)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseup",
+            "data-event-mouseup",
+            "Mouseup",
+            quote!(::light_fw::vdom::Event::Mouseup(__button)),
+            Some(quote!(*__button)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseenter",
+            "data-event-enter",
+            "Mouseenter",
+            quote!(::light_fw::vdom::Event::Mouseenter),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseleave",
+            "data-event-leave",
+            "Mouseleave",
+            quote!(::light_fw::vdom::Event::Mouseleave),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mousemove",
+            "data-event-move",
+            "Mousemove",
+            quote!(::light_fw::vdom::Event::Mousemove { x: __x, y: __y }),
+            Some(quote!(*__x, *__y)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@keydown",
+            "data-event-keydown",
+            "Keydown",
+            quote!(::light_fw::vdom::Event::Keydown(__info)),
+            Some(quote!(__info.clone())),
+        )?;
+        self.push_event_handler(
+            element,
+            "@keyup",
+            "data-event-keyup",
+            "Keyup",
+            quote!(::light_fw::vdom::Event::Keyup(__info)),
+            Some(quote!(__info.clone())),
+        )?;
+        Ok(())
+    }
+
+    /// Регистрирует runtime-ветку `invoke_handler` для обработчика `attr`.
+    ///
+    /// `variant` — имя варианта `Event` (для ключа дедупликации и для быстрого
+    /// выхода в `invoke_handler`, см. §3.3); `event_pattern` — паттерн `Event`
+    /// (без `if let`); `payload` — аргументы вызова метода (`None` —
+    /// безаргументный обработчик). Сложные обработчики (`self.on(1)`,
+    /// `::`-выражения) не диспетчеризуются — без литерального `key` такой шаблон
+    /// откатывается на static (§1.4).
+    pub(super) fn push_event_handler(
+        &mut self,
+        element: &Element,
+        attr: &str,
+        data_attr: &str,
+        variant: &str,
+        event_pattern: TokenStream,
+        payload: Option<TokenStream>,
+    ) -> syn::Result<()> {
+        let Some(handler) = attr_value(&element.attrs, attr) else {
+            return Ok(());
+        };
+        if !is_plain_mouse_handler(handler) {
+            return Ok(());
         }
+        let name = normalize_mouse_name(handler);
+        if name.is_empty() {
+            return Ok(());
+        }
+        let dedupe = format!("{variant}:{name}");
+        if self.event_handlers.iter().any(|(key, _)| key == &dedupe) {
+            return Ok(());
+        }
+        let has_args = payload.is_some() || is_full_handler_call(handler);
+        let call = self.handler_call(handler, payload)?;
+        // `handler_call` для имени без аргументов возвращает метод-ссылку
+        // (`self.on_enter`) — её надо ВЫЗВАТЬ; с payload или для `Dom::…` он
+        // возвращает готовый вызов. `#call;` у метод-ссылки — E0615
+        // (тот же баг чинили в `event_branches`, см. CHANGELOG 0.19).
+        let invocation = if has_args {
+            quote!(#call)
+        } else {
+            quote!(#call())
+        };
+        let name_lit = LitStr::new(&name, Span::call_site());
+        let arm = quote! {
+            if let #event_pattern = __event_ref
+                && let Some(node) = __root.get(__handler)
+                && node.attr(#data_attr).is_some_and(|n| n == #name_lit)
+            {
+                #invocation;
+                return true;
+            }
+        };
+        self.event_handlers.push((dedupe, arm));
         Ok(())
     }
 
@@ -532,17 +673,7 @@ impl Generator {
                 //  • полновесный вызов для явных аргументов: `self.open('x')`
                 //    или для `::`-выражений: `Dom::window().map(...)`
                 //  • метод-ссылку для имён и пустых скобок: `self.increment`
-                let trimmed = handler.trim();
-                let has_non_empty_args = trimmed
-                    .find('(')
-                    .and_then(|i| {
-                        let rest = &trimmed[i..];
-                        let close = rest.rfind(')')?;
-                        let inner = rest[1..close].trim();
-                        (!inner.is_empty()).then_some(())
-                    })
-                    .is_some();
-                let is_full_call = has_non_empty_args || trimmed.contains("::");
+                let is_full_call = is_full_handler_call(handler);
                 let body = if is_full_call {
                     quote! { #call }
                 } else {

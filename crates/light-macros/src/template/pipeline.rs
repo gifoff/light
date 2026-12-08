@@ -155,7 +155,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         field_validators,
         form_validators,
         click_handlers,
-        mouse_handlers,
+        event_handlers,
         vmodel_bindings,
         ..
     } = generator;
@@ -194,13 +194,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     //      использует имя как ключ узла, если явный `key` не задан:
     //      `@click="increment"` → runtime key "increment") и по КЛЮЧУ узла
     //      (явный `key="inc_btn"` — DevTools шлёт свой ключ).
-    //   2. `@mouseenter`/`@mouseleave` (0.21.0) — одна форма на каждый вариант
-    //      события: runtime-парсер кладёт имена обоих обработчиков в отдельные
-    //      атрибуты узла `data-event-enter`/`data-event-leave`, ветка проверяет
-    //      соответствие варианта события и атрибуту и вызывает метод. Это
-    //      обходит двойственность «ключ узла = имя первого мышиного атрибута»:
-    //      оба обработчика вызываются независимо от ключа, по СВОИМ атрибутам
-    //      (см. баг 6-го раунда E2E: общий `data-event` читался только первый).
+    //   2. Все не-click события (0.22.0) — одна форма на каждый обработчик:
+    //      runtime-парсер кладёт имя каждого обработчика в отдельный атрибут
+    //      узла `data-event-<event>`, ветка проверяет соответствие варианта
+    //      события и атрибуту и вызывает метод. Это обходит двойственность
+    //      «ключ узла = имя первого обработчика»: все обработчики вызываются
+    //      независимо от ключа, по СВОИМ атрибутам (см. баг 6-го раунда E2E:
+    //      общий `data-event` читался только первый).
     //
     // `#call` возвращается из `handler_call` в двух формах:
     //   - аргументные  → полновесный вызов  `self.open('settings')`;
@@ -227,7 +227,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &field_fields,
         &arms,
         &click_handlers,
-        &mouse_handlers,
+        &event_handlers,
         &vmodel_bindings,
         &field_validators,
         &form_validators,
@@ -267,13 +267,18 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 let mut __handled = false;
                 #(#arms)*
                 if !__handled && ::light_fw::FEATURE_RUNTIME_TEMPLATES {
-                    // 1. @click handlers по имени (runtime-дерево дотягивается
-                    //    до обработчика по имени).
-                    // 2. v-model writeback: runtime-дерево использует
-                    //    позиционные ключи, отличные от статических — ищем
-                    //    узел по ключу, читаем data-v-model, применяем сеттер.
-                    __handled = self.dispatch_by_name(__key, __event.clone())
-                        || self.dispatch_vmodel(__key, &__event);
+                    // Click — по имени обработчика (`dispatch_by_name` сам зовёт
+                    // `invoke_handler` для click-веток). Остальные события —
+                    // напрямую через `invoke_handler`: статические ветки
+                    // сравнивают ключи статического дерева ("0.1"), а
+                    // runtime-дерево нумерует иначе (".0.1").
+                    __handled = if ::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
+                        self.dispatch_by_name(__key, __event.clone())
+                            || self.dispatch_vmodel(__key, &__event)
+                    } else {
+                        self.invoke_handler(__key, __event.clone())
+                            || self.dispatch_vmodel(__key, &__event)
+                    };
                 }
                 __handled
             }

@@ -67,6 +67,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         let model_root = model.split('.').next().unwrap_or(model).to_string();
@@ -165,6 +168,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         let model_root = model.split('.').next().unwrap_or(model).to_string();
