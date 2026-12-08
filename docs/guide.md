@@ -1229,6 +1229,8 @@ fn collect_errors(&self) -> Result<(), Vec<(String, String)>> {
 | `@keydown`    | Нажатие клавиши.                   | `fn(&self, info: KeyInfo)`                |
 | `@keyup`      | Отпускание клавиши.                | `fn(&self, info: KeyInfo)`                |
 
+Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`. В режиме `light dev` (runtime-шаблоны) не-click события адресуются по явному `key="..."`.
+
 Событие доставляется, начиная с **самого глубокого** узла под курсором, и всплывает вверх по дереву, пока обработчик не вернёт `true` (обработал). `@mouseenter`/`@mouseleave` генерируются один раз при входе/выходе курсора в узел. Такая модель похожа на DOM-события в браузере, но без фазы перехвата.
 
 ## Курсор мыши

@@ -59,6 +59,12 @@
   generic-хук `EXTRA_FONTS`, PUA-глифы ищутся в extra-шрифтах раньше
   системного, чтобы иконки не «перехватывались» `seguisym`. Лицензии шрифта
   и глифов — в `NOTICE.md` крейта. Демо — `examples/icons-demo`.
+- **DevTools: команды `dblclick`, `mouse-down`, `mouse-up`, `mouse-move`
+  (0.22.0, фаза 5)**: доставка `Event::Dblclick`/`Mousedown`/`Mouseup`/
+  `Mousemove` обработчикам через `light devtools`; `mouse-move` берёт
+  координаты центра узла из раскладки (`0, 0`, если узла нет),
+  `mouse-down`/`mouse-up` принимают `--button left|right|middle`
+  (по умолчанию `left`).
 
 ### Fixed
 
