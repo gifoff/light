@@ -333,6 +333,52 @@ mod v_if_tests {
             "при is_active=false остаётся один видимый div"
         );
     }
+
+    /// §1.4 + `v-if`: сложный обработчик без `key` при ИСТИННОМ `v-if` —
+    /// ошибка разбора, а не «скрыть»: всё дерево уходит в static (как без
+    /// `v-if`), кнопка не исчезает.
+    #[test]
+    fn v_if_true_with_complex_handler_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save('x')">ok</button></div>"#,
+            &comp,
+        );
+        assert!(
+            root.is_none(),
+            "истинный v-if + сложный обработчик обязан откатить дерево на static, а не скрыть узел"
+        );
+    }
+
+    /// Обратная сторона: простой обработчик + истинный `v-if` остаётся runtime
+    /// (правка не должна вернуть fallback для обычных шаблонов).
+    #[test]
+    fn v_if_true_with_plain_handler_stays_runtime() {
+        let comp = BoolComp { show: true };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save">ok</button></div>"#,
+            &comp,
+        )
+        .expect("простой обработчик + истинный v-if — runtime");
+        assert_eq!(root.children[0].children[0].key, "save");
+    }
+
+    /// Ложный `v-if` по-прежнему скрывает ТОЛЬКО свой узел, даже если у него
+    /// сложный обработчик; сосед остаётся, шаблон не падает.
+    #[test]
+    fn v_if_false_with_complex_handler_still_hides_only_itself() {
+        let comp = BoolComp { show: false };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save('x')">ok</button><div>sibling</div></div>"#,
+            &comp,
+        )
+        .expect("ложный v-if не должен ронять runtime");
+        assert_eq!(
+            root.children[0].children.len(),
+            1,
+            "скрыта только кнопка, сосед остался"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

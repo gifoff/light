@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::fields::{ROOT_KEY, child_key, render_segments};
-use super::parse::build_element;
+use super::parse::{build_element, eval_v_if};
 use super::style::attr_value;
 
 /// Внутренний: реестр экземпляров кастомных элементов.
@@ -160,10 +160,15 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
                     Some(child) => out.push(child),
                     // `v-if="..."` с ложным условием — узел «скрываем»
                     // легитимно: пропускаем только его, не прерывая остаток
-                    // списка и не откатывая всё дерево в fallback. Настоящая
-                    // ошибка разбора (узел без v-if) по-прежнему откатывает
-                    // runtime-рендер на статическое дерево (return None).
-                    None if attr_value(&element.attrs, "v-if").is_some() => {}
+                    // списка и не откатывая всё дерево в fallback. ВАЖНО:
+                    // наличие атрибута `v-if` само по себе ничего не значит —
+                    // `build_element` вернул `None` и при `parse_fail` (например,
+                    // сложный `@`-обработчик без `key`, §1.4). Поэтому условие
+                    // перепроверяется: `None` при истинном `v-if` — ошибка
+                    // разбора, её обязан поймать `None => return None`
+                    // (fallback на static), иначе узел молча исчезает из окна.
+                    None if attr_value(&element.attrs, "v-if")
+                        .is_some_and(|cond| !eval_v_if(component, cond)) => {}
                     None => return None,
                 };
             }
