@@ -1225,11 +1225,13 @@ fn collect_errors(&self) -> Result<(), Vec<(String, String)>> {
 | `@mouseup`    | Отпускание кнопки мыши.            | `fn(&self, button: MouseButton)`          |
 | `@mouseenter` | Курсор вошёл в узел.               | `fn(&self)`                               |
 | `@mouseleave` | Курсор покинул узел.               | `fn(&self)`                               |
-| `@mousemove`  | Движение курсора над узлом.        | `fn(&self)`                               |
+| `@mousemove`  | Движение курсора над узлом.        | `fn(&self, x: f32, y: f32)`               |
 | `@keydown`    | Нажатие клавиши.                   | `fn(&self, info: KeyInfo)`                |
 | `@keyup`      | Отпускание клавиши.                | `fn(&self, info: KeyInfo)`                |
 
-Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`. В режиме `light dev` (runtime-шаблоны) не-click события адресуются по явному `key="..."`.
+Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`.
+
+В режиме `light dev` (runtime-шаблоны) все события доставляются по имени обработчика — явный `key="..."` не нужен, но если он задан, ключом узла становится он. Без явного ключа ключ узла в `light devtools tree/find` — имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup`. Имя обработчика должно быть уникальным в шаблоне: если два узла используют одно имя, срабатывает первый найденный. Сложные выражения в обработчике (`save('x')`, `Dom::…`) runtime-диспетчеризации не подлежат: без литерального `key` такой шаблон целиком рендерится статическим деревом — обработчик работает, но разметка не перезагружается на лету (hot-reload); с `key="..."` сложный обработчик работает и в runtime.
 
 Событие доставляется, начиная с **самого глубокого** узла под курсором, и всплывает вверх по дереву, пока обработчик не вернёт `true` (обработал). `@mouseenter`/`@mouseleave` генерируются один раз при входе/выходе курсора в узел. Такая модель похожа на DOM-события в браузере, но без фазы перехвата.
 
@@ -2139,9 +2141,15 @@ light devtools find --attr class=btn              # поиск по атрибу
 # `runtime-templates` (с 0.21.0).
 
 # «потрогать» UI
-light devtools click --key 0.0.0        # клик по ключу узла
-light devtools type  --key 0.0.1 "hi"   # ввести текст в поле
-light devtools key    --key 0.0.1 Enter # именованная клавиша
+light devtools click       --key 0.0.0         # клик по ключу узла
+light devtools dblclick    --key 0.0.0         # двойной клик (@dblclick)
+light devtools mouse-down  --key 0.0.0         # нажатие кнопки (@mousedown; --button left|right|middle)
+light devtools mouse-up    --key 0.0.0         # отпускание кнопки (@mouseup; --button left|right|middle)
+light devtools move        --key tip_trigger   # курсор вошёл в узел (@mouseenter)
+light devtools move-leave  --key tip_trigger   # курсор покинул узел (@mouseleave)
+light devtools mouse-move  --key 0.0.0         # движение над узлом (@mousemove, координаты — центр узла)
+light devtools type        --key 0.0.1 "hi"    # ввести текст в поле
+light devtools key         --key 0.0.1 Enter   # именованная клавиша
 
 # снять состояние и скриншот
 light devtools state                    # JSON-снимок реактивных полей
@@ -2152,11 +2160,13 @@ light devtools shot --path .shots       # сохранить PNG в катало
 Если приложение не запущено (порт никто не слушает), CLI выводит понятную ошибку
 `Приложение не запущено (порт 9229)` и не падает.
 
-> **`move` / `move-leave`:** с 0.21.0 работают и с фичей `runtime-templates`:
-> если статический диспетчер не нашёл ключ, обработчик вызывается через
-> `invoke_handler`. Для элементов шаблона с обработчиком ключ в runtime-дереве —
-> **имя обработчика** (например, `show_tip`), а не позиционный `.0.1`; реальный
-> ключ всегда можно получить через `light devtools find` или `tree`.
+> **`click` / `dblclick` / `mouse-down` / `mouse-up` / `move` / `move-leave` /
+> `mouse-move`:** с 0.22.0 все эти команды работают и с фичей
+> `runtime-templates`: если статический диспетчер не нашёл ключ, обработчик
+> вызывается через `invoke_handler`. Для элементов шаблона с обработчиком ключ
+> в runtime-дереве — **имя обработчика** (например, `show_tip`), а не
+> позиционный `.0.1`; реальный ключ всегда можно получить через
+> `light devtools find` или `tree`.
 
 #### Сохранение скриншота
 

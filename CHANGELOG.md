@@ -87,9 +87,28 @@
   в `Style`; раньше поле молча терялось.
 - **`light init`**: `.gitignore` нового проекта теперь содержит `.light/`
   (служебный каталог: lock, sidecar, agent-сессии); раньше только `target/`.
+- **`light dev` (runtime-шаблоны): события `@dblclick`, `@mousedown`,
+  `@mouseup`, `@mousemove`, `@keydown`, `@keyup` не доходили до
+  обработчиков** — ключ runtime-дерева не совпадал со статическими ветками
+  `dispatch`. Теперь все события из таблицы `docs/guide.md` доставляются по
+  имени обработчика, как `@click`; у `<text>`/`<checkbox>`/`<radio>`/
+  `<select>` заработали обработчики в runtime (раньше регистрировались только
+  в статическом пути). Дополнительно: `mouseenter`/`mousemove` на узле с
+  `@click` больше не вызывают click-обработчик.
+- **pre-existing: обработчики с аргументами/выражениями** (`@click="digit('7')"`,
+  `@dblclick="Dom::…"`) терялись в runtime-дереве `light dev`. Теперь шаблон
+  без литерального `key` со сложным обработчиком рендерится статическим
+  деревом (поведение как в release; разметка такого шаблона не
+  hot-reload'ится), а с `key="..."` — работает и в runtime.
 
 ### Changed
 
+- **Ключ узла с обработчиком в runtime-дереве** (`light devtools tree/find`) —
+  имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown`
+  → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown`
+  → `@keyup` (раньше — только `@click`/`@mouseenter`, иначе позиционный
+  `.0.1`). Скрипты, адресовавшие такие узлы позиционным ключом, нужно
+  обновить на имя из `find`.
 - **`light dev`**: убран фолбэк портов Web UI (+1..+10) — порты
   фиксированные, при занятости не-Light процессом команда завершается с
   кодом 1.
@@ -131,6 +150,15 @@
   `registry.toml`).
 - `docs/TODO_TESTS.md`: известное ограничение — свободная `font::measure`
   (только основной шрифт) для ширины переносов/подписей.
+- `docs/guide.md`: события — в `light dev` все 9 событий доставляются по имени
+  обработчика (явный `key` не нужен), ключ узла и приоритет обработчиков,
+  fallback сложных выражений на static; обновлён блок команд
+  `light devtools` (`dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave`,
+  `mouse-move`); исправлена сигнатура `@mousemove` (`x: f32, y: f32`).
+- `AGENTS.md`: пункт «Стабильные ключи» — полный список событий, приоритет
+  ключей и static-fallback сложных обработчиков.
+- `docs/ARCHITECTURE.md`: доставка событий в `runtime-templates`
+  (`data-event-<event>`, `invoke_handler`, `dispatch_by_name`).
 
 ## [0.21.0-alpha.2] - 2026-12-02
 
