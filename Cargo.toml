@@ -21,6 +21,8 @@ members = [
     "examples/plugin-demo",
     # --- 0.22.0: демо для light-fw-icons (<icon>) -------------------------
     "examples/icons-demo",
+    # --- 0.22.0: E2E-стенд виджет-галерея (PHASE5-03) ----------------------
+    "examples/widgets-gallery",
     # --- 0.20.0: декомпозиция light-fw-core (этап 1, скелет) -------------
     # Пустые крейты-место будущего переноса слоёв из `light-fw-core`:
     # реактивность, VDOM/layout, окно (winit), CPU/GPU-рендер.

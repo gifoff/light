@@ -1354,6 +1354,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-widgets-gallery"
+version = "0.1.0"
+dependencies = [
+ "light-fw",
+ "light-fw-behavior-validation",
+ "light-fw-element-form",
+ "light-fw-icons",
+ "light-fw-ui",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
