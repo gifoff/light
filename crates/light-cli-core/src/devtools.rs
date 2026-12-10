@@ -83,7 +83,10 @@ pub fn send_request(
     writer.write_all(wire.as_bytes())?;
     writer.write_all(b"\n")?;
     writer.flush()?;
-    let mut line = String::new();
+    // Ответ — UTF-8; собираем байты и декодируем один раз в конце, иначе
+    // `byte as char` даёт Latin-1 mojibake (каждый байт → code point U+00xx,
+    // многобайтовые символы искажаются).
+    let mut line: Vec<u8> = Vec::new();
     // Ответ может быть длинным (base64 PNG) — читаем до `\n` без ограничения
     // в 8 КБ ( BufRead::read_line умеет большие строки, но используем read_until
     // вручную, чтобы не зависеть от лимита read_line).
@@ -99,9 +102,9 @@ pub fn send_request(
         if byte[0] == b'\r' {
             continue;
         }
-        line.push(byte[0] as char);
+        line.push(byte[0]);
     }
-    Ok(line)
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 /// Путь к целевому PNG: если указан только каталог (существующая директория
@@ -347,5 +350,31 @@ mod tests {
         let err = save_png("unknown command", &dir).expect_err("должен быть error");
         assert!(err.to_string().contains("SHOT"), "{}", err);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D6 (PHASE5-03-FIX2): `send_request` декодирует ответ как UTF-8, а не
+    /// Latin-1. Баг с 0.16.0: `byte[0] as char` превращал каждый байт в code
+    /// point U+00xx, искажая все многобайтовые символы (кириллица → mojibake).
+    /// Loopback-сервер на порту 0 отвечает кириллицей с `\r\n`.
+    #[test]
+    fn send_request_decodes_utf8_response() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let payload = "ok: Введите текст — Привет\r\n";
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut req_line = String::new();
+            BufReader::new(&mut sock)
+                .read_line(&mut req_line)
+                .expect("read request");
+            sock.write_all(payload.as_bytes()).expect("write response");
+        });
+
+        let got = send_request(port, &req("tree", None)).expect("response");
+        handle.join().expect("join");
+        assert_eq!(got, "ok: Введите текст — Привет");
     }
 }
