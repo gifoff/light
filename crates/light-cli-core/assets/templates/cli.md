@@ -266,6 +266,10 @@ light search light-fw --json       # JSON для скриптов
 | `light devtools click --key 0.0.0` | Клик |
 | `light devtools move --key tip_trigger` | Триггер `@mouseenter` (0.21.0: работает в runtime-режиме) |
 | `light devtools move-leave --key tip_trigger` | Триггер `@mouseleave` (убирает тупик) |
+| `light devtools dblclick --key <key>` | Двойной клик (`@dblclick`) |
+| `light devtools mouse-down --key <key> [--button left\|right\|middle]` | Нажатие кнопки мыши (`@mousedown`) |
+| `light devtools mouse-up --key <key> [--button left\|right\|middle]` | Отпускание кнопки мыши (`@mouseup`) |
+| `light devtools mouse-move --key <key>` | Движение курсора над узлом (`@mousemove`, координаты — центр узла) |
 | `light devtools type --key 0.0.1 "Hello"` | Ввод текста |
 | `light devtools key --key 0.0.1 Enter` | Клавиша (Enter/Tab/Escape) |
 | `light devtools shot --path shots` | Скриншот → PNG (без `--path` — base64 на stdout) |
