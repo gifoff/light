@@ -126,11 +126,11 @@ pub struct KeyArgs {
     #[arg(long, required = true)]
     key: String,
     /// Именованная клавиша.
-    #[arg(required = true, value_enum)]
+    #[arg(required = true, value_enum, ignore_case = true)]
     named: NamedKey,
 }
 
-#[derive(Clone, Copy, ValueEnum, Debug)]
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
 enum NamedKey {
     Enter,
     Tab,
@@ -550,4 +550,35 @@ fn log_error(cwd: &std::path::Path, req: &DevtoolsRequest, err: &str) -> anyhow:
     let result_val = Value::String(format!("error: {err}"));
     session::record_action(cwd, &req.cmd, &args_val, &result_val, None)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    /// D5 (PHASE5-03-FIX2): именованные клавиши `key` принимаются в любом
+    /// регистре (`Enter`/`enter`, `Tab`/`tab`, `Escape`/`escape`) — как
+    /// указано в доках и AGENTS.md.
+    #[test]
+    fn named_key_is_case_insensitive() {
+        for (s, want) in [
+            ("Enter", NamedKey::Enter),
+            ("enter", NamedKey::Enter),
+            ("Escape", NamedKey::Escape),
+            ("escape", NamedKey::Escape),
+            ("Tab", NamedKey::Tab),
+            ("tab", NamedKey::Tab),
+        ] {
+            let cli = crate::Cli::try_parse_from(["light", "devtools", "key", "--key", ".0.1", s])
+                .expect(s);
+            match cli.command {
+                crate::Command::Devtools(a) => match a.cmd {
+                    DevtoolsCmd::Key(k) => assert_eq!(k.named, want, "{s}"),
+                    _ => panic!("не Key"),
+                },
+                _ => panic!("не Devtools"),
+            }
+        }
+    }
 }
