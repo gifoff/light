@@ -267,6 +267,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 let mut __handled = false;
                 #(#arms)*
                 if !__handled && ::light_fw::FEATURE_RUNTIME_TEMPLATES {
+                    // v-model — отдельный механизм: не «поглощается» обработчиком,
+                    // оба шага выполняются всегда (у dispatch_vmodel свой фильтр события).
+                    // Как в static/DOM: значение модели обновляется до вызова
+                    // обработчика — `@click` видит новое значение (D4, 0.22.0).
+                    let by_model = self.dispatch_vmodel(__key, &__event);
                     // Click — по имени обработчика (`dispatch_by_name` сам зовёт
                     // `invoke_handler` для click-веток). Остальные события —
                     // напрямую через `invoke_handler`: статические ветки
@@ -277,9 +282,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     } else {
                         self.invoke_handler(__key, __event.clone())
                     };
-                    // v-model — отдельный механизм: не «поглощается» обработчиком,
-                    // оба шага выполняются всегда (у dispatch_vmodel свой фильтр события).
-                    let by_model = self.dispatch_vmodel(__key, &__event);
                     __handled = by_handler || by_model;
                 }
                 __handled

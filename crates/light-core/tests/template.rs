@@ -711,6 +711,8 @@ struct FormsApp {
     secret: String,
     flagged: bool,
     clicked: bool,
+    agree: bool,
+    seen: bool,
 }
 
 impl FormsApp {
@@ -722,6 +724,12 @@ impl FormsApp {
     /// `@click` у переключателя «Вариант C» (PHASE5-03: v-model + @click).
     fn on_plan_c(&self) {
         self.set_clicked(true);
+    }
+
+    /// `@click` у флажка «С согласованием» (D4, PHASE5-03-FIX2): читает
+    /// `agree` — фиксирует, какое значение модели видит обработчик.
+    fn on_agree_seen(&self) {
+        self.set_seen(self.agree());
     }
 }
 
@@ -850,6 +858,25 @@ fn radio_with_click_updates_model_and_calls_handler() {
     assert!(app.dispatch(radio_key, Event::Click), "клик доставлен");
     assert_eq!(app.plan(), "c", "v-model записал value");
     assert!(app.clicked(), "@click вызван");
+}
+
+/// D4 (PHASE5-03-FIX2): `v-model` + `@click` на `<checkbox>` — в static-режиме
+/// writeback выполняется **до** обработчика, поэтому `@click` видит новое
+/// значение модели (`seen == true` после первого клика).
+#[test]
+fn checkbox_click_handler_sees_new_model_value() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let checkbox = find_kind(
+        &tree,
+        &|kind| matches!(&kind, NodeKind::Checkbox { label, .. } if label == "С согласованием"),
+    )
+    .expect("checkbox «С согласованием»");
+    let checkbox_key = checkbox.key;
+
+    assert!(app.dispatch(checkbox_key, Event::Click), "клик доставлен");
+    assert!(app.agree(), "v-model переключил флаг");
+    assert!(app.seen(), "@click видит новое значение v-model");
 }
 
 #[test]

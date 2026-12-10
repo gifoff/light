@@ -18,7 +18,7 @@ extern crate light_fw_core as light_fw;
 use light_fw::prelude::*;
 
 /// Компонент с обработчиками всех 9 событий таблицы (см. `docs/guide.md`).
-/// Поля: `mouse`/`key` — строки для проверки, `clicked`/`agree` — bool.
+/// Поля: `mouse`/`key` — строки для проверки, `clicked`/`agree`/`seen` — bool.
 #[template("tests/templates/runtime_events.html")]
 #[proxy]
 struct RuntimeEventsApp {
@@ -28,6 +28,7 @@ struct RuntimeEventsApp {
     clicked: bool,
     agree: bool,
     plan: String,
+    seen: bool,
 }
 
 impl RuntimeEventsApp {
@@ -83,6 +84,12 @@ impl RuntimeEventsApp {
     /// `@click` у radio «radio x» (PHASE5-03: v-model + @click).
     fn on_radio_click(&self) {
         self.set_clicked(true);
+    }
+
+    /// `@click` у checkbox «agree seen» (D4, PHASE5-03-FIX2): читает `agree` —
+    /// фиксирует, какое значение модели видит обработчик в runtime-режиме.
+    fn on_agree_seen(&self) {
+        self.set_seen(self.agree());
     }
 }
 
@@ -269,4 +276,15 @@ fn radio_click_with_handler_updates_both() {
     assert!(app.dispatch("on_radio_click", Event::Click));
     assert_eq!(app.plan(), "x", "v-model записал value");
     assert!(app.clicked(), "@click вызван");
+}
+
+/// D4 (PHASE5-03-FIX2): в runtime `@click` видит **новое** значение `v-model`
+/// (writeback выполняется до обработчика, как в static/DOM) — `seen` получает
+/// значение из `agree` уже после переключения.
+#[test]
+fn checkbox_click_with_handler_sees_new_model_value() {
+    let app = RuntimeEventsApp::new();
+    assert!(app.dispatch("on_agree_seen", Event::Click));
+    assert!(app.agree(), "v-model переключил флаг");
+    assert!(app.seen(), "@click видит новое значение v-model");
 }
