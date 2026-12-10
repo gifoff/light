@@ -58,10 +58,17 @@ impl Generator {
         let disabled = self.disabled_token(element)?;
 
         let key = key.token();
-        let mut branches = self.event_branches(element)?;
+        let mut branches = Vec::new();
+        // v-model пишется ДО пользовательского обработчика и не блокирует его.
         branches.push(quote! {
             if let ::light_fw::vdom::Event::Click = &__event {
-                #write; return true;
+                #write;
+            }
+        });
+        branches.extend(self.event_branches(element)?);
+        branches.push(quote! {
+            if let ::light_fw::vdom::Event::Click = &__event {
+                return true;
             }
         });
         self.arms.push(quote! {

@@ -272,13 +272,15 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     // напрямую через `invoke_handler`: статические ветки
                     // сравнивают ключи статического дерева ("0.1"), а
                     // runtime-дерево нумерует иначе (".0.1").
-                    __handled = if ::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
+                    let by_handler = if ::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
                         self.dispatch_by_name(__key, __event.clone())
-                            || self.dispatch_vmodel(__key, &__event)
                     } else {
                         self.invoke_handler(__key, __event.clone())
-                            || self.dispatch_vmodel(__key, &__event)
                     };
+                    // v-model — отдельный механизм: не «поглощается» обработчиком,
+                    // оба шага выполняются всегда (у dispatch_vmodel свой фильтр события).
+                    let by_model = self.dispatch_vmodel(__key, &__event);
+                    __handled = by_handler || by_model;
                 }
                 __handled
             }

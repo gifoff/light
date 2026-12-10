@@ -32,8 +32,8 @@ impl App {
     /// Применяет команду инспектора DevTools ([`UserEvent::DevTools`]) к
     /// активному окну.
     ///
-    /// Клик по элементу (`Click`) вызывается через [`Component::dispatch`];
-    /// изменение состояния (`SetState`) — через
+    /// Клик по элементу (`Click`) вызывается через проверку формы/disabled
+    /// (`WindowState::dispatch_checked`); изменение состояния (`SetState`) — через
     /// [`Component::inject_state`](light_vdom::component::Component::inject_state),
     /// восстановление значений из `.light/state.json` (команда `SAVE_STATE`)
     /// пишет файл состояния в UI-потоке. Результат обработки (`Click`/
@@ -64,7 +64,11 @@ impl App {
                 //    для авто-позиционных ключей (`.0.1`) при runtime-шаблоне,
                 //    где позиции могли сдвинуться после hot-reload.
                 let event = DomEvent::Click;
-                let handled = window.component.dispatch(&key, event.clone())
+                // PHASE5-03: клик через DevTools обязан вести себя как настоящий клик —
+                // проверка disabled + отправки формы (handle_submit) до диспетчеризации.
+                // `dispatch_checked` (WindowState) делает обе проверки и затем вызывает
+                // `component.dispatch`; прямой `component.dispatch` их обходил.
+                let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
                     || window.dispatch_custom_event(&key, &event);
                 if handled {

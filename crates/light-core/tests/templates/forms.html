@@ -7,4 +7,6 @@
         <option value="spb">Питер</option>
     </select>
     <password v-model="secret" placeholder="Пароль" />
+    <checkbox v-model="flagged" @click="on_flagged">С кликом</checkbox>
+    <radio v-model="plan" value="c" @click="on_plan_c">Вариант C</radio>
 </div>

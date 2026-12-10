@@ -709,6 +709,20 @@ struct FormsApp {
     plan: String,
     city: String,
     secret: String,
+    flagged: bool,
+    clicked: bool,
+}
+
+impl FormsApp {
+    /// `@click` у флажка «С кликом» (PHASE5-03: v-model + @click).
+    fn on_flagged(&self) {
+        self.set_clicked(true);
+    }
+
+    /// `@click` у переключателя «Вариант C» (PHASE5-03: v-model + @click).
+    fn on_plan_c(&self) {
+        self.set_clicked(true);
+    }
 }
 
 #[test]
@@ -801,6 +815,41 @@ fn form_elements_render_and_bind() {
 
     app.dispatch(password_key, Event::TextChange("hunter2".to_owned()));
     assert_eq!(app.secret(), "hunter2", "поле пароля пишется как обычное");
+}
+
+/// PHASE5-03: `v-model` + `@click` на одном `<checkbox>` — клик переключает
+/// `v-model` **и** вызывает обработчик (обработчик видит новое значение).
+#[test]
+fn checkbox_with_click_updates_model_and_calls_handler() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let checkbox = find_kind(
+        &tree,
+        &|kind| matches!(&kind, NodeKind::Checkbox { label, .. } if label == "С кликом"),
+    )
+    .expect("checkbox «С кликом»");
+    let checkbox_key = checkbox.key;
+
+    assert!(app.dispatch(checkbox_key, Event::Click), "клик доставлен");
+    assert!(app.flagged(), "v-model переключил флаг");
+    assert!(app.clicked(), "@click вызван");
+}
+
+/// PHASE5-03: `v-model` + `@click` на одном `<radio>` — клик записывает `value`
+/// в `v-model` **и** вызывает обработчик.
+#[test]
+fn radio_with_click_updates_model_and_calls_handler() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let radio = find_kind(&tree, &|kind| {
+        matches!(&kind, NodeKind::Radio { label, value, .. } if label == "Вариант C" && value == "c")
+    })
+    .expect("radio «Вариант C»");
+    let radio_key = radio.key;
+
+    assert!(app.dispatch(radio_key, Event::Click), "клик доставлен");
+    assert_eq!(app.plan(), "c", "v-model записал value");
+    assert!(app.clicked(), "@click вызван");
 }
 
 #[test]

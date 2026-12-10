@@ -27,6 +27,7 @@ struct RuntimeEventsApp {
     typed: String,
     clicked: bool,
     agree: bool,
+    plan: String,
 }
 
 impl RuntimeEventsApp {
@@ -72,6 +73,16 @@ impl RuntimeEventsApp {
 
     fn on_cb_enter(&self) {
         self.set_mouse("cb-enter".into());
+    }
+
+    /// `@click` у checkbox «agree click» (PHASE5-03: v-model + @click).
+    fn on_cb_click(&self) {
+        self.set_clicked(true);
+    }
+
+    /// `@click` у radio «radio x» (PHASE5-03: v-model + @click).
+    fn on_radio_click(&self) {
+        self.set_clicked(true);
     }
 }
 
@@ -237,4 +248,25 @@ fn checkbox_click_still_toggles_vmodel() {
     let app = RuntimeEventsApp::new();
     assert!(app.dispatch("on_cb_enter", Event::Click));
     assert!(app.agree(), "клик переключил checkbox");
+}
+
+/// PHASE5-03: `v-model` + `@click` на checkbox в runtime-режиме — клик
+/// переключает `v-model` **и** вызывает обработчик (обработчик не «съедает»
+/// writeback).
+#[test]
+fn checkbox_click_with_handler_updates_both() {
+    let app = RuntimeEventsApp::new();
+    assert!(app.dispatch("on_cb_click", Event::Click));
+    assert!(app.agree(), "v-model переключил флаг");
+    assert!(app.clicked(), "@click вызван");
+}
+
+/// PHASE5-03: `v-model` + `@click` на radio в runtime-режиме — клик записывает
+/// `value` в `v-model` **и** вызывает обработчик.
+#[test]
+fn radio_click_with_handler_updates_both() {
+    let app = RuntimeEventsApp::new();
+    assert!(app.dispatch("on_radio_click", Event::Click));
+    assert_eq!(app.plan(), "x", "v-model записал value");
+    assert!(app.clicked(), "@click вызван");
 }
