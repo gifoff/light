@@ -100,6 +100,23 @@
   без литерального `key` со сложным обработчиком рендерится статическим
   деревом (поведение как в release; разметка такого шаблона не
   hot-reload'ится), а с `key="..."` — работает и в runtime.
+- **`v-model` и `@click` на одном элементе (0.22.0, фаза 5)**: writeback
+  модели выполняется **до** пользовательского обработчика в обоих путях —
+  static и runtime. `@click` у `<checkbox v-model="ok" @click="…">` видит уже
+  новое значение, как в DOM; раньше runtime-путь вызывал
+  `dispatch_by_name`/`invoke_handler` до `dispatch_vmodel`.
+- **`light devtools key` (0.22.0, фаза 5)**: именованные клавиши принимаются
+  без учёта регистра (`enter`, `Enter`, `ENTER`); раньше `enter`
+  завершался ошибкой разбора.
+- **`light devtools` и кириллица (0.22.0, фаза 5)**: ответ DevTools-сервера
+  декодируется как UTF-8 (`Vec<u8>` + `String::from_utf8_lossy`). Раньше
+  байты превращались в символы Latin-1, и `state`/`find`/`tree` печатали
+  mojibake (`Ð’Ð²ÐµÐ´Ð¸Ñ‚Ðµ`). Регрессионный тест — loopback-сервер с
+  кириллицей в ответе.
+- **Встроенный шаблон `cli.md` (0.22.0, фаза 5)**:
+  `crates/light-cli-core/assets/templates/cli.md` синхронизирован с
+  `docs/cli.md` — гейт `assets_templates_match_repo_docs` падал после
+  docs-коммита (`f1c7061`). Файл записан с LF, как требует `.gitattributes`.
 
 ### Changed
 
@@ -159,6 +176,10 @@
   ключей и static-fallback сложных обработчиков.
 - `docs/ARCHITECTURE.md`: доставка событий в `runtime-templates`
   (`data-event-<event>`, `invoke_handler`, `dispatch_by_name`).
+- `docs/guide.md`: формы — `v-model` и обработчик на одном элементе
+  (writeback до `@click`, обработчик видит новое значение); DevTools —
+  `click` выполняет настоящий клик, поэтому валидация формы поглощает
+  событие отправки.
 
 ## [0.21.0-alpha.2] - 2026-12-02
 
