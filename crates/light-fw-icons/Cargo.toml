@@ -19,7 +19,7 @@ name = "light_fw_icons"
 [package.metadata.light]
 kind = "widget"
 display-name = "Light Icons"
-core = "^0.21"   # TODO(release 0.22.0): поднять до "^0.22" в chore(release)
+core = "^0.22"
 
 [package.metadata.light.provides]
 elements = ["icon"]

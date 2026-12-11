@@ -1,6 +1,6 @@
 [package]
 name = "light-fw-ui"
-version = "0.21.0-alpha.2"
+version = "0.22.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -18,7 +18,7 @@ name = "light_fw_ui"
 [package.metadata.light]
 kind = "widget"
 display-name = "Light UI Widgets"
-core = "^0.21"
+core = "^0.22"
 
 [package.metadata.light.provides]
 elements = ["tooltip", "toast-container", "dialog", "progress"]
@@ -32,7 +32,7 @@ default = ["async-runtime", "widget-progress"]
 async-runtime = ["light-fw-core/async-runtime"]
 # ProgressBar: виджет `<progress>`. Гейтится фичей (инвариант ТЗ 0.21.0:
 # только используемый код в бинарнике), но включён в `default` — тег
-# доступен в типичных сборках. Отключение: `light-fw-ui = { version = "0.21",
+# доступен в типичных сборках. Отключение: `light-fw-ui = { version = "0.22",
 # default-features = false, features = ["async-runtime"] }`.
 widget-progress = []
 

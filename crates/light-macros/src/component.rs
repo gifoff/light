@@ -12,7 +12,7 @@
 //!   `#[linkme::distributed_slice(REGISTERED_COMPONENTS)]`: ядро находит её
 //!   по тегу при runtime-рендеринге `<тег>` из HTML и строит элемент;
 //! * `crate_name` берётся из `env!("CARGO_PKG_NAME")` — имя публикуемого крейта;
-//! * требование к версии ядра — `"^0.18"` (см. `check_core_version`).
+//! * требование к версии ядра — `"^0.22"` (см. `check_core_version`).
 //!
 //! Сгенерированный код ссылается на `::light_fw::…`: пользовательский крейт
 //! зависит от обёртки `light-fw` (или напрямую от `light-fw-core`, который
@@ -179,7 +179,7 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             let tag: &'static str = #tag_lit;
             ::light_fw::plugins::CustomElementFactory {
                 tag,
-                core_version_req: "^0.20",
+                core_version_req: "^0.22",
                 crate_name: env!("CARGO_PKG_NAME"),
                 provides: &[tag],
                 factory: || ::std::boxed::Box::new(#ident::new()),
@@ -228,7 +228,7 @@ mod tests {
             "не хватает linkme-фабрики: {text}"
         );
         assert!(
-            text.contains("^0.20"),
+            text.contains("^0.22"),
             "нет требования к версии ядра: {text}"
         );
         assert!(

@@ -854,8 +854,8 @@ mod custom_attr_interpolation_tests {
     static TEST_PROGRESS: crate::plugins::CustomElementFactory =
         crate::plugins::CustomElementFactory {
             tag: "test-progress",
-            // Обновлять при major-bump (release checklist): текущий core 0.21.
-            core_version_req: "^0.21",
+            // Обновлять при major-bump (release checklist): текущий core 0.22.
+            core_version_req: "^0.22",
             crate_name: "test-progress",
             provides: &["test-progress"],
             factory: || Box::new(TestProgress),

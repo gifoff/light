@@ -1,6 +1,6 @@
 # CLI Light
 
-Версия справочника: **0.21.0** (примеры команд актуальны для `light` 0.21.0-alpha.2+;
+Версия справочника: **0.22.0** (примеры команд актуальны для `light` 0.22.0+;
 ранние примеры из 0.17.0 удалены).
 
 `light` — основной интерфейс работы с проектами Light: инициализация,
@@ -19,7 +19,7 @@ cargo install light
 Создаёт новый проект Light (`ИМЯ` — имя проекта и крейта). Флаг `--with`
 подключает компоненты (форм, валидации), `--template` — готовый showcase-шаблон,
 `--minimal` — только `Cargo.toml` и `src/main.rs`. **`--headless` (0.21.0)** —
-порождает проект без GUI: зависимость только `light-fw-core = { version = "0.21", default-features = false }`
+порождает проект без GUI: зависимость только `light-fw-core = { version = "0.22", default-features = false }`
 (без winit, без окна), `main.rs` содержит пример с `Property` + `watch` (реактивный
 счётчик, подписчик печатает новое значение). Для чистой реактивной логики.
 
@@ -126,7 +126,7 @@ light build --no-release # debug-сборка
 
 ```bash
 light add light-fw-element-form               # latest версия
-light add light-fw-element-form 0.21.0-alpha.2 # конкретная версия
+light add light-fw-element-form 0.22.0 # конкретная версия
 light add light-widget-datepicker --force     # разрешить конфликт по тегам
 ```
 

@@ -190,7 +190,7 @@ impl CustomElement for Dialog {
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 const DIALOG: CustomElementFactory = CustomElementFactory {
     tag: "dialog",
-    core_version_req: "^0.21",
+    core_version_req: "^0.22",
     crate_name: "light-fw-ui",
     provides: &["dialog"],
     factory: || Box::new(Dialog),
