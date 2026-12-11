@@ -186,5 +186,5 @@ fn main() {
 ## Дальше
 
 - [Руководство пользователя](https://gifoff.github.io/light/guide.html) — директивы, стили, события и окна.
-- [Архитектура](ARCHITECTURE.md) — как устроен фреймворк.
-- [Разработка компонентов](COMPONENT_AUTHORING.md) — свои элементы и поведения.
+- [Архитектура](https://gifoff.github.io/light/ARCHITECTURE.html) — как устроен фреймворк.
+- [Разработка компонентов](https://gifoff.github.io/light/COMPONENT_AUTHORING.html) — свои элементы и поведения.
