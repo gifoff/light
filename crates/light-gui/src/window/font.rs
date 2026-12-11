@@ -275,9 +275,9 @@ impl FontMetrics {
         //    поэтому индексы 1..=extra_len — именно они.)
         let cp = ch as u32;
         if (0xE000..=0xF8FF).contains(&cp) {
-            for idx in 1..=self.extra_len {
-                let id = self.fonts[idx].glyph_id(ch);
-                if id.0 != 0 && self.fonts[idx].outline(id).is_some() {
+            for (idx, font) in self.fonts.iter().enumerate().skip(1).take(self.extra_len) {
+                let id = font.glyph_id(ch);
+                if id.0 != 0 && font.outline(id).is_some() {
                     return Some((idx, id));
                 }
             }
