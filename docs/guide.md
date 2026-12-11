@@ -32,9 +32,9 @@ Light — декларативный реактивный GUI-фреймворк
 - [DevTools](#devtools)
   - [CLI-обёртка `light devtools`](#cli-обёртка-light-devtools)
   - [Автоматизированное тестирование с ИИ (Session Recorder)](#автоматизированное-тестирование-с-ии-session-recorder)
-  - [Web UI DevTools](#web-ui-devtools)
+  - [Web UI DevTools](#web-ui-devtools-018)
 - [Настраиваемый реестр (Configurable Registry)](#настраиваемый-реестр-configurable-registry)
-- [Плагины и кастомные теги](#плагины-и-кастомные-теги)
+- [Плагины и кастомные теги](#плагины-и-кастомные-теги-plugin-api-0190)
 
 ## Философия и обзор
 
@@ -1430,7 +1430,7 @@ elements = ["dialog"]
 
 Явный `z="…"` в HTML **переопределяет** дефолт для всех трёх оверлеев (фреймворк — механизм, пользователь — политика).
 
-См. также: [Tooltip](#tooltip), [Dialog](#виджет-dialog-light-fw-ui), [ProgressBar](#progressbar).
+См. также: [Tooltip](#оверлеи-которые-не-перехватывают-мышь-tooltip-прогресс-бар), [Dialog](#виджет-dialog-light-fw-ui), [ProgressBar](#progressbar).
 
 ## Второе главное окно и общее состояние
 
@@ -1647,7 +1647,7 @@ cargo tree # не должно содержать winit / softbuffer / pixels / 
 
 Для CLI-инструментов, которым нужен только реактивный слой + VDOM, достаточно `default-features = false` без дополнительных фич. Если нужны только отдельные подсистемы — включайте их точечно (например, `features = ["elements-select", "min-max-size"]`).
 
-
+## Доступ к виртуальному DOM
 
 `light_fw::Dom` даёт глобальный доступ к виртуальному дереву активного окна (внутренний аналог `document` в браузере):
 

@@ -181,10 +181,10 @@ fn main() {
 ```
 
 Пересоберите (`light build`) — иконка появится у `.exe`. Для иконки *окна*
-используйте `icon` у `<window>` (см. [guide.md](guide.md#окно)).
+используйте `icon` у `<window>` (см. [guide.md](https://gifoff.github.io/light/guide.html#окно)).
 
 ## Дальше
 
-- [Руководство пользователя](guide.md) — директивы, стили, события и окна.
+- [Руководство пользователя](https://gifoff.github.io/light/guide.html) — директивы, стили, события и окна.
 - [Архитектура](ARCHITECTURE.md) — как устроен фреймворк.
 - [Разработка компонентов](COMPONENT_AUTHORING.md) — свои элементы и поведения.

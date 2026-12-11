@@ -30,6 +30,16 @@
    cargo test --workspace --all-features -j 2
    ```
 
+5. Прогоните E2E-раннер по виджет-галерее (обязателен для релиза):
+
+   ```powershell
+   pwsh -NoProfile -File scripts/e2e-widgets.ps1 -OutDir verify\release-X.Y.Z\e2e
+   ```
+
+   Ожидаемый результат: exit 0 и `PASS (N/N)` (все виджеты/события), PNG-скриншоты
+   «до/после» в `verify/release-X.Y.Z/e2e/`. Негативные сценарии не обязательны
+   для релиза, но фиксируются в отчёте.
+
 ## 2. Вход в crates.io
 
 Создайте токен на <https://crates.io/settings/tokens> и выполните:
