@@ -574,13 +574,20 @@ pub(super) fn kill_pid(pid: u32, tree: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         // TERM, пауза, затем KILL (если жив).
+        // `tree` используется только на Windows (`taskkill /T`): на Unix
+        // killing процессного дерева без дополнительных зависимостей не делается.
+        let _ = tree;
         let _ = Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .status();
         std::thread::sleep(Duration::from_millis(500));
-        let mut cmd = Command::new("kill").arg("-0").arg(pid.to_string());
-        let still_alive = cmd.status().map(|s| s.success()).unwrap_or(false);
+        let still_alive = Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
         if still_alive {
             let _ = Command::new("kill")
                 .arg("-KILL")
