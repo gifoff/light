@@ -40,15 +40,7 @@ $env:TEMP = Join-Path $root "target\tmp"
 $env:TMP  = $env:TEMP
 New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 
-# Абсолютный каталог артефактов — вычисляем ДО Push-Location.
-$defaultOut = Join-Path $root "verify\phase5-04"
-$out = if ($OutDir) { $OutDir } else { $defaultOut }
-$out = [System.IO.Path]::GetFullPath($out)
-New-Item -ItemType Directory -Force -Path $out | Out-Null
-$logs = Join-Path $out "logs"
-New-Item -ItemType Directory -Force -Path $logs | Out-Null
-
-# --- Резолв бинарника light.exe ---
+# --- Резолв бинарника light.exe --- (exit 2 — до создания артефактов)
 if (-not $LightBin) {
     $LightBin = Join-Path $root "target\release\light.exe"
     if (-not (Test-Path $LightBin)) {
@@ -67,6 +59,25 @@ if (-not (Test-Path $gallery)) {
 }
 $lightLastWrite = (Get-Item $LightBin).LastWriteTime
 
+# Абсолютный каталог артефактов — вычисляем ДО Push-Location.
+$defaultOut = Join-Path $root "verify\phase5-04"
+$out = if ($OutDir) { $OutDir } else { $defaultOut }
+$out = [System.IO.Path]::GetFullPath($out)
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$logs = Join-Path $out "logs"
+New-Item -ItemType Directory -Force -Path $logs | Out-Null
+$launchOut = Join-Path $out "launch.out"
+$launchErr = Join-Path $out "launch.err"
+$summaryPath = Join-Path $out "summary.md"
+
+# D4: чистка старых артефактов — они не должны выглядеть как доказательство
+# нового прогона, а logs/ не должен расти до сотен файлов.
+Get-ChildItem -Path $out -Filter *.png -ErrorAction SilentlyContinue | Remove-Item -Force
+Get-ChildItem -Path $logs -ErrorAction SilentlyContinue | Remove-Item -Force
+if (Test-Path $launchOut) { Remove-Item $launchOut -Force }
+if (Test-Path $launchErr) { Remove-Item $launchErr -Force }
+if (Test-Path $summaryPath) { Remove-Item $summaryPath -Force }
+
 # --- Глобальное состояние ---
 $script:FailCount = 0
 $script:PassCount = 0
@@ -83,6 +94,7 @@ $script:LightLog = $null
 $script:ExitCode = 0
 $script:Launched = $false
 $script:LaunchedOk = $false
+$script:LaunchReason = ""
 $script:LaunchTail = @()
 
 # --- Хелперы ---
@@ -315,6 +327,58 @@ function Test-PortFree {
     }
 }
 
+# Find-PortBusy: сканирует вывод запуска на «порт <N> занят ... (pid ...)».
+# Возвращает объект { Port, Pid } или $null. Форматы pid из instance.rs:
+# «(pid Some(<n>))», «(pid <n>)», «(pid None)».
+# Лог-файл накапливается между прогонами, поэтому берём ПОСЛЕДНИЙ совпадений —
+# это текущий прогон (строки ранние прогонов выше по логу).
+function Find-PortBusy {
+    param([string]$Text)
+    $pattern = 'порт (\d+) занят.*\(pid (?:Some\((\d+)\)|(\d+)|None)\)'
+    $matches = [regex]::Matches($Text, $pattern)
+    if ($matches.Count -gt 0) {
+        $m = $matches[$matches.Count - 1]
+        $busyPid = if ($m.Groups[2].Value -ne '') { $m.Groups[2].Value } elseif ($m.Groups[3].Value -ne '') { $m.Groups[3].Value } else { 'unknown' }
+        return [pscustomobject]@{ Port = [int]$m.Groups[1].Value; Pid = $busyPid }
+    }
+    return $null
+}
+
+# Stop-Failed-Launch: после неудачного запуска останавливает супервизор
+# (best effort), ждёт до 5 с, при необходимости убивает принудительно,
+# затем проверяет порт. Строка «0.0 port free» = PASS, если процесс Light
+# не держит порт (занятость чужим процессом — не наш, пользователь останавливает вручную).
+function Stop-Failed-Launch {
+    param([int]$SupPid = 0, [int]$Port = 9229)
+    Out-Log ("=== Launch failed; stopping supervisor (pid=" + $SupPid + ") ===")
+    try { & $LightBin dev --stop 2>&1 | ForEach-Object { Out-Log $_ } } catch { }
+    # Дождаться до 5 с, пока процесс завершится
+    if ($SupPid -gt 0) {
+        $deadline = (Get-Date).AddSeconds(5)
+        while ((Get-Date) -lt $deadline) {
+            if (-not (Get-Process -Id $SupPid -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (Get-Process -Id $SupPid -ErrorAction SilentlyContinue) {
+            Out-Log ("Supervisor still alive, force killing (pid=" + $SupPid + ")")
+            Stop-Process -Id $SupPid -Force -ErrorAction SilentlyContinue
+        }
+    }
+    # Проверка: порт свободен или занят не-Light процессом
+    if (Test-PortFree $Port) {
+        Record-Check "0.0" "port free" "free" "free" $true
+    } else {
+        $lightAlive = $false
+        if ($SupPid -gt 0) { $lightAlive = [bool](Get-Process -Id $SupPid -ErrorAction SilentlyContinue) }
+        if ($lightAlive) {
+            Record-Check "0.0" "port free" "free" ("in use (light pid=" + $SupPid + ")") $false
+        } else {
+            Record-Check "0.0" "port free" "free" "foreign process (not light)" $true
+            $script:Notes += "0.0: порт $Port занят чужим процессом — остановите его вручную (не процесс Light)"
+        }
+    }
+}
+
 # Stop-App: останавливает приложение (идемпотентно) и проверяет процесс/порт.
 function Stop-App {
     Out-Log "=== Stop: light dev --stop ==="
@@ -359,11 +423,21 @@ function Write-Summary {
     $lines += ""
     $lines += "- Команда: ``pwsh -NoProfile -File scripts/e2e-widgets.ps1``"
     $lines += "- Light: ``" + $LightBin + "`` (LastWriteTime: " + $lightLastWrite + "), порт: " + $script:LightPort + ", PID: " + $script:LightPid
+    $launchStatus = if ($script:LaunchedOk) { "ok" } else { "failed" }
+    if ($script:LaunchReason) {
+        $lines += "- launch: " + $launchStatus + " (причина: " + $script:LaunchReason + ")"
+    } else {
+        $lines += "- launch: " + $launchStatus
+    }
+    # D1: PASS только если приложение запустилось, нет FAIL и проверок достатково.
+    # «PASS (0/0)» запрещена — если проверок нет или запуск не удался, итог «НЕ ПРОВЕРЕНО».
     $total = $script:PassCount + $script:FailCount
-    if ($script:FailCount -eq 0) {
+    if ($script:FailCount -gt 0) {
+        $lines += "- Итог: **FAIL** (" + $script:FailCount + "/" + $total + ")"
+    } elseif ($script:LaunchedOk -and $script:PassCount -ge 70) {
         $lines += "- Итог: **PASS** (" + $script:PassCount + "/" + $total + ")"
     } else {
-        $lines += "- Итог: **FAIL** (" + $script:FailCount + "/" + $total + ")"
+        $lines += "- Итог: **НЕ ПРОВЕРЕНО** (" + $total + " проверок)"
     }
     $lines += ""
     $lines += "| # | Проверка | Ожидание | Факт | Статус |"
@@ -419,11 +493,6 @@ if ($latestSrc -and $latestSrc -gt $lightLastWrite) {
 }
 
 # --- Старт (Start-Process, без пайпа, чтобы не висеть на stdout) ---
-$launchOut = Join-Path $out "launch.out"
-$launchErr = Join-Path $out "launch.err"
-if (Test-Path $launchOut) { Remove-Item $launchOut -Force }
-if (Test-Path $launchErr) { Remove-Item $launchErr -Force }
-
 try {
     Out-Log "=== Launch: light dev --agent --detach --no-web --no-auto-install ==="
     # Флаги — с `--` (clap long options): без префикса clap примет их как
@@ -466,7 +535,27 @@ try {
             if (Test-Path $launchErr) { $tail += (Get-Content $launchErr -Encoding UTF8 | Select-Object -Last 20) }
             foreach ($l in $tail) { Out-Log $l }
             $script:LaunchTail = $tail
-            $script:ExitCode = 2
+            # D2: сканируем stdout И stderr на «порт занят» (сообщение идёт в stderr).
+            $allText = ""
+            if (Test-Path $launchOut) { $allText += (Get-Content $launchOut -Encoding UTF8 -Raw) + "`n" }
+            if (Test-Path $launchErr) { $allText += (Get-Content $launchErr -Encoding UTF8 -Raw) }
+            $busy = Find-PortBusy $allText
+            if ($busy) {
+                Out-Log ("PORT BUSY: порт занят процессом " + $busy.Pid)
+                $script:LaunchReason = ("порт занят процессом " + $busy.Pid)
+                Record-Check "0.0" "port busy" "free" ("порт занят процессом " + $busy.Pid) $false
+                $script:ExitCode = 1
+                # D3: остановка супервизора + проверка порта.
+                if ($j.pid) { Stop-Failed-Launch ([int]$j.pid) $busy.Port } else { Stop-Failed-Launch 0 $busy.Port }
+            } else {
+                $lastLine = $tail | Where-Object { $_ } | Select-Object -Last 1
+                if (-not $lastLine) { $lastLine = "(no output)" }
+                $script:LaunchReason = "launch failed: " + $lastLine
+                Record-Check "0.0" "launch failed" "ok" $lastLine $false
+                $script:ExitCode = 1
+                # D3: остановка супервизора + проверка порта.
+                if ($j.pid) { Stop-Failed-Launch ([int]$j.pid) } else { Stop-Failed-Launch 0 }
+            }
         }
     } else {
         Out-Log "NO JSON line found in launch output. Last 20 lines:"
@@ -476,17 +565,25 @@ try {
         foreach ($l in $tail) { Out-Log $l }
         $script:LaunchTail = $tail
         # Порт занят чужим процессом: light dev завершается с ошибкой без JSON.
-        $allText = ($tail -join "`n")
-        # Формат из instance.rs: "(pid {:?})" где pid: Option<u32> → "(pid Some(<pid>))" или "(pid None)".
-        # (Именованные группы (?P<...>) не поддерживаются в .NET-regex этой среды — только capture-группы.)
-        if ($allText -match 'порт \d+ занят.*\(pid (?:Some\((\d+)\)|(\d+)|None)\)') {
-            $busyPid = if ($Matches[1] -ne '') { $Matches[1] } elseif ($Matches[2] -ne '') { $Matches[2] } else { 'unknown' }
-            Out-Log ("PORT BUSY: порт занят процессом " + $busyPid)
-            $script:Checks += [pscustomobject]@{ Step = "0.0"; Name = "port free"; Expected = "free"; Actual = ("порт занят процессом " + $busyPid); Status = "FAIL" }
-            $script:FailCount++
+        # (Формат из instance.rs: "(pid {:?})" где pid: Option<u32> → "(pid Some(<pid>))" или "(pid None)".
+        #  Именованные группы (?P<...>) не поддерживаются в .NET-regex этой среды — только capture-группы.)
+        $allText = ""
+        if (Test-Path $launchOut) { $allText += (Get-Content $launchOut -Encoding UTF8 -Raw) + "`n" }
+        if (Test-Path $launchErr) { $allText += (Get-Content $launchErr -Encoding UTF8 -Raw) }
+        $busy = Find-PortBusy $allText
+        if ($busy) {
+            Out-Log ("PORT BUSY: порт занят процессом " + $busy.Pid)
+            $script:LaunchReason = ("порт занят процессом " + $busy.Pid)
+            Record-Check "0.0" "port busy" "free" ("порт занят процессом " + $busy.Pid) $false
             $script:ExitCode = 1
+            Stop-Failed-Launch 0 $busy.Port
         } else {
-            $script:ExitCode = 2
+            $lastLine = $tail | Where-Object { $_ } | Select-Object -Last 1
+            if (-not $lastLine) { $lastLine = "(no output)" }
+            $script:LaunchReason = "no JSON in launch output: " + $lastLine
+            Record-Check "0.0" "launch failed" "ok" $lastLine $false
+            $script:ExitCode = 1
+            Stop-Failed-Launch 0
         }
     }
 
@@ -776,10 +873,12 @@ try {
             $bad2 = ([regex]::Matches($logContent, "runtime parse failed")).Count
             Check "17.1" "no 'runtime-шаблон не разобрался'" 0 $bad1
             Check "17.1" "no 'runtime parse failed'" 0 $bad2
-            if ($logContent -match "runtime") {
-                Check "17.2" "log contains 'runtime'" $true $true
+            # D5: настоящий маркер runtime-режима из лога light-dev
+            # (`light: runtime-templates enabled (hot HTML reload active)`).
+            if ($logContent -match "runtime-templates enabled") {
+                Check "17.2" "runtime-templates enabled" $true $true
             } else {
-                $script:Notes += "17.2: маркер режима 'runtime' не найден в логе (WARN, не FAIL)"
+                Record-Check "17.2" "runtime-templates enabled" $true $false
             }
             $s = Get-State
             Check-Ge "17.3" "event_count >= 15" 15 $s.event_count
