@@ -63,6 +63,25 @@ impl super::base::Layout {
         self.nodes.iter().find(|node| node.key == key)
     }
 
+    /// Ключи предков узла: родители до корня (сам узел и корень исключены).
+    ///
+    /// Работает с обеими конвенциями ключей: runtime (`""` → `.0` → `.0.1`) и
+    /// static (`"0"` → `"0.1"` → `"0.1.2"`). Пример: `"0.1.2"` →
+    /// `["0.1", "0"]`, `".0.1"` → `[".0"]`, `"0"` → `[]`.
+    pub fn ancestor_keys(key: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = key;
+        while let Some((parent, _)) = cur.rsplit_once('.') {
+            // Корень runtime — пустая строка, его не включаем.
+            if parent.is_empty() {
+                break;
+            }
+            out.push(parent.to_owned());
+            cur = parent;
+        }
+        out
+    }
+
     /// Применяет сохранённые смещения прокрутки, сдвигает прокручиваемое
     /// содержимое и вычисляет `clip_rect` для потомков.
     ///

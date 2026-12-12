@@ -82,9 +82,10 @@ pub trait Component: Any {
     /// [`Component::invoke_handler`], что позволяет сгенерированному макросом
     /// коду донести имена пользовательских методов до этой точки.
     fn dispatch_by_name(&self, handler: &str, event: Event) -> bool {
-        // Не-Click события (Mousemove, Mouseenter и т. д.) не должны
-        // запускать @click-обработчики по имени.
-        if !matches!(event, Event::Click) {
+        // Не-Click/Scroll события (Mousemove, Mouseenter и т. д.) не должны
+        // запускать @click-обработчики по имени. Scroll проходит сюда:
+        // как Click, ключ узла = имя обработчика.
+        if !matches!(event, Event::Click | Event::Scroll(_)) {
             return false;
         }
         match handler {

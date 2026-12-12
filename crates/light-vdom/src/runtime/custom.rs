@@ -70,6 +70,9 @@ pub(crate) fn finish_custom_render(
         rendered = col;
     }
     rendered.kind = NodeKind::Custom(tag);
+    // Ключ узла совпадает с ключом в реестре — окно находит экземпляр
+    // точным поиском (`dispatch_custom_at`) и передаёт его в `ctx.target`.
+    rendered.key = intern_key(key);
     store_custom_instance(key, instance);
     rendered
 }
@@ -132,7 +135,7 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
                 // добавлены 0.22.0: иначе `find` отдаёт безымянный `.0.1`, и
                 // `invoke_handler` не дотянется до обработчика по имени. Узел с
                 // `@mouseenter` и новым событием меняет ключ — намеренно, см. §0/CHANGELOG.
-                const KEY_EVENT_ATTRS: [&str; 9] = [
+                const KEY_EVENT_ATTRS: [&str; 10] = [
                     "@click",
                     "@dblclick",
                     "@mousedown",
@@ -142,6 +145,7 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
                     "@mousemove",
                     "@keydown",
                     "@keyup",
+                    "@scroll",
                 ];
                 let event_name = KEY_EVENT_ATTRS
                     .iter()

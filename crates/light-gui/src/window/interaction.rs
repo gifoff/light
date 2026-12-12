@@ -32,9 +32,9 @@ impl WindowState {
         match self.click_action() {
             Some(ClickAction::Click(key)) => {
                 // Кастомный элемент плагина: сначала пробуем доставить событие
-                // ближайшему родителю кастомному (Этап 5 — on_event). Если
-                // плагин обработал — доставка дальше не нужна.
-                if self.dispatch_custom_event(key, &DomEvent::Click) {
+                // по ключу узла (Этап 5 — on_event). Если плагин обработал —
+                // доставка дальше не нужна.
+                if self.dispatch_custom_at(key, &DomEvent::Click) {
                     return;
                 }
                 self.dispatch_checked(key, DomEvent::Click);

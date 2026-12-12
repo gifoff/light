@@ -140,10 +140,11 @@ pub(super) struct WindowState {
     /// Ключ узла, получившего фокус через дерево доступности или `Tab`.
     #[cfg(feature = "a11y-winit")]
     pub(super) a11y_focus: Option<String>,
-    /// Экземпляры кастомных элементов (Plugin API, Этап 5): ключ родительского
-    /// узла → экземпляр. Заполняется при рендере из thread-local реестра
-    /// [`crate::runtime`], используется при доставке событий через
-    /// `on_event` (см. [`dispatch_custom_event`](Self::dispatch_custom_event)).
+    /// Экземпляры кастомных элементов (Plugin API, Этап 5): ключ узла кастомного
+    /// элемента → экземпляр (после `finish_custom_render` ключ узла в дереве
+    /// совпадает с ключом в реестре). Заполняется при рендере из thread-local
+    /// реестра [`crate::runtime`], используется при доставке событий через
+    /// `on_event` (см. [`dispatch_custom_at`](Self::dispatch_custom_at)).
     pub(super) custom_instances: HashMap<String, Box<dyn light_vdom::plugins::CustomElement>>,
 }
 
@@ -154,55 +155,43 @@ impl WindowState {
         self.component.dispatch(key, event)
     }
 
-    /// Доставляет событие ближайшему «родителю» кастомному элементу (Plugin API,
-    /// Этап 5). Поднимается от `key` вверх по дереву, пока не найдётся ключ,
-    /// заведённый в `custom_instances`; затем вызывает `on_event` на экземпляре
-    /// и возвращает `true`, если плагин обработал событие (остановить доставку
-    /// дальше) или запросил перерисовку через `schedule_redraw`.
+    /// Доставляет событие кастомному элементу с ключом `key` (Plugin API,
+    /// Этап 5). Ищет экземпляр **точно** по ключу узла в `custom_instances`,
+    /// вызывает у него `on_event` (с `ctx.target = key`) и возвращает `true`,
+    /// если экземпляр найден (плагин может остановить доставку дальше).
     ///
-    /// Возвращает `false`, если под `key` (и по пути вверх) нет кастомного
-    /// элемента — тогда вызывающий код продолжает обычную доставку в
-    /// [`Self::dispatch`].
-    pub(super) fn dispatch_custom_event(&mut self, key: &str, event: &DomEvent) -> bool {
-        // Пошагово поднимаемся по родительским ключам: строка вида "0.1.2" →
-        // "0.1" → "0" → "" (корень). Для каждого проверяем, есть ли экземпляр.
-        // Ключи в map — `String`, поэтому на каждом шаге создаём новый `String`.
-        let mut cur: String = key.to_owned();
-        loop {
-            if self.custom_instances.contains_key(&cur) {
-                // Забираем экземпляр из карты, чтобы `on_event` мог мутировать
-                // его без конфликта заимствований с самой картой.
-                let mut inst = self
-                    .custom_instances
-                    .remove(&cur)
-                    .expect("just checked contains_key");
-                // Флаг «хочу перерисовку»: `schedule_redraw` внутри `on_event`
-                // ставит его через `Cell::set` (работает через `&dyn Fn()`).
-                let want = std::cell::Cell::new(false);
-                let flag = &want;
-                let redraw: &dyn Fn() = &|| {
-                    flag.set(true);
-                };
-                let mut ctx = light_vdom::plugins::EventCtx { redraw };
-                inst.on_event(event, &mut ctx);
-                // Возвращаем экземпляр на место.
-                self.custom_instances.insert(cur.clone(), inst);
-                // Если плагин поставил флаг — перерисовываемся (актуализируем
-                // devtools-снимок + запрашиваем новый кадр).
-                if want.get() {
-                    self.invalidate();
-                }
-                // В текущем Этапе 5 любой обработанный кастомный элемент
-                // останавливает дальнейшую доставку (по ТЗ: «если плагин
-                // обработал/остановил propagation — не доставлять дальше»).
-                return true;
-            }
-            // Поднимаемся на уровень выше: "0.1.2" → "0.1". Если корень — стоп.
-            match cur.rsplit_once('.') {
-                Some((parent, _)) => cur = parent.to_owned(),
-                None => return false,
-            }
+    /// Возвращает `false`, если под `key` нет кастомного элемента — тогда
+    /// вызывающий код продолжает обычную доставку в [`Self::dispatch`].
+    ///
+    /// Точный поиск (в отличие от подъёма по предкам): событие сначала
+    /// обрабатывает сам узел, и только затем — предки; кастомный элемент не
+    /// перехватывает события своих некастомных потомков.
+    pub(super) fn dispatch_custom_at(&mut self, key: &str, event: &DomEvent) -> bool {
+        // Забираем экземпляр из карты, чтобы `on_event` мог мутировать
+        // его без конфликта заимствований с самой картой.
+        let Some(mut inst) = self.custom_instances.remove(key) else {
+            return false;
+        };
+        // Флаг «хочу перерисовку»: `schedule_redraw` внутри `on_event`
+        // ставит его через `Cell::set` (работает через `&dyn Fn()`).
+        let want = std::cell::Cell::new(false);
+        let flag = &want;
+        let redraw: &dyn Fn() = &|| {
+            flag.set(true);
+        };
+        let mut ctx = light_vdom::plugins::EventCtx::with_target(redraw, key.to_owned());
+        inst.on_event(event, &mut ctx);
+        // Возвращаем экземпляр на место.
+        self.custom_instances.insert(key.to_owned(), inst);
+        // Если плагин поставил флаг — перерисовываемся (актуализируем
+        // devtools-снимок + запрашиваем новый кадр).
+        if want.get() {
+            self.invalidate();
         }
+        // В текущем Этапе 5 любой обработанный кастомный элемент
+        // останавливает дальнейшую доставку (по ТЗ: «если плагин
+        // обработал/остановил propagation — не доставлять дальше»).
+        true
     }
 
     /// Отключён ли узел с ключом `key` в текущем дереве.
@@ -307,7 +296,7 @@ impl WindowState {
         let Some(layout) = self.layout.as_ref() else {
             return false;
         };
-        // Снимок ключей до входа в цикл: `dispatch_custom_event` заимствует
+        // Снимок ключей до входа в цикл: `dispatch_custom_at` заимствует
         // `self` mutably, поэтому `layout` (immutable borrow) должен завершить
         // своё использование перед первым вызовом.
         let keys: Vec<&'static str> = layout
@@ -319,9 +308,9 @@ impl WindowState {
             if self.node_disabled(key) {
                 return true;
             }
-            // Кастомный элемент: пробуем on_event у ближайшего родителя.
+            // Кастомный элемент: пробуем on_event по ключу узла.
             // Если плагин обработал — stop propagation (не ходить дальше).
-            if self.dispatch_custom_event(key, &event) {
+            if self.dispatch_custom_at(key, &event) {
                 return true;
             }
             if self.dispatch(key, event.clone()) {
