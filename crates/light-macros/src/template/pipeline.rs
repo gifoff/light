@@ -272,12 +272,16 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                     // Как в static/DOM: значение модели обновляется до вызова
                     // обработчика — `@click` видит новое значение (D4, 0.22.0).
                     let by_model = self.dispatch_vmodel(__key, &__event);
-                    // Click — по имени обработчика (`dispatch_by_name` сам зовёт
-                    // `invoke_handler` для click-веток). Остальные события —
-                    // напрямую через `invoke_handler`: статические ветки
-                    // сравнивают ключи статического дерева ("0.1"), а
+                    // Click и Scroll — по имени обработчика (`dispatch_by_name`
+                    // сам зовёт `invoke_handler` для click-веток): у обоих
+                    // ключ узла = имя обработчика (runtime-конвенция). Остальные
+                    // события — напрямую через `invoke_handler`: статические
+                    // ветки сравнивают ключи статического дерева ("0.1"), а
                     // runtime-дерево нумерует иначе (".0.1").
-                    let by_handler = if ::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
+                    let by_handler = if ::std::matches!(
+                        &__event,
+                        ::light_fw::vdom::Event::Click | ::light_fw::vdom::Event::Scroll(_)
+                    ) {
                         self.dispatch_by_name(__key, __event.clone())
                     } else {
                         self.invoke_handler(__key, __event.clone())

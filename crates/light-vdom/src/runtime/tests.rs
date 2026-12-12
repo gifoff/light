@@ -1205,3 +1205,57 @@ mod css_cascade_tests {
         assert_eq!(s.height, Size::Px(300.0), "height остаётся из CSS");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Runtime-обработчик `@scroll` (0.23.0): простой обработчик остаётся в
+// runtime — ключ узла = имя обработчика, атрибут `data-event-scroll`
+// сохраняется; сложный обработчик без явного `key` — откат на static.
+// ---------------------------------------------------------------------------
+mod scroll_tests {
+    use crate::component::Component;
+    use crate::runtime::parse::parse_template;
+    use crate::vdom::{NodeKind, VElement, intern_key};
+
+    /// Компонент без полей и реактивности.
+    struct Null;
+    impl Component for Null {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+    }
+
+    /// Простой `@scroll="on_scroll"` остаётся в runtime: ключ узла — имя
+    /// обработчика, атрибут `data-event-scroll` сохранён.
+    #[test]
+    fn scroll_plain_handler_stays_runtime() {
+        let root = parse_template(
+            r#"<div direction="vertical"><div @scroll="on_scroll">content</div></div>"#,
+            &Null,
+        )
+        .expect("простой @scroll-обработчик не должен откатывать на static");
+        let node = &root.children[0].children[0];
+        assert_eq!(node.key, "on_scroll", "ключ обязан быть именем обработчика");
+        assert_eq!(
+            node.attr("data-event-scroll"),
+            Some("on_scroll"),
+            "атрибут data-event-scroll обязан сохраниться"
+        );
+    }
+
+    /// Сложный `@scroll="on_scroll(1, 2)"` без явного `key` — откат на static
+    /// (`parse_template` возвращает None).
+    #[test]
+    fn scroll_complex_handler_falls_back_to_static() {
+        assert!(
+            parse_template(
+                r#"<div direction="vertical"><div @scroll="on_scroll(1, 2)">content</div></div>"#,
+                &Null,
+            )
+            .is_none(),
+            "сложный @scroll-обработчик без явного key обязан откатывать на static"
+        );
+    }
+}

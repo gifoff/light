@@ -315,7 +315,7 @@ pub(crate) fn attr_value<'a>(attrs: &'a [light_fw_html::Attr], name: &str) -> Op
 /// `@validate` здесь **нет намеренно**: это compile-time директива формы
 /// (`record_form_validator` в `light-macros`), в runtime она не поддержана —
 /// шаблон с ней рендерится статическим деревом.
-pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 9] = [
+pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 10] = [
     "@click",
     "@dblclick",
     "@mousedown",
@@ -325,6 +325,7 @@ pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 9] = [
     "@mousemove",
     "@keydown",
     "@keyup",
+    "@scroll",
 ];
 
 /// Является ли имя атрибута конструкцией, не поддерживаемой во время выполнения
