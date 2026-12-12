@@ -24,7 +24,9 @@
 param(
     [string]$LightBin,
     [string]$OutDir,
-    [int]$TimeoutSec = 60,
+    # 300 с: смена minor-версии инвалидирует `target/hot-build`, и холодная
+    # сборка widgets-gallery (winit и т. д.) может занять больше минуты.
+    [int]$TimeoutSec = 300,
     [switch]$KeepOpen
 )
 
