@@ -1,5 +1,26 @@
 # Известные проблемы с тестами
 
+## 0.22.0 (2026-12-12): уроки релиза — toolchain, unix-код, E2E cold start
+
+- **Toolchain зафиксирован.** До 0.22.0 CI использовал движущийся
+  `dtolnay/rust-toolchain@stable`: 11.12.2026 stable переехал 1.99.1 → 1.100.1,
+  и новый clippy покраснил новый код (`needless_range_loop` в
+  `light-gui/src/window/font.rs`), а `#[cfg(unix)]`-ветка `light-cli-core`
+  вообще не компилировалась на Windows (`E0716`, `unused variable: tree`).
+  Фиксы: `a0d3190`, `6adbddd`. Теперь версия закреплена в `rust-toolchain.toml`
+  и в CI (`dtolnay/rust-toolchain@1.100.1`); обновлять осознанно, одним
+  коммитом.
+- **Обязательный cross-clippy unix-кода на Windows-машине.** Локальный clippy
+  не компилирует `#[cfg(unix)]`. Перед push для крейтов с unix-ветками:
+  `cargo clippy -p light-fw-cli-core -p light-gui --all-targets --target x86_64-unknown-linux-gnu -- -D warnings`
+  (нужен `rustup target add x86_64-unknown-linux-gnu`). Runtime-тесты
+  Linux/macOS по-прежнему прогоняются только в CI.
+- **E2E cold start.** Смена minor-версии инвалидирует `target/hot-build`;
+  полная сборка `widgets-gallery` может занять больше 60 с и дать ложный
+  «app not ready». Дефолт `-TimeoutSec` поднят до 300 с
+  (`scripts/e2e-widgets.ps1`). Если и этого мало — prewarm:
+  `cargo build -p example-widgets-gallery --features light-fw/dev-mode --target-dir target/hot-build`.
+
 ## macOS: `measure_excludes_line_gap` — латентный дефект, раскрыт в 880a48d (2026-11-27, FIXED)
 
 **Симптом:** CI run 46032897413 на macos-latest красный на одном тесте
