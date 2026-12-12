@@ -2,7 +2,7 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [0.22.0] - 2026-12-11
+## [0.22.0] - 2026-12-12
 
 ### Added
 
