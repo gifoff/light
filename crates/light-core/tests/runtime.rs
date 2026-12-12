@@ -570,3 +570,96 @@ fn dispatch_by_name_accepts_click() {
     let result = c.dispatch_by_name("increment", Event::Click);
     assert!(result, "Click events must trigger @click handlers by name");
 }
+
+// ---------------------------------------------------------------------------
+// Runtime-события (0.22.0): ключ, whitelist и откат на static
+// ---------------------------------------------------------------------------
+
+/// `<div @mousedown="on_down">` без `key` → ключ узла `"on_down"`, атрибут
+/// `data-event-mousedown` присутствует.
+#[test]
+fn runtime_key_is_handler_name_for_mouse_events() {
+    let c = Empty;
+    let el = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div @mousedown="on_down">D</div></window>"#,
+        &c,
+    )
+    .expect("parse");
+    let node = &el.children[0];
+    assert_eq!(node.key, "on_down", "ключ — имя обработчика");
+    assert_eq!(node.attr("data-event-mousedown"), Some("on_down"));
+}
+
+/// Все 9 событий таблицы (`@dblclick`, `@mousedown`, `@mouseup`, `@mouseenter`,
+/// `@mouseleave`, `@mousemove`, `@keydown`, `@keyup`) принимаются в runtime —
+/// нет отката на static (проверка §1.3).
+#[test]
+fn runtime_accepts_all_event_attrs() {
+    let c = Empty;
+    let result = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div
+            @dblclick="a" @mousedown="b" @mouseup="c" @mouseenter="d"
+            @mouseleave="e" @mousemove="f" @keydown="g" @keyup="h">D</div></window>"#,
+        &c,
+    );
+    assert!(
+        result.is_some(),
+        "все события таблицы должны поддерживаться"
+    );
+}
+
+/// `<div @focus="x">` → `None`: whitelist не «разъехался» без реализации.
+#[test]
+fn runtime_rejects_unknown_event_attr() {
+    let c = Empty;
+    let result = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div @focus="x">D</div></window>"#,
+        &c,
+    );
+    assert!(
+        result.is_none(),
+        "неизвестный @-обработчик не поддерживается"
+    );
+}
+
+/// `<div role="form" @validate="v">` → `None` (фиксирует §7.7: `@validate` —
+/// compile-time директива, в runtime не поддерживается). Когда `@validate`
+/// появится в runtime — тест меняется вместе с ТЗ.
+#[test]
+fn runtime_validate_attribute_falls_back_to_static() {
+    let c = Empty;
+    let result = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div role="form" @validate="v">D</div></window>"#,
+        &c,
+    );
+    assert!(result.is_none(), "@validate не поддерживается в runtime");
+}
+
+/// `<div @click="on_click(1)">` без `key` → `None` (§1.4: сложный обработчик
+/// не диспетчеризуется в runtime — откат на static, где выражение работает).
+#[test]
+fn runtime_complex_handler_falls_back_to_static() {
+    let c = Empty;
+    let result = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div @click="on_click(1)">D</div></window>"#,
+        &c,
+    );
+    assert!(
+        result.is_none(),
+        "сложный обработчик без key — статический путь"
+    );
+}
+
+/// `<div key="k" @click="on_click(1)">` → `Some`, ключ `"k"`: явный ключ делает
+/// статический арм рабочим и в runtime-дереве, поэтому сложный обработчик
+/// работает и в runtime.
+#[test]
+fn runtime_complex_handler_with_explicit_key_stays_runtime() {
+    let c = Empty;
+    let el = light_fw::runtime::parse_template(
+        r#"<window title="t" width="100" height="80"><div key="k" @click="on_click(1)">D</div></window>"#,
+        &c,
+    )
+    .expect("parse");
+    assert_eq!(el.children[0].key, "k", "явный ключ сохраняется");
+}

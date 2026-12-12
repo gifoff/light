@@ -1,6 +1,9 @@
 use super::events::{
     Align, Edges, Offset, Overflow, Position, RequiredIndicator, Size, WhiteSpace,
 };
+use light_css::{
+    AlignKind, EdgesPx, Length, OverflowKind, PositionKind, StylePatch, WhiteSpaceKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// Полная структура стилей элемента VDOM.
@@ -163,6 +166,155 @@ impl Style {
             value = value.min(max.resolve(content, available));
         }
         value.max(0.0)
+    }
+
+    /// Применяет к стилю непустые поля CSS-патча.
+    ///
+    /// `None` означает «свойство не задано» — исходное значение сохраняется.
+    /// Вызывается после значений по умолчанию (включая шрифт `h1`–`h5`), но
+    /// до инлайн-атрибутов: атрибуты Light имеют приоритет над CSS.
+    pub fn apply_css_patch(&mut self, patch: &StylePatch) {
+        if let Some(length) = patch.width {
+            self.width = length_to_size(length);
+        }
+        if let Some(length) = patch.height {
+            self.height = length_to_size(length);
+        }
+        if let Some(length) = patch.min_width {
+            self.min_width = Some(length_to_size(length));
+        }
+        if let Some(length) = patch.min_height {
+            self.min_height = Some(length_to_size(length));
+        }
+        if let Some(length) = patch.max_width {
+            self.max_width = Some(length_to_size(length));
+        }
+        if let Some(length) = patch.max_height {
+            self.max_height = Some(length_to_size(length));
+        }
+        if let Some(value) = patch.flex_grow {
+            self.flex_grow = value;
+        }
+        if let Some(value) = patch.flex_shrink {
+            self.flex_shrink = value;
+        }
+        if let Some(position) = patch.position {
+            self.position = position_to_position(position);
+        }
+        if let Some(overflow) = patch.overflow_x {
+            self.overflow_x = overflow_to_overflow(overflow);
+        }
+        if let Some(overflow) = patch.overflow_y {
+            self.overflow_y = overflow_to_overflow(overflow);
+        }
+        if let Some(white_space) = patch.white_space {
+            self.white_space = Some(white_space_to_white_space(white_space));
+        }
+        if let Some(value) = patch.justify_content {
+            self.justify_content = align_to_align(value);
+        }
+        if let Some(value) = patch.align_items {
+            self.align_items = align_to_align(value);
+        }
+        if let Some(padding) = patch.padding {
+            self.padding = edges_to_edges(padding);
+        }
+        if let Some(margin) = patch.margin {
+            self.margin = edges_to_edges(margin);
+        }
+        if let Some(value) = patch.abs_top {
+            self.abs_top = value;
+        }
+        if let Some(value) = patch.abs_right {
+            self.abs_right = value;
+        }
+        if let Some(value) = patch.abs_bottom {
+            self.abs_bottom = value;
+        }
+        if let Some(value) = patch.abs_left {
+            self.abs_left = value;
+        }
+        if let Some(value) = patch.background {
+            self.background = Some(value);
+        }
+        if let Some(value) = patch.font_color {
+            self.font_color = Some(value);
+        }
+        if let Some(value) = patch.border_color {
+            self.border_color = Some(value);
+        }
+        if let Some(value) = patch.font_size {
+            self.font_size = Some(value);
+        }
+        if let Some(value) = patch.border_size {
+            self.border_size = value;
+        }
+        if let Some(value) = patch.z {
+            self.z = value;
+        }
+        if let Some(value) = patch.pointer_events {
+            self.pointer_events = Some(value);
+        }
+    }
+}
+
+/// Применяет CSS-патч к `base` и возвращает результат.
+pub fn style_from_patch(mut base: Style, patch: &StylePatch) -> Style {
+    base.apply_css_patch(patch);
+    base
+}
+
+/// Преобразует CSS-отступы (`EdgesPx`) в отступы VDOM.
+fn edges_to_edges(edges: EdgesPx) -> Edges {
+    Edges {
+        top: edges.top,
+        right: edges.right,
+        bottom: edges.bottom,
+        left: edges.left,
+    }
+}
+
+/// Преобразует CSS-длинину в размер VDOM.
+fn length_to_size(length: Length) -> Size {
+    match length {
+        Length::Px(value) => Size::Px(value),
+        Length::Percent(percent) => Size::Percent(percent),
+        Length::Auto => Size::Auto,
+    }
+}
+
+/// Преобразует CSS-`position` в позицию VDOM.
+fn position_to_position(position: PositionKind) -> Position {
+    match position {
+        PositionKind::Flow => Position::Flow,
+        PositionKind::Absolute => Position::Absolute,
+    }
+}
+
+/// Преобразует CSS-`overflow` в переполнение VDOM.
+fn overflow_to_overflow(overflow: OverflowKind) -> Overflow {
+    match overflow {
+        OverflowKind::Visible => Overflow::Visible,
+        OverflowKind::Hidden => Overflow::Hidden,
+        OverflowKind::Auto => Overflow::Auto,
+        OverflowKind::Scroll => Overflow::Scroll,
+    }
+}
+
+/// Преобразует CSS-`white-space` в режим переноса VDOM.
+fn white_space_to_white_space(white_space: WhiteSpaceKind) -> WhiteSpace {
+    match white_space {
+        WhiteSpaceKind::Normal => WhiteSpace::Normal,
+        WhiteSpaceKind::Nowrap => WhiteSpace::Nowrap,
+    }
+}
+
+/// Преобразует CSS-`align` в выравнивание VDOM.
+fn align_to_align(align: AlignKind) -> Align {
+    match align {
+        AlignKind::Start => Align::Start,
+        AlignKind::Center => Align::Center,
+        AlignKind::End => Align::End,
     }
 }
 

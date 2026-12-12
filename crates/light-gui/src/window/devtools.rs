@@ -19,11 +19,21 @@ impl App {
         }
     }
 
+    /// Активное окно для команд DevTools (по токену активного окна).
+    #[cfg(all(feature = "devtools", feature = "async-runtime"))]
+    fn devtools_window_mut(&mut self) -> Option<&mut super::state::WindowState> {
+        let id = self
+            .tokens
+            .get(&light_vdom::window_backend::active_window())
+            .copied()?;
+        self.windows.get_mut(&id)
+    }
+
     /// Применяет команду инспектора DevTools ([`UserEvent::DevTools`]) к
     /// активному окну.
     ///
-    /// Клик по элементу (`Click`) вызывается через [`Component::dispatch`];
-    /// изменение состояния (`SetState`) — через
+    /// Клик по элементу (`Click`) вызывается через проверку формы/disabled
+    /// (`WindowState::dispatch_checked`); изменение состояния (`SetState`) — через
     /// [`Component::inject_state`](light_vdom::component::Component::inject_state),
     /// восстановление значений из `.light/state.json` (команда `SAVE_STATE`)
     /// пишет файл состояния в UI-потоке. Результат обработки (`Click`/
@@ -54,7 +64,11 @@ impl App {
                 //    для авто-позиционных ключей (`.0.1`) при runtime-шаблоне,
                 //    где позиции могли сдвинуться после hot-reload.
                 let event = DomEvent::Click;
-                let handled = window.component.dispatch(&key, event.clone())
+                // PHASE5-03: клик через DevTools обязан вести себя как настоящий клик —
+                // проверка disabled + отправки формы (handle_submit) до диспетчеризации.
+                // `dispatch_checked` (WindowState) делает обе проверки и затем вызывает
+                // `component.dispatch`; прямой `component.dispatch` их обходил.
+                let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
                     || window.dispatch_custom_event(&key, &event);
                 if handled {
@@ -486,6 +500,95 @@ impl App {
                 }
                 let _ = response_tx.send(handled);
             }
+            crate::devtools::DevToolsCommand::Dblclick { key, response_tx } => {
+                // ТЗ PHASE5-01: двойной клик — та же цепочка доставки, что у
+                // `MoveEnter`/`MoveLeave`: `dispatch` → `dispatch_vmodel` →
+                // `dispatch_custom_event` → `invoke_handler`.
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Dblclick;
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mousedown {
+                key,
+                button,
+                response_tx,
+            } => {
+                // ТЗ PHASE5-01: нажатие кнопки мыши (те же шаги, что у
+                // `MoveEnter`/`MoveLeave`).
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Mousedown(button);
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mouseup {
+                key,
+                button,
+                response_tx,
+            } => {
+                // ТЗ PHASE5-01: отпускание кнопки мыши (симметрично
+                // `Mousedown`).
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let event = DomEvent::Mouseup(button);
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            crate::devtools::DevToolsCommand::Mousemove { key, response_tx } => {
+                // ТЗ PHASE5-01: движение курсора. Координаты — центр узла из
+                // раскладки (`Event::Mousemove` относителен узла); узел не в
+                // раскладке → `(0.0, 0.0)`, событие всё равно доставляется.
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let (x, y) = window
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.node(&key))
+                    .map(|n| (n.rect.w / 2.0, n.rect.h / 2.0))
+                    .unwrap_or((0.0, 0.0));
+                let event = DomEvent::Mousemove { x, y };
+                let handled = window.component.dispatch(&key, event.clone())
+                    || window.component.dispatch_vmodel(&key, &event)
+                    || window.dispatch_custom_event(&key, &event)
+                    || window.component.invoke_handler(&key, event.clone());
+                if handled {
+                    window.invalidate();
+                }
+                let _ = response_tx.send(handled);
+            }
+            // ТЗ PHASE3-04: Shutdown — реальное завершение приложения происходит
+            // в `window/events.rs` (`event_loop.exit()`), до попадания сюда.
+            // Эта ветка защитная (no-op): если команда каким-то образом
+            // дошла до обработчика команд — ничего не делаем.
+            crate::devtools::DevToolsCommand::Shutdown => {}
         }
     }
 }

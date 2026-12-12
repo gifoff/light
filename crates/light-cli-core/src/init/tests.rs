@@ -359,6 +359,30 @@ mod tests {
     }
 
     #[test]
+    fn gitignore_contains_light_dir() {
+        let root = scratch("gitignore-light");
+        let dir = root.join("my-app");
+        let options = InitOptions {
+            name: "my-app".to_string(),
+            path: Some(dir.clone()),
+            minimal: false,
+            headless: false,
+            components: Vec::new(),
+            template: None,
+        };
+        apply(&StubRunner { found: true }, &options).expect("apply");
+        let gitignore = std::fs::read_to_string(dir.join(".gitignore")).expect("read .gitignore");
+        assert!(
+            gitignore.contains(".light/"),
+            ".gitignore должен игнорировать .light/ (dev.lock, dev-instance.json): {gitignore:?}"
+        );
+        assert!(
+            gitignore.contains("target/"),
+            ".gitignore должен игнорировать target/: {gitignore:?}"
+        );
+    }
+
+    #[test]
     fn apply_fails_without_cargo_before_writing() {
         let root = scratch("apply-nocargo");
         let dir = root.join("nope");

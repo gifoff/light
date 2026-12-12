@@ -1,0 +1,18 @@
+[package]
+name = "light-fw-css"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Разбор CSS-подмножества для Light (селекторы, декларации, специфичность)"
+
+[lib]
+name = "light_css"
+
+[dependencies]
+thiserror = "2"
+
+[lints]
+workspace = true

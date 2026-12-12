@@ -586,12 +586,10 @@ fn add_from_project_dir_resolves_workspace_source() {
 
 #[test]
 fn doctor_reports_core_version_from_workspace() {
-    // Фикстура намеренно несовместима с bundled-реестром: form требует
-    // `core = "^0.17"`, а workspace-package version = 0.18.0 (caret для 0.x
-    // не пересекается). После релиза 0.19.0 (registry form → 0.18.0, ^0.18)
-    // фикстура станет самосогласованной и тест вернётся к `.success()`.
-    // Сейчас doctor честно завершается кодом 1 — проверим обе части: что версию
-    // ядра он прочитал из workspace, и что несовместимость он детектит.
+    // Фикстура самосогласована с bundled-реестром: workspace-package version
+    // = 0.21.0, а form требует `core = "^0.21"`. Проверяем обе части: что версию
+    // ядра doctor прочитал из workspace, и что совместимость form с ядром он
+    // детектит (самосогласованная фикстура → exit 0).
     let workspace = temp_copy("core-workspace");
     let app = workspace.path().join("app");
     let core_v = read_workspace_version(&fixture("core-workspace"));
@@ -607,18 +605,23 @@ fn doctor_reports_core_version_from_workspace() {
         stdout.contains(&format!("light-fw-core {core_v}")),
         "stdout должен содержать light-fw-core {core_v}, got: {stdout}"
     );
-    // 2. Несовместимость form детектится (ожидаемо для этой фикстуры).
+    // 2. Самосогласованная фикстура завершается успешно.
     assert!(
-        !output.status.success(),
-        "doctor должен вернуть exit 1 для несовместимого проекта\n{stdout}"
+        output.status.success(),
+        "doctor должен вернуть exit 0 для самосогласованного проекта\n{stdout}"
     );
+    // 3. Совместимость form детектирована: имя указано, помечено ✓ и «совместим».
     assert!(
         stdout.contains("light-fw-element-form"),
         "stdout должен упомянуть form: {stdout}"
     );
     assert!(
-        stdout.contains("несовместим") || stdout.contains("incompatible"),
-        "stdout должен содержать статус несовместимости: {stdout}"
+        stdout.contains("✓ light-fw-element-form"),
+        "stdout должен помечать form как совместимый (✓): {stdout}"
+    );
+    assert!(
+        stdout.contains("совместим"),
+        "stdout должен содержать статус совместимости: {stdout}"
     );
 }
 
@@ -1033,6 +1036,95 @@ fn devtools_move_leave_parses_key() {
     );
 }
 
+/// ТЗ PHASE5-01: clap парсит `dblclick --key` (симуляция двойного клика).
+#[test]
+fn devtools_dblclick_parses() {
+    let output = light()
+        .arg("devtools")
+        .arg("dblclick")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги dblclick должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: clap парсит `mouse-down --key --button right`.
+#[test]
+fn devtools_mouse_down_parses_button() {
+    let output = light()
+        .arg("devtools")
+        .arg("mouse-down")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--button")
+        .arg("right")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги mouse-down должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: clap парсит `mouse-move --key`.
+#[test]
+fn devtools_mouse_move_parses() {
+    let output = light()
+        .arg("devtools")
+        .arg("mouse-move")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--port")
+        .arg("19229")
+        .output()
+        .expect("run light");
+    assert!(
+        !output.status.success(),
+        "ожидался отказ из-за незапущенного app, stdout={:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Приложение не запущено"),
+        "флаги mouse-move должны пройти парсинг, got: {stderr}"
+    );
+}
+
+/// ТЗ PHASE5-01: `--button sideways` → exit 2 (clap: invalid value).
+#[test]
+fn devtools_mouse_up_invalid_button() {
+    light()
+        .arg("devtools")
+        .arg("mouse-up")
+        .arg("--key")
+        .arg("0.0")
+        .arg("--button")
+        .arg("sideways")
+        .assert()
+        .failure()
+        .code(2);
+}
+
 /// ТЗ 0.16.0: неизвестный подаргумент → clap exit 2.
 #[test]
 fn devtools_unknown_subcommand_is_clap_error() {
@@ -1096,4 +1188,54 @@ fn devtools_session_roundtrip() {
     let summary = std::fs::read_to_string(sess.join("summary.md")).expect("summary");
     assert!(summary.contains("# Agent Session Summary"));
     assert!(summary.contains("**Actions:**"));
+}
+
+/// ТЗ PHASE3-04: `light dev --stop` без запущенного экземпляра — выход с кодом
+/// 0 и сообщением «нет запущенного экземпляра light dev» (idempotent).
+#[test]
+fn dev_stop_no_instance_exits_zero() {
+    let scratch = scratch_dir("dev-stop-no-instance");
+    let output = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("нет запущенного экземпляра light dev"),
+        "не найден текст в stdout: {stdout}"
+    );
+}
+
+/// ТЗ PHASE3-04: `light dev --stop` идемпотентен: второй вызов тоже exit 0
+/// и тот же текст (ничего не создаётся/не ломается при повторном вызове).
+#[test]
+fn dev_stop_idempotent() {
+    let scratch = scratch_dir("dev-stop-idempotent");
+    for i in 0..2 {
+        let output = light()
+            .arg("dev")
+            .arg("--stop")
+            .current_dir(scratch.path())
+            .output()
+            .expect("run light");
+        assert!(
+            output.status.success(),
+            "вызов #{i}: ожидался exit 0, got {:?}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("нет запущенного экземпляра light dev"),
+            "вызов #{i}: не найден текст в stdout: {stdout}"
+        );
+    }
 }

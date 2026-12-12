@@ -1,6 +1,6 @@
 # CLI Light
 
-Версия справочника: **0.21.0** (примеры команд актуальны для `light` 0.21.0-alpha.2+;
+Версия справочника: **0.22.0** (примеры команд актуальны для `light` 0.22.0+;
 ранние примеры из 0.17.0 удалены).
 
 `light` — основной интерфейс работы с проектами Light: инициализация,
@@ -19,7 +19,7 @@ cargo install light
 Создаёт новый проект Light (`ИМЯ` — имя проекта и крейта). Флаг `--with`
 подключает компоненты (форм, валидации), `--template` — готовый showcase-шаблон,
 `--minimal` — только `Cargo.toml` и `src/main.rs`. **`--headless` (0.21.0)** —
-порождает проект без GUI: зависимость только `light-fw-core = { version = "0.21", default-features = false }`
+порождает проект без GUI: зависимость только `light-fw-core = { version = "0.22", default-features = false }`
 (без winit, без окна), `main.rs` содержит пример с `Property` + `watch` (реактивный
 счётчик, подписчик печатает новое значение). Для чистой реактивной логики.
 
@@ -39,27 +39,40 @@ light init my-headless --headless            # headless-проект (без GUI
 `dashboard`, `devtools-demo`, `multi-window`, `async-counter` лежат в `examples/`
 (запуск — через `light dev` или `cargo run -p example-…`).
 
-### `light dev [ПАКЕТ] [--agent] [--verbose] [--clean] [--preserve-state] [--no-auto-install] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
+### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--no-auto-install] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
 
-Запускает приложение с горячей перезагрузкой (HTML + `.rs`) и сохранением
+Запускает приложение с горячей перезагрузкой (HTML/CSS/PNG + `.rs`) и сохранением
 состояния через DevTools. Перед запуском автоматически проверяет наличие
 недостающих компонентов.
 
 - `--agent` — создаёт сессию для автономного тестирования UI через `light devtools`;
-- `--detach` — **фоновый запуск** (0.21.0): спавнит процесс, печатает JSON
-  `{ok, pid, devtools_port, web_port, log}` и сразу возвращает терминал — агент
-  может затем использовать `light devtools` (shot / find / click / move / move-leave / state).
-  Лог пишется в `.light/agent-sessions/dev-detach.log`. Остановка:
-  `light devtools session stop` или `taskkill /PID <pid>` (Windows) / `kill -9 <pid>` (Linux/macOS);
+- `--detach` — **фоновый запуск** (0.21.0; с 0.22.0 — с подтверждением готовности):
+  спавнит процесс, ждёт, пока тот займёт порты и запишет sidecar (до 45 с), и печатает
+  JSON `{ok, pid, devtools_port, web_port, log}` с **фактическими** портами
+  (`web_port: null` при `--no-web`). Если запуск не удался — `{"ok":false,…}`,
+  последние строки лога и код 1. Лог: `.light/agent-sessions/dev-detach.log`.
+  Остановка: `light dev --stop` (также `light devtools session stop` или
+  `taskkill /PID <pid>` (Windows) / `kill -9 <pid>` (Linux/macOS));
 - `--verbose` — подробные логи (debounce, hash-dedup, notify events);
 - `--clean` — полный сброс кэша dev-сборки перед стартом;
 - `--preserve-state` — сохранять `state.json` между всеми запусками;
 - `--no-auto-install` — не устанавливать недостающие компоненты автоматически;
 - `--no-web` — отключить Web UI DevTools (не запускать HTTP-сервер);
 - `--web-port <ПОРТ>` — порт Web UI DevTools (по умолчанию 9228); включает Web UI,
-  даже если `dev.devtools.web.enabled=false`; при занятости порта пробует следующие
-  (до +10) и печатает фактический адрес;
+  даже если `dev.devtools.web.enabled=false`. Порт фиксированный, фолбэка нет:
+  если занят — код 1 (обход: `--no-web` или другой порт);
+- `--stop` — остановить запущенный экземпляр `light dev` в текущем проекте
+  (supervisor + приложение), освободить порты 9228/9229 и выйти. Идемпотентен:
+  если ничего не запущено — «нет запущенного экземпляра light dev», код 0;
 - дополнительные аргументы (включая `--release`, `--`) передаются в `cargo run` как есть.
+
+**Один экземпляр на порт.** Запуск `light dev` останавливает предыдущий
+экземпляр (Light определяется по протоколу DevTools `PING` → `PONG`, а не по
+открытости порта) и занимает его место — выигрывает последний запуск; это
+действует и для экземпляра из другого проекта. Порты фиксированы: DevTools
+`127.0.0.1:9229`, Web UI `127.0.0.1:9228`. Если порт занят не-Light процессом —
+код 1 с PID и подсказкой (чужой процесс CLI не убивает). Если приложение не
+смогло занять DevTools-порт — код 2.
 
 ```bash
 light dev              # hot-reload
@@ -68,6 +81,7 @@ light dev --agent --detach  # фоновый запуск с сессией (JSO
 light dev --release    # debug-запуск в release-режиме
 light dev --no-web     # без Web UI (только TCP DevTools на 9229)
 light dev --web-port 8080  # Web UI на кастомном порту
+light dev --stop       # остановить запущенный экземпляр
 ```
 
 Пример вывода `--detach`:
@@ -75,6 +89,10 @@ light dev --web-port 8080  # Web UI на кастомном порту
 ```json
 {"ok":true,"pid":12345,"devtools_port":9229,"web_port":9228,"log":".light/agent-sessions/dev-detach.log"}
 ```
+
+Порты в выводе — фактические (из sidecar); при `--no-web` — `"web_port": null`.
+Если фоновый запуск не удался (порт занят, ошибка сборки), выводится
+`{"ok":false,…}` с хвостом лога и код возврата 1.
 
 ### `light build [ПУТЬ] [-r|--release] [--no-release] [-f FEATURES] [--no-default-features] [--no-auto-install] [EXTRA...]`
 
@@ -108,7 +126,7 @@ light build --no-release # debug-сборка
 
 ```bash
 light add light-fw-element-form               # latest версия
-light add light-fw-element-form 0.21.0-alpha.2 # конкретная версия
+light add light-fw-element-form 0.22.0 # конкретная версия
 light add light-widget-datepicker --force     # разрешить конфликт по тегам
 ```
 
@@ -218,7 +236,7 @@ light search light-fw --json       # JSON для скриптов
 > **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
 > pre-release. Alpha-компоненты подключаются через `light init`
 > (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
-> Показ pre-release в search/add — флаг `--pre`, цель 0.22.0.
+> Показ pre-release в search/add — флаг `--pre`, цель 0.23.0.
 
 ### `light vendor [ПУТЬ] [--dry-run] [--offline]`
 
@@ -248,11 +266,15 @@ light search light-fw --json       # JSON для скриптов
 | `light devtools click --key 0.0.0` | Клик |
 | `light devtools move --key tip_trigger` | Триггер `@mouseenter` (0.21.0: работает в runtime-режиме) |
 | `light devtools move-leave --key tip_trigger` | Триггер `@mouseleave` (убирает тупик) |
+| `light devtools dblclick --key <key>` | Двойной клик (`@dblclick`) |
+| `light devtools mouse-down --key <key> [--button left\|right\|middle]` | Нажатие кнопки мыши (`@mousedown`) |
+| `light devtools mouse-up --key <key> [--button left\|right\|middle]` | Отпускание кнопки мыши (`@mouseup`) |
+| `light devtools mouse-move --key <key>` | Движение курсора над узлом (`@mousemove`, координаты — центр узла) |
 | `light devtools type --key 0.0.1 "Hello"` | Ввод текста |
 | `light devtools key --key 0.0.1 Enter` | Клавиша (Enter/Tab/Escape) |
 | `light devtools shot --path shots` | Скриншот → PNG (без `--path` — base64 на stdout) |
 | `light devtools session start` | Начать запись сессии |
-| `light devtools session stop` | Завершить сессию, генерировать summary.md |
+| `light devtools session stop` | Завершить сессию и записать summary.md; также останавливает запущенный экземпляр `light dev` (best-effort) |
 
 Все подкоманды принимают `--port` (по умолчанию 9229) и `--json` (машино-читаемый вывод).
 
@@ -277,4 +299,5 @@ light search light-fw --json       # JSON для скриптов
 | Код | Значение |
 |---|---|
 | 0 | Успех |
-| 1 | Ошибка (напр., отказ от установки компонентов) |
+| 1 | Ошибка (напр., отказ от установки компонентов, занятый порт 9228/9229) |
+| 2 | `light dev`: приложение не смогло занять порт DevTools 9229 |

@@ -286,7 +286,7 @@ impl CustomElement for ToastContainer {
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 const TOAST_CONTAINER: CustomElementFactory = CustomElementFactory {
     tag: "toast-container",
-    core_version_req: "^0.21",
+    core_version_req: "^0.22",
     crate_name: "light-fw-ui",
     provides: &["toast-container"],
     factory: || Box::new(ToastContainer),

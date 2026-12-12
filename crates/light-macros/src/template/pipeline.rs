@@ -10,6 +10,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, ItemStruct};
 
+use super::css::build_stylesheet;
 use super::methods::{BuiltMethods, build_methods};
 use super::parser::Generator;
 use super::parser::{load_nodes, normalize_src};
@@ -92,6 +93,9 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     let full_path = manifest_dir.join(&relative);
     let mut stack = Vec::new();
     let loaded = load_nodes(&full_path, &mut stack)?;
+    // CSS-каскад: все `<style>` и `<link rel="stylesheet">` блоки (в порядке
+    // документа) объединяются в один stylesheet (см. `css::build_stylesheet`).
+    let (stylesheet, rule_origins) = build_stylesheet(&loaded.styles)?;
 
     // Кастомные теги текущего пакета: `[package.metadata.light.provides.elements]`.
     // Читается *умершим* манифестом (см. `crate::provides`): если `Cargo.toml`
@@ -134,6 +138,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     // в процессе генерации он накапливает `arms`, `scopes`, обработчики и т. д.).
     let mut generator = Generator {
         custom_tags,
+        stylesheet,
+        rule_origins,
         ..Default::default()
     };
     if let Some(element) = &window {
@@ -149,7 +155,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         field_validators,
         form_validators,
         click_handlers,
-        mouse_handlers,
+        event_handlers,
         vmodel_bindings,
         ..
     } = generator;
@@ -188,13 +194,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
     //      использует имя как ключ узла, если явный `key` не задан:
     //      `@click="increment"` → runtime key "increment") и по КЛЮЧУ узла
     //      (явный `key="inc_btn"` — DevTools шлёт свой ключ).
-    //   2. `@mouseenter`/`@mouseleave` (0.21.0) — одна форма на каждый вариант
-    //      события: runtime-парсер кладёт имена обоих обработчиков в отдельные
-    //      атрибуты узла `data-event-enter`/`data-event-leave`, ветка проверяет
-    //      соответствие варианта события и атрибуту и вызывает метод. Это
-    //      обходит двойственность «ключ узла = имя первого мышиного атрибута»:
-    //      оба обработчика вызываются независимо от ключа, по СВОИМ атрибутам
-    //      (см. баг 6-го раунда E2E: общий `data-event` читался только первый).
+    //   2. Все не-click события (0.22.0) — одна форма на каждый обработчик:
+    //      runtime-парсер кладёт имя каждого обработчика в отдельный атрибут
+    //      узла `data-event-<event>`, ветка проверяет соответствие варианта
+    //      события и атрибуту и вызывает метод. Это обходит двойственность
+    //      «ключ узла = имя первого обработчика»: все обработчики вызываются
+    //      независимо от ключа, по СВОИМ атрибутам (см. баг 6-го раунда E2E:
+    //      общий `data-event` читался только первый).
     //
     // `#call` возвращается из `handler_call` в двух формах:
     //   - аргументные  → полновесный вызов  `self.open('settings')`;
@@ -221,7 +227,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
         &field_fields,
         &arms,
         &click_handlers,
-        &mouse_handlers,
+        &event_handlers,
         &vmodel_bindings,
         &field_validators,
         &form_validators,
@@ -240,11 +246,17 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 self
             }
 
-            fn render(&self) -> ::light_fw::vdom::VElement {
-                #runtime_render_check
+            fn render_static(&self) -> ::light_fw::vdom::VElement {
+                // Статическое дерево, сгенерированное на этапе компиляции
+                // (`#[template]`): без проверки шаблона на диске.
                 let mut __children = ::std::vec::Vec::new();
                 #(#pushes)*
                 #render_body
+            }
+
+            fn render(&self) -> ::light_fw::vdom::VElement {
+                #runtime_render_check
+                self.render_static()
             }
 
             fn dispatch(&self, __key: &str, __event: ::light_fw::vdom::Event) -> bool {
@@ -255,13 +267,22 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> 
                 let mut __handled = false;
                 #(#arms)*
                 if !__handled && ::light_fw::FEATURE_RUNTIME_TEMPLATES {
-                    // 1. @click handlers по имени (runtime-дерево дотягивается
-                    //    до обработчика по имени).
-                    // 2. v-model writeback: runtime-дерево использует
-                    //    позиционные ключи, отличные от статических — ищем
-                    //    узел по ключу, читаем data-v-model, применяем сеттер.
-                    __handled = self.dispatch_by_name(__key, __event.clone())
-                        || self.dispatch_vmodel(__key, &__event);
+                    // v-model — отдельный механизм: не «поглощается» обработчиком,
+                    // оба шага выполняются всегда (у dispatch_vmodel свой фильтр события).
+                    // Как в static/DOM: значение модели обновляется до вызова
+                    // обработчика — `@click` видит новое значение (D4, 0.22.0).
+                    let by_model = self.dispatch_vmodel(__key, &__event);
+                    // Click — по имени обработчика (`dispatch_by_name` сам зовёт
+                    // `invoke_handler` для click-веток). Остальные события —
+                    // напрямую через `invoke_handler`: статические ветки
+                    // сравнивают ключи статического дерева ("0.1"), а
+                    // runtime-дерево нумерует иначе (".0.1").
+                    let by_handler = if ::std::matches!(&__event, ::light_fw::vdom::Event::Click) {
+                        self.dispatch_by_name(__key, __event.clone())
+                    } else {
+                        self.invoke_handler(__key, __event.clone())
+                    };
+                    __handled = by_handler || by_model;
                 }
                 __handled
             }

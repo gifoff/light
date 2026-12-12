@@ -1,14 +1,16 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use light_css::{ElementView, Stylesheet};
+
 use crate::{
     component::Component,
     plugins,
     vdom::{NodeKind, Size, VElement, intern_key},
 };
 
-use super::fields::{child_key, render_segments};
-use super::parse::build_element;
+use super::fields::{ROOT_KEY, child_key, render_segments};
+use super::parse::{build_element, eval_v_if};
 use super::style::attr_value;
 
 /// Внутренний: реестр экземпляров кастомных элементов.
@@ -39,12 +41,47 @@ pub fn drain_custom_instances() -> HashMap<String, Box<dyn plugins::CustomElemen
     INSTANCES.with_borrow_mut(std::mem::take)
 }
 
+/// Внутренний: общая финализация кастомного элемента для обоих путей
+/// (runtime-шаблоны и сгенерированный `#[template]`).
+///
+/// Плагин возвращает произвольное поддерево: перекрашиваем корень в
+/// `Custom(tag)`, ядро узнаёт, что это чужой элемент, и layout/paint/diff
+/// обрабатывают его как атомарное целое. Дочерние узлы остаются в поддереве —
+/// layout развернёт их как у обычного контейнера. Если плагин вернул лист
+/// (Text/Button и т. п.), оборачиваем его в `Column`, чтобы Custom
+/// гарантированно оставался контейнером. Экземпляр сохраняем по ключу
+/// родительского узла, чтобы окно могло доставить ему события через
+/// `on_event` (Этап 5).
+pub(crate) fn finish_custom_render(
+    instance: Box<dyn plugins::CustomElement>,
+    mut rendered: VElement,
+    tag: &'static str,
+    key: &str,
+) -> VElement {
+    if !matches!(
+        rendered.kind,
+        NodeKind::Column
+            | NodeKind::Row
+            | NodeKind::TitleBar
+            | NodeKind::Window
+            | NodeKind::Custom(_)
+    ) {
+        let col = VElement::container(intern_key(ROOT_KEY), NodeKind::Column, vec![rendered]);
+        rendered = col;
+    }
+    rendered.kind = NodeKind::Custom(tag);
+    store_custom_instance(key, instance);
+    rendered
+}
+
 /// Строит список дочерних узлов.
-pub(crate) fn build_children<C: Component + ?Sized>(
-    nodes: &[light_fw_html::Node],
+pub(crate) fn build_children<'a, C: Component + ?Sized>(
+    nodes: &'a [light_fw_html::Node],
     base: &str,
     parent_kind: &NodeKind,
     component: &C,
+    stylesheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<Vec<VElement>> {
     let mut out = Vec::with_capacity(nodes.len());
     let mut index = 0usize;
@@ -73,6 +110,12 @@ pub(crate) fn build_children<C: Component + ?Sized>(
                 out.push(text);
             }
             light_fw_html::Node::Element(element) => {
+                // CSS-блоки не рендерятся как узлы (0.22.0): пропускаем их без
+                // потребления индекса — ключи обязаны совпадать со статическим
+                // деревом (макрос убирает их из списка до присвоения ключей).
+                if element.name == "style" || element.name == "link" {
+                    continue;
+                }
                 let positional = child_key(base, index);
                 // Ключ узла для диспетчеризации: явный `key` (литерал) имеет
                 // приоритет; если его нет, берётся нормализованное имя
@@ -83,24 +126,49 @@ pub(crate) fn build_children<C: Component + ?Sized>(
                 let explicit_key = attr_value(&element.attrs, "key")
                     .map(str::trim)
                     .filter(|k| !k.is_empty() && !k.starts_with(':'));
-                // Имя обработчика для ключа: `@click` либо `@mouseenter` (0.21.0:
-                // чисто-мышиные шаблоны — tooltip при наведении, без единого клика —
-                // тоже обязаны иметь рабочее runtime-имя, иначе DevTools move/move-leave
-                // не найдёт узел). Нормализация общая (см. [`normalize_click`]).
-                let event_name = attr_value(&element.attrs, "@click")
-                    .or_else(|| attr_value(&element.attrs, "@mouseenter"))
+                // Имя обработчика для ключа узла: `@click` → `@dblclick` → `@mousedown` →
+                // `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` →
+                // `@keyup`. `@click` остаётся первым (совместимость с 0.20/0.21), остальные
+                // добавлены 0.22.0: иначе `find` отдаёт безымянный `.0.1`, и
+                // `invoke_handler` не дотянется до обработчика по имени. Узел с
+                // `@mouseenter` и новым событием меняет ключ — намеренно, см. §0/CHANGELOG.
+                const KEY_EVENT_ATTRS: [&str; 9] = [
+                    "@click",
+                    "@dblclick",
+                    "@mousedown",
+                    "@mouseup",
+                    "@mouseenter",
+                    "@mouseleave",
+                    "@mousemove",
+                    "@keydown",
+                    "@keyup",
+                ];
+                let event_name = KEY_EVENT_ATTRS
+                    .iter()
+                    .find_map(|attr| attr_value(&element.attrs, attr))
                     .map(normalize_click);
                 let key = explicit_key
                     .or(event_name.as_deref().filter(|n| !n.is_empty()))
                     .unwrap_or(&positional);
-                match build_element(element, key, None, component) {
+                // Здесь НЕ делаем `ancestors.push(...)` намеренно: при матчинге
+                // CSS-селекторов элемент должен видеть в `ancestors` только
+                // своих предков, а не себя (иначе комбинатор «дочь» сломается).
+                // Добавление элемента в цепочку предков для его собственных
+                // детей происходит внутри [`build_element`] (для контейнеров).
+                let child = build_element(element, key, None, component, stylesheet, ancestors);
+                match child {
                     Some(child) => out.push(child),
                     // `v-if="..."` с ложным условием — узел «скрываем»
                     // легитимно: пропускаем только его, не прерывая остаток
-                    // списка и не откатывая всё дерево в fallback. Настоящая
-                    // ошибка разбора (узел без v-if) по-прежнему откатывает
-                    // runtime-рендер на статическое дерево (return None).
-                    None if attr_value(&element.attrs, "v-if").is_some() => {}
+                    // списка и не откатывая всё дерево в fallback. ВАЖНО:
+                    // наличие атрибута `v-if` само по себе ничего не значит —
+                    // `build_element` вернул `None` и при `parse_fail` (например,
+                    // сложный `@`-обработчик без `key`, §1.4). Поэтому условие
+                    // перепроверяется: `None` при истинном `v-if` — ошибка
+                    // разбора, её обязан поймать `None => return None`
+                    // (fallback на static), иначе узел молча исчезает из окна.
+                    None if attr_value(&element.attrs, "v-if")
+                        .is_some_and(|cond| !eval_v_if(component, cond)) => {}
                     None => return None,
                 };
             }
@@ -110,7 +178,8 @@ pub(crate) fn build_children<C: Component + ?Sized>(
     Some(out)
 }
 
-/// Имя обработчика события (`@click`/`@mouseenter`) для диспетчеризации по имени.
+/// Имя обработчика события (`@click`, `@dblclick`, …) для диспетчеризации по
+/// имени и для выбора ключа узла в runtime-дереве.
 ///
 /// Убирает скобки вызова (`"increment()"` → `"increment"`), пробельные
 /// символы вокруг и ведущее `this.` — генерируемый макросом

@@ -4,9 +4,11 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
-use super::attrs::{dynamic_value, style_token};
+use super::attrs::dynamic_value;
+use super::css::StaticElement;
 use super::keys::KeyExpr;
 use super::parser::Generator;
+use super::style::style_token;
 use super::tokens::{setter_expr, text_segments};
 use super::validation::{attr_value, validate_attrs};
 use super::window::{asset_path, parse_bool, path_literal, png_dimensions};
@@ -78,7 +80,9 @@ impl Generator {
         } else {
             quote!(::light_fw::vdom::NodeKind::Column)
         };
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, default_font, self.visible_token(element)?)?;
         let key = key.token();
         self.push_events(element, &key)?;
@@ -97,7 +101,9 @@ impl Generator {
     ) -> syn::Result<TokenStream> {
         validate_attrs(&element.attrs, &["v-if", "v-else-if", "v-else", "v-for"])?;
         let meta = self.node_meta(element)?;
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, None, self.visible_token(element)?)?;
         let key = key.token();
         self.push_events(element, &key)?;
@@ -224,7 +230,9 @@ impl Generator {
             },
         };
 
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let style = style_token(self, element, None, self.visible_token(element)?)?;
         let meta = self.node_meta(element)?;
         let key = key.token();
@@ -348,6 +356,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         // Регистрируются только простые пути (без точек): сеттер `set_<поле>`
@@ -418,15 +429,25 @@ impl Generator {
         let disabled = self.disabled_token(element)?;
 
         let key = key.token();
-        let mut branches = self.event_branches(element)?;
+        let mut branches = Vec::new();
+        // v-model пишется ДО пользовательского обработчика и не блокирует его.
         branches.push(quote! {
             if let ::light_fw::vdom::Event::Click = &__event {
-                #write; return true;
+                #write;
+            }
+        });
+        branches.extend(self.event_branches(element)?);
+        branches.push(quote! {
+            if let ::light_fw::vdom::Event::Click = &__event {
+                return true;
             }
         });
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         // Записываем имя поля без вложенных путей (только простые идентификаторы),

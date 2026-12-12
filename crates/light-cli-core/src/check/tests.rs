@@ -395,8 +395,41 @@ mod tests {
         // до фикса `light check --strict` на стандартных шаблонах
         // (counter/todo/calculator) давал «неизвестный тег titlebar».
         assert!(is_standard_tag("titlebar"));
+        // Ядро 0.22.0: CSS (`<style>`, `<link>`) и конструкции шаблона
+        // (`<include>`, `<template>`) поддерживаются ядром без компонента.
+        // До фикса `light dev`/`light check` объявляли их «неизвестным тегом»,
+        // и `light dev` не стартовал для валидных шаблонов с CSS.
+        assert!(is_standard_tag("link"));
+        assert!(is_standard_tag("style"));
+        assert!(is_standard_tag("include"));
+        assert!(is_standard_tag("template"));
         // А вот эти действительно требуют компонента — стандартными не являются.
         assert!(!is_standard_tag("datepicker"));
         assert!(!is_standard_tag("chart"));
+    }
+
+    // Регрессия 0.22.0: шаблон с `<style>`, `<link>`, `<include>`, `<template>`
+    // не попадает в `unknown` (они — ядро, а не внешний компонент). До фикса
+    // эти теги классифицировались как «неизвестные», и `light dev` завершался
+    // с кодом 1.
+    #[test]
+    fn check_compare_core_css_and_template_tags_are_not_unknown() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("div".into(), 1);
+        used.insert("style".into(), 1);
+        used.insert("link".into(), 1);
+        used.insert("include".into(), 1);
+        used.insert("template".into(), 1);
+        let installed: Vec<ComponentInfo> = Vec::new();
+        let report = compare_tags(&used, &installed);
+        assert!(report.installed.is_empty());
+        assert!(report.available.is_empty());
+        assert!(
+            report.unknown.is_empty(),
+            "ядро не должно попадать в unknown"
+        );
+        assert!(report.unused.is_empty());
+        assert!(report.conflicts.is_empty());
+        assert!(!report.has_problems());
     }
 }

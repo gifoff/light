@@ -8,7 +8,9 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use light_fw_cli_core::check::{build_check_report, ensure_components_present, parse_yn};
-use light_fw_cli_core::dev::{parse_dev_command, run as run_dev};
+use light_fw_cli_core::dev::{
+    DEVTOOLS_PORT, DevInstance, StopOutcome, parse_dev_command, run_with_instance,
+};
 use light_fw_devtools_web::{config, server};
 
 /// Аргументы подкоманды `dev`.
@@ -55,10 +57,13 @@ pub struct DevArgs {
     /// (супервизор + приложение + web UI) через `std::process::Command`,
     /// печатает его PID и порты DevTools в stdout и сразу возвращает управление
     /// терминалу (exit 0). AI-агентам больше не нужен PowerShell/Start-Process.
-    /// Остановка: `light devtools session stop` (через TCP 9229) или `taskkill
-    /// /PID <pid>` на Windows.
+    /// Остановка: `light dev --stop` (также работает `light devtools session
+    /// stop` или `taskkill /PID <pid>` на Windows).
     #[arg(long, default_value_t = false)]
     pub detach: bool,
+    /// Остановить запущенный экземпляр light dev в текущем проекте и выйти.
+    #[arg(long, default_value_t = false)]
+    pub stop: bool,
     /// Дополнительные флаги cargo (включая `--`, если нужно передать аргументы
     /// самому приложению). Пример: `--release`.
     #[arg(trailing_var_arg = true)]
@@ -67,8 +72,14 @@ pub struct DevArgs {
 
 /// Точка входа подкоманды `light dev`.
 pub fn run(args: DevArgs) -> anyhow::Result<i32> {
-    // Автоматическая проверка компонентов перед запуском.
     let project_root = Path::new(".").to_path_buf();
+    // ТЗ PHASE3-04: `--stop` — останавливаем запущенный экземпляр `light dev`
+    // в текущем проекте и выходим. Проверяем ДО auto-check, чтобы не ставить
+    // компоненты, если задача — просто остановить.
+    if args.stop {
+        return stop_dev(&project_root);
+    }
+    // Автоматическая проверка компонентов перед запуском.
     if project_root.join("Cargo.toml").exists() {
         let install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
             // ТЗ 0.17.2: автоподгрузка явно уважает дефолтные фичи `light-fw`
@@ -241,34 +252,72 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             .unwrap_or_default(),
         parsed.extra_cargo_args.join(" "),
     );
+    // ТЗ PHASE3-04: единственный экземпляр `light dev` на проект. Захватываем
+    // lock + sidecar ДО Web UI: если предыдущий экземпляр есть — останавливаем
+    // его; если порт DevTools занят чужим процессом — выходим с ошибкой
+    // (порты не подбираются, чужое не убиваем).
+    let cfg_json = std::fs::read_to_string("light.config.json").unwrap_or_default();
+    let web_cfg = config::parse(&cfg_json);
+    // ТЗ 0.18.0: приоритет: --no-web > --web-port (implies enabled) >
+    // config `dev.devtools.web.enabled:false` > default (enabled, port 9228).
+    let web_enabled = args.web_port.is_some() || web_cfg.enabled;
+    let web_port: Option<u16> = if args.no_web || !web_enabled {
+        None
+    } else {
+        Some(args.web_port.unwrap_or(web_cfg.port))
+    };
+
+    let mut instance = match DevInstance::acquire(&project_root, DEVTOOLS_PORT, web_port) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("light dev: {}", e);
+            eprintln!("light dev: остановите предыдущий экземпляр: `light dev --stop`");
+            return Ok(1);
+        }
+    };
+
     // ТЗ 0.18.0: web UI DevTools — запускаем ДО `run_dev()`, чтобы сервер был
-    // готов, когда приложение откроет TCP 9229. Приоритет: --no-web >
-    // --web-port (implies enabled) > config `dev.devtools.web.enabled:false`
-    // > default (enabled, port 9228).
+    // готов, когда приложение откроет TCP 9229.
+    // ТЗ PHASE3-04: ждём результат бинда (2 с) — порт фиксированный, без
+    // fallback'а. Сервер запускаем всегда (кроме `--no-web`), даже если в
+    // конфиге `enabled: false` — он сам сообщит `BindOutcome::Disabled`.
     let web = if !args.no_web {
-        let cfg_json = std::fs::read_to_string("light.config.json").unwrap_or_default();
-        let web_cfg = config::parse(&cfg_json);
-        let effective_enabled = args.web_port.is_some() || web_cfg.enabled;
-        if effective_enabled {
-            let opts = server::ServeOptions {
-                config: light_fw_devtools_web::config::WebConfig {
-                    enabled: true,
-                    port: args.web_port.unwrap_or(web_cfg.port),
-                },
-                devtools_port: 9229,
-            };
-            Some(server::serve(opts, args.web_port))
-        } else {
-            eprintln!("light dev: web UI DevTools disabled (config)");
-            None
+        let opts = server::ServeOptions {
+            config: light_fw_devtools_web::config::WebConfig {
+                enabled: web_enabled,
+                port: args.web_port.unwrap_or(web_cfg.port),
+            },
+            devtools_port: DEVTOOLS_PORT,
+        };
+        Some(server::serve(opts, args.web_port))
+    } else {
+        None
+    };
+    let web_port_effective = if let Some(w) = &web {
+        match w.wait_bound(std::time::Duration::from_secs(2)) {
+            Some(server::BindOutcome::Bound(p)) => Some(p),
+            Some(server::BindOutcome::Disabled) => None,
+            Some(server::BindOutcome::Failed(msg)) => {
+                let p = args.web_port.unwrap_or(web_cfg.port);
+                eprintln!("light dev: web UI порт {p} занят: {msg}");
+                eprintln!("light dev: освободите порт, укажите --web-port <p> или --no-web");
+                return Ok(1);
+            }
+            None => {
+                eprintln!("light dev: web UI не стартовал за 2 с — продолжаю без Web UI");
+                None
+            }
         }
     } else {
         None
     };
+    // ТЗ PHASE3-04: фиксируем готовность (и фактический web-порт) в sidecar.
+    if let Err(e) = instance.mark_ready(web_port_effective) {
+        eprintln!("light dev: не удалось записать ready в sidecar: {e}");
+    }
 
-    // `run_dev` возвращает `io::Result` (ядро CLI не тянет anyhow); здесь, в
-    // бинарном слое, переводим в anyhow.
-    let code = match run_dev(&parsed) {
+    // Ядро CLI не тянет anyhow; здесь, в бинарном слое, переводим в anyhow.
+    let code = match run_with_instance(&parsed, &mut instance) {
         Ok(code) => code,
         Err(e) => return Err(anyhow::anyhow!("{e}")),
     };
@@ -277,8 +326,67 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     if let Some(w) = web {
         w.stop();
     }
+    // ТЗ PHASE3-04: удаляем sidecar и отпускаем lock (через Drop).
+    drop(instance);
 
     Ok(code)
+}
+
+/// ТЗ PHASE3-04: `light dev --stop` — останавливает запущенный экземпляр
+/// `light dev` в текущем проекте и выходит.
+///
+/// Порядок:
+/// 1. активная agent-сессия → `stop_session` (summary.md), best effort;
+/// 2. [`light_fw_cli_core::dev::instance::stop`] (lock + sidecar + порт);
+/// 3. `NoInstance` → «нет запущенного экземпляра light dev», exit 0;
+/// 4. `Stopped` → «остановлен supervisor <pid>, app <pid>; порты 9228/9229
+///    свободны», exit 0;
+/// 5. `Err` → eprintln + exit 1.
+fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
+    // 1) Активная agent-сессия: останавливаем (best effort, summary.md).
+    if let Some(id) = light_fw_cli_core::session::active_session_id(project_root) {
+        match light_fw_cli_core::session::stop_session(project_root, &id) {
+            Ok(summary) => {
+                println!(
+                    "Session stopped. Summary: {:?}",
+                    summary.strip_prefix(project_root).unwrap_or(&summary)
+                );
+            }
+            Err(e) => eprintln!("light dev: не удалось остановить agent-сессию: {e}"),
+        }
+    }
+
+    // 2) Останавливаем экземпляр (sidecar + порт DevTools).
+    let outcome = match light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("light dev: {}", e);
+            return Ok(1);
+        }
+    };
+
+    // 3) / 4)
+    match outcome {
+        StopOutcome::NoInstance => {
+            println!("нет запущенного экземпляра light dev");
+            Ok(0)
+        }
+        StopOutcome::Stopped {
+            supervisor_pid,
+            app_pid,
+        } => {
+            println!(
+                "остановлен supervisor {}, app {}; порты 9228/9229 свободны",
+                supervisor_pid
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+                app_pid
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".to_owned()),
+            );
+            Ok(0)
+        }
+    }
 }
 
 /// ТЗ 0.21.0: фоновый запуск `light dev --detach`.
@@ -376,34 +484,94 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     let pid = child.id();
 
-    // Не ждём дочернего: агент должен получить управление терминалом сразу.
-    // Дочерний переживёт родителя (не привязан к его жизненному циклу).
-    drop(child);
+    // ТЗ PHASE3-04: честный статус фоновых запусков. Опрашиваем sidecar
+    // `.light/dev-instance.json` каждые 100 мс (таймаут 45 с):
+    // - успех: `supervisor_pid == child.id() && ready == true` (дочерний сам
+    //   занял порты и пометил готовность);
+    // - провал: дочерний завершился (код доступен) или таймаут.
+    // Фиксированной паузы 500 мс больше нет.
+    let sidecar_path = project_root.join(".light").join("dev-instance.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    let mut sidecar_data: Option<serde_json::Value> = None;
+    loop {
+        // Ребёнок завершился — проверяем, не было ли успеха раньше.
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("light dev: --detach: ошибка try_wait: {e}");
+                break;
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(&sidecar_path)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let sup = v.get("supervisor_pid").and_then(|p| p.as_u64());
+            let ready = v.get("ready").and_then(|b| b.as_bool());
+            if sup == Some(u64::from(pid)) && ready == Some(true) {
+                sidecar_data = Some(v);
+                break;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 
-    // Вывод для агента: JSON с PID, портом DevTools, портом web UI, путём к логу.
-    // Это stdout (по ТЗ), stderr остаётся пустым (мы уже ничего там не печатали
-    // после eprintln выше — тот ушёл в TTY родителя).
-    println!(
-        "{{\"ok\":true,\"pid\":{},\"devtools_port\":9229,\"web_port\":{},\"log\":\"{}\"}}",
-        pid,
-        args.web_port.unwrap_or(9228),
-        log_path.display()
-    );
-    println!("PID: {pid}");
-    println!("DevTools port: 9229");
-    println!(
-        "Web UI: http://127.0.0.1:{}/",
-        args.web_port.unwrap_or(9228)
-    );
-    println!("Log: {}", log_path.display());
-    println!("Остановка: light devtools session stop   (или taskkill /PID {pid} на Windows)");
-    // Короткая пауза (500 мс): дочерний успевает создать сессию/сервер и
-    // занять порты; иначе первая команда агента (`light devtools shot`) может
-    // не застать сервер. Терминал возвращается сразу — это не блокирует.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    std::process::exit(0);
+    if let Some(v) = sidecar_data {
+        // Вывод для агента: JSON с PID и фактическими портами (из sidecar).
+        // Это stdout (по ТЗ), stderr остаётся пустым (мы уже ничего там не
+        // печатали после eprintln выше — тот ушёл в TTY родителя).
+        let devtools_port = v
+            .get("devtools_port")
+            .and_then(|p| p.as_u64())
+            .unwrap_or(DEVTOOLS_PORT as u64);
+        let web_port = v.get("web_port").and_then(|p| p.as_u64());
+        // JSON собираем через serde_json: `log_path.display()` на Windows даёт
+        // путь со обратными косыми чертами — вложенные в raw-строку они стали бы
+        // невалидными JSON-экранировками (`\.`, `\a`) и сломали бы парсер.
+        let out = serde_json::json!({
+            "ok": true,
+            "pid": pid,
+            "devtools_port": devtools_port,
+            "web_port": web_port,
+            "log": log_path.display().to_string(),
+        });
+        if let Ok(s) = serde_json::to_string(&out) {
+            println!("{s}");
+        }
+        println!("PID: {pid}");
+        println!("DevTools port: {devtools_port}");
+        match web_port {
+            Some(p) => println!("Web UI: http://127.0.0.1:{p}/"),
+            None => println!("Web UI: disabled"),
+        }
+        println!("Log: {}", log_path.display());
+        println!("Остановка: light dev --stop   (также работает: light devtools session stop)");
+        // Не ждём дочернего: агент должен получить управление терминалом
+        // сразу. Дочерний переживёт родителя (не привязан к его жизненному
+        // циклу).
+        std::process::exit(0);
+    } else {
+        // Провал/таймаут: печатаем последние 20 строк лога и выходим с 1.
+        // Процесс-ребёнок не убиваем — он сам завершился или пишет в лог.
+        let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let last_20: Vec<&str> = text.lines().rev().take(20).collect();
+        for line in last_20.iter().rev() {
+            eprintln!("light dev: --detach: {line}");
+        }
+        let out = serde_json::json!({
+            "ok": false,
+            "pid": pid,
+            "log": log_path.display().to_string(),
+        });
+        if let Ok(s) = serde_json::to_string(&out) {
+            println!("{s}");
+        }
+        std::process::exit(1);
+    }
 }

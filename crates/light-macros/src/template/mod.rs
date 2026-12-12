@@ -5,6 +5,7 @@
 
 mod attrs;
 mod codegen;
+mod css;
 mod elements;
 mod forms;
 mod handlers;
@@ -13,6 +14,7 @@ mod methods;
 mod parser;
 mod pipeline;
 mod state;
+mod style;
 mod tokens;
 mod types;
 mod validation;

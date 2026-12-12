@@ -12,7 +12,11 @@ pub fn minor_version() -> String {
 }
 
 /// Содержимое `.gitignore` нового проекта.
-pub const GITIGNORE: &str = "target/\n";
+///
+/// `.light/` — служебный каталог `light dev` (lock, sidecar, agent-sessions):
+/// без него `dev.lock`/`dev-instance.json` попадут в `git status` нового
+/// проекта (ТЗ PHASE3-04).
+pub const GITIGNORE: &str = "target/\n.light/\n";
 
 /// Алиасы `cargo dev` / `cargo prod`: отладочный режим (DevTools) и релиз.
 pub const CARGO_CONFIG: &str =
@@ -48,7 +52,7 @@ pub const LIGHT_CONFIG: &str = r#"{
 // вручную из корневых `docs/*.md` (гейт дрейфа — в `tests.rs`):
 // - `agents-core.md` — вырезки правил из корневого `AGENTS.md`;
 // - `quickstart.md` — копия `docs/quickstart.md`;
-// - `cli.md` — копия `docs/cli.md` (актуальная, 0.21.0).
+// - `cli.md` — копия `docs/cli.md` (актуальная, 0.22.0).
 pub(crate) const AGENTS_CORE_MD: &str = include_str!("../../assets/templates/agents-core.md");
 
 pub(crate) const QUICKSTART_MD: &str = include_str!("../../assets/templates/quickstart.md");

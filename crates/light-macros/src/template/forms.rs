@@ -4,9 +4,10 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
-use super::attrs::{dynamic_value, style_token};
+use super::attrs::dynamic_value;
 use super::keys::KeyExpr;
 use super::parser::Generator;
+use super::style::style_token;
 use super::tokens::{setter_expr, text_segments};
 use super::validation::{attr_value, validate_attrs};
 use light_fw_html::{Element, Node};
@@ -57,15 +58,25 @@ impl Generator {
         let disabled = self.disabled_token(element)?;
 
         let key = key.token();
-        let mut branches = self.event_branches(element)?;
+        let mut branches = Vec::new();
+        // v-model пишется ДО пользовательского обработчика и не блокирует его.
         branches.push(quote! {
             if let ::light_fw::vdom::Event::Click = &__event {
-                #write; return true;
+                #write;
+            }
+        });
+        branches.extend(self.event_branches(element)?);
+        branches.push(quote! {
+            if let ::light_fw::vdom::Event::Click = &__event {
+                return true;
             }
         });
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         let model_root = model.split('.').next().unwrap_or(model).to_string();
@@ -164,6 +175,9 @@ impl Generator {
         self.arms.push(quote! {
             if __key == #key { #(#branches)* }
         });
+        // Runtime-обработчики элемента (click_handlers + event_handlers) —
+        // без статического арма с `__handled = true` (см. push_runtime_handlers).
+        self.push_runtime_handlers(element, &key)?;
 
         // Регистрация v-model для runtime-writeback (dispatch_vmodel).
         let model_root = model.split('.').next().unwrap_or(model).to_string();

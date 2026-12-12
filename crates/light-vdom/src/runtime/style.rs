@@ -1,57 +1,72 @@
+use light_css::StylePatch;
+
 use crate::{
     component::{Component, WindowConfig},
     vdom::{
-        Align, ButtonType, Edges, Offset, Overflow, Position, RequiredIndicator, Resize, Size,
-        Style, parse_align_items, parse_bool, parse_color, parse_justify, parse_offset,
-        parse_overflow, parse_position, parse_required_indicator, parse_resize, parse_size_or_auto,
-        parse_white_space,
+        Align, ButtonType, Edges, Resize, Size, Style, parse_align_items, parse_bool, parse_color,
+        parse_justify, parse_offset, parse_overflow, parse_position, parse_required_indicator,
+        parse_resize, parse_size_or_auto, parse_white_space, style_from_patch,
     },
 };
 
 use super::parse::parse_fail;
 
 /// Внутренний: парсинг стиля из атрибутов элемента.
+///
+/// Приоритет (от низшего к высшему): значения по умолчанию → CSS-каскад
+/// (`patch`) → инлайн-атрибуты Light. CSS-патч применяется к базовому стилю
+/// через [`style_from_patch`]; затем атрибуты поверх него.
 pub(crate) fn build_style<C: Component + ?Sized>(
     tag: &str,
     attrs: &[light_fw_html::Attr],
     default_font: Option<f32>,
     _component: &C,
+    patch: Option<&StylePatch>,
 ) -> Option<Style> {
-    let mut width = Size::Auto;
-    let mut height = Size::Auto;
-    let mut min_width = None;
-    let mut min_height = None;
-    let mut max_width = None;
-    let mut max_height = None;
-    let mut flex_grow = 0.0f32;
-    let mut flex_shrink = 1.0f32;
-    let mut position = Position::Flow;
-    let mut overflow = Overflow::Visible;
+    // Базовый стиль: дефолты + базовый шрифт заголовка (`h1`–`h5`).
+    let mut style = Style {
+        font_size: default_font,
+        ..Default::default()
+    };
+    // CSS-каскад (0.22.0): применяются перед инлайн-атрибутами.
+    if let Some(patch) = patch {
+        style = style_from_patch(style, patch);
+    }
+    let mut width = style.width;
+    let mut height = style.height;
+    let mut min_width = style.min_width;
+    let mut min_height = style.min_height;
+    let mut max_width = style.max_width;
+    let mut max_height = style.max_height;
+    let mut flex_grow = style.flex_grow;
+    let mut flex_shrink = style.flex_shrink;
+    let mut position = style.position;
+    let mut overflow = None;
     let mut overflow_x = None;
     let mut overflow_y = None;
-    let mut white_space = None;
-    let mut align_x = Align::Start;
-    let mut align_y = Align::Start;
-    let mut offset_x = Offset::Px(0.0);
-    let mut offset_y = Offset::Px(0.0);
-    let mut justify_content = Align::Start;
-    let mut align_items = Align::Start;
-    let mut padding = Edges::ZERO;
-    let mut margin = Edges::ZERO;
-    let mut abs_top = 0.0f32;
-    let mut abs_right = 0.0f32;
-    let mut abs_bottom = 0.0f32;
-    let mut abs_left = 0.0f32;
-    let mut background = None;
-    let mut font_color = None;
-    let mut border_color = None;
-    let mut font_size = default_font;
-    let mut border_size = 0.0f32;
-    let mut visible = true;
-    let mut required = false;
-    let mut required_indicator = RequiredIndicator::Asterisk;
-    let mut z = 0i32;
-    let mut pointer_events = None;
+    let mut white_space = style.white_space;
+    let mut align_x = style.align_x;
+    let mut align_y = style.align_y;
+    let mut offset_x = style.offset_x;
+    let mut offset_y = style.offset_y;
+    let mut justify_content = style.justify_content;
+    let mut align_items = style.align_items;
+    let mut padding = style.padding;
+    let mut margin = style.margin;
+    let mut abs_top = style.abs_top;
+    let mut abs_right = style.abs_right;
+    let mut abs_bottom = style.abs_bottom;
+    let mut abs_left = style.abs_left;
+    let mut background = style.background;
+    let mut font_color = style.font_color;
+    let mut border_color = style.border_color;
+    let mut font_size = style.font_size;
+    let mut border_size = style.border_size;
+    let mut visible = style.visible;
+    let mut required = style.required;
+    let mut required_indicator = style.required_indicator;
+    let mut z = style.z;
+    let mut pointer_events = style.pointer_events;
 
     for attr in attrs {
         let name = attr.name.as_str();
@@ -104,7 +119,7 @@ pub(crate) fn build_style<C: Component + ?Sized>(
                 }
             }
             "position" => position = parse_position(value),
-            "overflow" => overflow = parse_overflow(value),
+            "overflow" => overflow = Some(parse_overflow(value)),
             "overflow-x" => overflow_x = Some(parse_overflow(value)),
             "overflow-y" => overflow_y = Some(parse_overflow(value)),
             "white-space" => white_space = Some(parse_white_space(value)),
@@ -172,6 +187,10 @@ pub(crate) fn build_style<C: Component + ?Sized>(
                     "none" | "false" | "0"
                 ))
             }
+            // Динамические `:id`/`:class`: атрибуты не влияют на стиль —
+            // элемент просто не матчится по соответствующему CSS-селектору
+            // (см. [`element_view`] в `css.rs`). Не ошибка.
+            ":id" | ":class" => {}
             other if other.starts_with(':') => {
                 parse_fail(tag, other, value);
                 return None;
@@ -179,8 +198,10 @@ pub(crate) fn build_style<C: Component + ?Sized>(
             _ => {}
         }
     }
-    let ox = overflow_x.unwrap_or(overflow);
-    let oy = overflow_y.unwrap_or(overflow);
+    // `overflow` (shorthand) уступает `overflow-x`/`overflow-y`; если ни те,
+    // ни другие не заданы — берём значение из стиля (CSS-каскад или дефолт).
+    let ox = overflow_x.or(overflow).unwrap_or(style.overflow_x);
+    let oy = overflow_y.or(overflow).unwrap_or(style.overflow_y);
     Some(Style {
         width,
         height,
@@ -285,15 +306,29 @@ pub(crate) fn attr_value<'a>(attrs: &'a [light_fw_html::Attr], name: &str) -> Op
 
 /// Поддерживаемые в runtime обработчики событий (`@...`-атрибуты).
 ///
-/// 0.21.0: `@mouseenter`/`@mouseleave` на контейнерах (`div`/`span`) —
-/// имена сохраняются в узле (см. [`crate::vdom::VElement`]) и доставляются
-/// через [`Component::invoke_handler`](crate::component::Component::invoke_handler);
-/// `@click` — как и раньше, по имени обработчика.
-pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 3] = ["@click", "@mouseenter", "@mouseleave"];
+/// 0.21.0: `@mouseenter`/`@mouseleave`; 0.22.0 — все события таблицы
+/// `docs/guide.md` § «События». Имена сохраняются в узле атрибутами
+/// `data-event-*` (см. `element.rs`) и доставляются через
+/// [`Component::invoke_handler`](crate::component::Component::invoke_handler);
+/// `@click` — отдельный путь (`dispatch_by_name`, ключ узла = имя обработчика).
+///
+/// `@validate` здесь **нет намеренно**: это compile-time директива формы
+/// (`record_form_validator` в `light-macros`), в runtime она не поддержана —
+/// шаблон с ней рендерится статическим деревом.
+pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 9] = [
+    "@click",
+    "@dblclick",
+    "@mousedown",
+    "@mouseup",
+    "@mouseenter",
+    "@mouseleave",
+    "@mousemove",
+    "@keydown",
+    "@keyup",
+];
 
 /// Является ли имя атрибута конструкцией, не поддерживаемой во время выполнения
-/// (директива `v-*` или обработчик, кроме простых `v-if`, `v-model` и
-/// `@click`/`@mouseenter`/`@mouseleave` — см. [`RUNTIME_EVENT_ATTRS`]).
+/// (директива `v-*` или обработчик вне [`RUNTIME_EVENT_ATTRS`]).
 ///
 /// `v-if` поддерживается в runtime с 0.21.0 (см. [`eval_v_if`](super::parse::eval_v_if)):
 /// она эвалюируется **до** попадания сюда, поэтому здесь тоже исключена.

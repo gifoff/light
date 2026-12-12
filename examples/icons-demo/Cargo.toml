@@ -1,0 +1,34 @@
+[package]
+name = "example-icons-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Icons demo: <icon> from light-fw-icons (0.22.0)"
+
+[features]
+devtools = ["light-fw/devtools"]
+dev-mode = ["light-fw/dev-mode"]
+
+[lib]
+name = "example_icons_demo"
+
+[[bin]]
+name = "icons-demo"
+path = "src/main.rs"
+
+[dependencies]
+light-fw = { workspace = true, features = ["devtools"] }
+light-fw-icons = { workspace = true }
+# linkme не нужен: distributed_slice объявлен внутри light-fw-icons,
+# демо лишь импортирует крейт (`use light_fw_icons as _;`).
+
+# Манифест light для CLI (`light build` / `light check`): `provides.elements`
+# — теги, разрешённые макросом `#[template]` в этом пакете.
+[package.metadata.light]
+core = "^0.22"
+
+[package.metadata.light.provides]
+elements = ["icon"]
+
+[lints]
+workspace = true

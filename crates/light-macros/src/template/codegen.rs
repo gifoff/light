@@ -3,19 +3,56 @@
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::Ident;
+use syn::{Ident, LitStr};
 
 use super::attrs::escape_format;
+use super::css::StaticElement;
 use super::keys::KeyExpr;
 use super::keys::{child_key, condition_token, element_directive, has_attr, parse_for, static_key};
 use super::parser::Generator;
 use super::tokens::{
-    is_plain_click_handler, is_plain_mouse_handler, normalize_click_name, normalize_mouse_name,
-    split_path, to_ident,
+    extract_attr_interpolation, is_plain_click_handler, is_plain_mouse_handler,
+    normalize_click_name, normalize_mouse_name, split_path, to_ident,
 };
 use super::validation::{attr_value, validate_a11y_attrs, validate_attrs};
 use super::window::parse_bool;
 use light_fw_html::{Element, Node, Segment};
+
+/// Атрибуты, которые **не** передаются плагину (директивы каркаса).
+///
+/// Правило обязано совпадать с `is_skipped_plugin_attr` в
+/// `light-vdom/src/runtime/parse.rs` (runtime не может вызвать этот код —
+/// список дублируется осознанно, оба места ссылаются друг на друга).
+///
+/// Передаются: обычные атрибуты, `v-model` (как имя поля для `on_event`),
+/// `:attr` (резолвится в значение поля). Не передаются: `@*` (события),
+/// `v-*` кроме `v-model`, `key`, `:id` и `:class` (CSS не применяется к корню
+/// кастомного элемента).
+fn is_skipped_plugin_attr(name: &str) -> bool {
+    name.starts_with('@')
+        || (name.starts_with("v-") && name != "v-model")
+        || name == "key"
+        || name == ":id"
+        || name == ":class"
+}
+
+/// Является ли обработчик «полным вызовом»: с непустыми аргументами
+/// (`self.open('x')`) или `::`-выражением (`Dom::window().map(...)`). В таком
+/// случае `handler_call` уже возвращает готовый вызов, и добавлять `()`
+/// сверху нельзя (метод-ссылка + `#call();` — E0615).
+fn is_full_handler_call(handler: &str) -> bool {
+    let trimmed = handler.trim();
+    let has_non_empty_args = trimmed
+        .find('(')
+        .and_then(|i| {
+            let rest = &trimmed[i..];
+            let close = rest.rfind(')')?;
+            let inner = rest[1..close].trim();
+            (!inner.is_empty()).then_some(())
+        })
+        .is_some();
+    has_non_empty_args || trimmed.contains("::")
+}
 
 impl Generator {
     /// Выражение пути с учётом локальных переменных `v-for`.
@@ -369,12 +406,13 @@ impl Generator {
     /// Кастомный элемент (плагин, ТЗ 0.19.0 Этап 4): объявлен в
     /// `[package.metadata.light.provides.elements]` текущего пакета.
     ///
-    /// Статически генерируется как контейнер `NodeKind::Custom(<тег>)`.
-    /// На самом деле контент подставляется runtime'ом в
-    /// `runtime::build_custom_element`, где фабрика (созданная через
+    /// Статически генерируется как вызов `render_custom_static`: атрибуты из
+    /// HTML (с интерполяцией `{{ field }}` и привязками `:name`) и дети
+    /// передаются ядру, а ядро вызывает `render` фабрики (созданной через
     /// `#[linkme::distributed_slice(REGISTERED_COMPONENTS)]` в `#[component]`)
-    /// вызывает `render` плагина и перекрашивает корень в `Custom(тег)`.
-    /// Атрибуты и дочерние узлы из HTML передаются плагину тем же путём.
+    /// и перекрашивает корень в `Custom(тег)` — точно так же, как в
+    /// `runtime::build_custom_element` (одна и та же финализация
+    /// `finish_custom_render`).
     ///
     /// Важно: генерирует **блок-выражение** (как `gen_container`), а не
     /// statement. Вызывающий код (`gen_push_node`) оборачивает результат в
@@ -387,14 +425,61 @@ impl Generator {
         key: &KeyExpr,
     ) -> syn::Result<TokenStream> {
         let tag_literal = element.name.clone();
+        // Атрибуты кастомного элемента (статический путь): те же правила, что
+        // в runtime-пути (`is_skipped_plugin_attr` в `light-vdom`) — набор
+        // переданных атрибутов обязан совпадать с ним, а не со списком
+        // `node_meta` (у нативных элементов свои директивы). Значения
+        // вычисляются на этапе компиляции.
+        // Если поле в `{{ field }}` не существует — компиляция упадёт:
+        // ошибка интеграции ловится на этапе компиляции (в runtime-пути
+        // `{{ … }}` остаётся как есть).
+        let mut pairs = Vec::new();
+        for attr in &element.attrs {
+            let name = attr.name.as_str();
+            if is_skipped_plugin_attr(name) {
+                continue;
+            }
+            if let Some(base) = name.strip_prefix(':') {
+                // `:name="path"` — значение берётся из поля компонента.
+                let base = base.to_owned();
+                let value = self.path_expr(&attr.value)?;
+                pairs.push(quote! {
+                    (#base, ::std::string::ToString::to_string(&(#value)))
+                });
+            } else if let Some(field) = extract_attr_interpolation(&attr.value) {
+                // `name="{{ field }}"` — интерполяция с сохранением префикса
+                // и суффикса вокруг блока (как `a{{ val }}b` → `a<val>b`).
+                let start = attr.value.find("{{").unwrap();
+                let end = attr.value.find("}}").unwrap();
+                let prefix = &attr.value[..start];
+                let suffix = &attr.value[end + 2..];
+                let value = self.path_expr(&field)?;
+                pairs.push(quote! {
+                    (#name, format!("{0}{1}{2}", #prefix, #value, #suffix))
+                });
+            } else {
+                // Литеральное значение.
+                let name = name.to_owned();
+                let value = &attr.value;
+                pairs.push(quote! {
+                    (#name, ::std::string::String::from(#value))
+                });
+            }
+        }
+        self.ancestors.push(StaticElement::from_element(element));
         let pushes = self.gen_children(&element.children, Some(key))?;
+        self.ancestors.pop();
         let key = key.token();
+        // `@click`/`@mouseenter` и т. п. на кастомном элементе работают и в
+        // статическом пути (см. `gen_container`).
+        self.push_events(element, &key)?;
         Ok(quote! {{
             let mut __children = ::std::vec::Vec::new();
             #(#pushes)*
-            ::light_fw::vdom::VElement::container(
+            ::light_fw::plugins::render_custom_static(
+                #tag_literal,
                 #key,
-                ::light_fw::vdom::NodeKind::Custom(::light_fw::vdom::intern_key(#tag_literal)),
+                ::std::vec![#(#pairs),*],
                 __children,
             )
         }})
@@ -411,6 +496,22 @@ impl Generator {
                 }
             });
         }
+        self.push_runtime_handlers(element, key)
+    }
+
+    /// Регистрирует runtime-обработчики элемента (`click_handlers` +
+    /// `event_handlers`), НЕ добавляя статических веток `dispatch`.
+    ///
+    /// Нужен и `push_events` (контейнеры/кнопки/кастомные), и генераторам
+    /// form-элементов, которые собирают ветки вручную (v-model). Отдельно от
+    /// `push_events`, потому что его арм-блок ставит `__handled = true` при
+    /// совпадении ключа — у листовых элементов это «съело» бы необработанные
+    /// события (тихая деградация).
+    pub(super) fn push_runtime_handlers(
+        &mut self,
+        element: &Element,
+        key: &TokenStream,
+    ) -> syn::Result<()> {
         // Запоминаем @click для runtime-диспетчеризации (фича `runtime-templates`):
         // имя обработчика (без скобок вызова) сопоставляется в `invoke_handler`.
         // Ключи не дедуплицируются: у двух узлов с одним и тем же именем — один
@@ -422,23 +523,130 @@ impl Generator {
             let call = self.handler_call(handler, None)?;
             self.click_handlers.push((key.clone(), (call, name)));
         }
-        // `@mouseenter`/`@mouseleave`: отдельный список (`mouse_handlers`) —
-        // мышиный обработчик без единого `@click` в шаблоне тоже обязан
-        // получать ветку `invoke_handler` (0.21.0). Имя нормализуется так же,
-        // как в `light-vdom::runtime` (атрибуты `data-event-enter`/`data-event-leave`),
-        // поэтому сопоставление с runtime-деревом точное. Дедупликация по имени:
-        // несколько узлов с одним именем — одна рабочая ветка.
-        for attr in ["@mouseenter", "@mouseleave"] {
-            if let Some(handler) = attr_value(&element.attrs, attr)
-                && is_plain_mouse_handler(handler)
-            {
-                let call = self.handler_call(handler, None)?;
-                let name = normalize_mouse_name(handler);
-                if !self.mouse_handlers.iter().any(|(n, _)| n == &name) {
-                    self.mouse_handlers.push((name, call));
-                }
-            }
+        // 0.22.0: runtime-доставка ВСЕХ событий. Для каждого обработчика — ветка
+        // `invoke_handler`, которая проверяет вариант события, находит узел по
+        // ключу (`__root.get(__handler)`) и сверяет СВОЙ `data-event-*` атрибут
+        // с именем обработчика (приём 0.21.0, обобщён).
+        self.push_event_handler(
+            element,
+            "@dblclick",
+            "data-event-dblclick",
+            "Dblclick",
+            quote!(::light_fw::vdom::Event::Dblclick),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mousedown",
+            "data-event-mousedown",
+            "Mousedown",
+            quote!(::light_fw::vdom::Event::Mousedown(__button)),
+            Some(quote!(*__button)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseup",
+            "data-event-mouseup",
+            "Mouseup",
+            quote!(::light_fw::vdom::Event::Mouseup(__button)),
+            Some(quote!(*__button)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseenter",
+            "data-event-enter",
+            "Mouseenter",
+            quote!(::light_fw::vdom::Event::Mouseenter),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mouseleave",
+            "data-event-leave",
+            "Mouseleave",
+            quote!(::light_fw::vdom::Event::Mouseleave),
+            None,
+        )?;
+        self.push_event_handler(
+            element,
+            "@mousemove",
+            "data-event-move",
+            "Mousemove",
+            quote!(::light_fw::vdom::Event::Mousemove { x: __x, y: __y }),
+            Some(quote!(*__x, *__y)),
+        )?;
+        self.push_event_handler(
+            element,
+            "@keydown",
+            "data-event-keydown",
+            "Keydown",
+            quote!(::light_fw::vdom::Event::Keydown(__info)),
+            Some(quote!(__info.clone())),
+        )?;
+        self.push_event_handler(
+            element,
+            "@keyup",
+            "data-event-keyup",
+            "Keyup",
+            quote!(::light_fw::vdom::Event::Keyup(__info)),
+            Some(quote!(__info.clone())),
+        )?;
+        Ok(())
+    }
+
+    /// Регистрирует runtime-ветку `invoke_handler` для обработчика `attr`.
+    ///
+    /// `variant` — имя варианта `Event` (для ключа дедупликации и для быстрого
+    /// выхода в `invoke_handler`, см. §3.3); `event_pattern` — паттерн `Event`
+    /// (без `if let`); `payload` — аргументы вызова метода (`None` —
+    /// безаргументный обработчик). Сложные обработчики (`self.on(1)`,
+    /// `::`-выражения) не диспетчеризуются — без литерального `key` такой шаблон
+    /// откатывается на static (§1.4).
+    pub(super) fn push_event_handler(
+        &mut self,
+        element: &Element,
+        attr: &str,
+        data_attr: &str,
+        variant: &str,
+        event_pattern: TokenStream,
+        payload: Option<TokenStream>,
+    ) -> syn::Result<()> {
+        let Some(handler) = attr_value(&element.attrs, attr) else {
+            return Ok(());
+        };
+        if !is_plain_mouse_handler(handler) {
+            return Ok(());
         }
+        let name = normalize_mouse_name(handler);
+        if name.is_empty() {
+            return Ok(());
+        }
+        let dedupe = format!("{variant}:{name}");
+        if self.event_handlers.iter().any(|(key, _)| key == &dedupe) {
+            return Ok(());
+        }
+        let has_args = payload.is_some() || is_full_handler_call(handler);
+        let call = self.handler_call(handler, payload)?;
+        // `handler_call` для имени без аргументов возвращает метод-ссылку
+        // (`self.on_enter`) — её надо ВЫЗВАТЬ; с payload или для `Dom::…` он
+        // возвращает готовый вызов. `#call;` у метод-ссылки — E0615
+        // (тот же баг чинили в `event_branches`, см. CHANGELOG 0.19).
+        let invocation = if has_args {
+            quote!(#call)
+        } else {
+            quote!(#call())
+        };
+        let name_lit = LitStr::new(&name, Span::call_site());
+        let arm = quote! {
+            if let #event_pattern = __event_ref
+                && let Some(node) = __root.get(__handler)
+                && node.attr(#data_attr).is_some_and(|n| n == #name_lit)
+            {
+                #invocation;
+                return true;
+            }
+        };
+        self.event_handlers.push((dedupe, arm));
         Ok(())
     }
 
@@ -465,17 +673,7 @@ impl Generator {
                 //  • полновесный вызов для явных аргументов: `self.open('x')`
                 //    или для `::`-выражений: `Dom::window().map(...)`
                 //  • метод-ссылку для имён и пустых скобок: `self.increment`
-                let trimmed = handler.trim();
-                let has_non_empty_args = trimmed
-                    .find('(')
-                    .and_then(|i| {
-                        let rest = &trimmed[i..];
-                        let close = rest.rfind(')')?;
-                        let inner = rest[1..close].trim();
-                        (!inner.is_empty()).then_some(())
-                    })
-                    .is_some();
-                let is_full_call = has_non_empty_args || trimmed.contains("::");
+                let is_full_call = is_full_handler_call(handler);
                 let body = if is_full_call {
                     quote! { #call }
                 } else {
@@ -524,5 +722,32 @@ impl Generator {
             }
         }
         Ok(branches)
+    }
+}
+
+#[cfg(test)]
+mod is_skipped_plugin_attr_tests {
+    use super::is_skipped_plugin_attr;
+
+    #[test]
+    fn skips_framework_directives() {
+        // `@*`, `v-*` (кроме `v-model`), `key`, `:id`, `:class` — каркас.
+        assert!(is_skipped_plugin_attr("@click"));
+        assert!(is_skipped_plugin_attr("@mouseenter"));
+        assert!(is_skipped_plugin_attr("v-if"));
+        assert!(is_skipped_plugin_attr("v-for"));
+        assert!(is_skipped_plugin_attr("key"));
+        assert!(is_skipped_plugin_attr(":id"));
+        assert!(is_skipped_plugin_attr(":class"));
+    }
+
+    #[test]
+    fn passes_plugin_attrs() {
+        // Обычные атрибуты и `v-model` / `:attr` передаются плагину.
+        assert!(!is_skipped_plugin_attr("v-model"));
+        assert!(!is_skipped_plugin_attr(":src"));
+        assert!(!is_skipped_plugin_attr(":validator"));
+        assert!(!is_skipped_plugin_attr("season"));
+        assert!(!is_skipped_plugin_attr("name"));
     }
 }

@@ -206,3 +206,82 @@ fn agentic_commands_are_recognized_not_unknown() {
     let pong = read_line(&mut stream);
     assert_eq!(pong.trim(), "PONG", "connection alive after agentic cmd");
 }
+
+/// ТЗ PHASE5-01: `DBLCLICK <key>\n` без запущенного цикла событий: команда
+/// распознана и доставлена в очередь, но её никто не дренирует — сервер ждёт
+/// ответа 1 с и отвечает `timeout` (как и для CLICK без UI).
+#[test]
+fn dblclick_without_ui_times_out() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"DBLCLICK 0.0\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(
+        line.trim(),
+        "timeout",
+        "без UI-потока dblclick должен завершиться таймаутом, got: {line:?}"
+    );
+}
+
+/// ТЗ PHASE5-01: `MOUSEDOWN` без ключа → `missing key` (мгновенно, команда не
+/// уходит в UI-поток).
+#[test]
+fn mousedown_missing_key() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"MOUSEDOWN\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(line.trim(), "missing key");
+}
+
+/// ТЗ PHASE5-01: `MOUSEDOWN <key> <неверная_кнопка>` → `invalid button: <x>`
+/// (мгновенно, команда не уходит в UI-поток).
+#[test]
+fn mousedown_invalid_button() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"MOUSEDOWN 0.0 foo\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(line.trim(), "invalid button: foo");
+}
+
+/// ТЗ PHASE5-01: `MOUSEUP <key> <неверная_кнопка>` → `invalid button: <x>`
+/// (мгновенно, команда не уходит в UI-поток).
+#[test]
+fn mouseup_invalid_button() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"MOUSEUP 0.0 sideways\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(line.trim(), "invalid button: sideways");
+}
+
+/// ТЗ PHASE5-01: `MOUSEMOVE` без ключа → `missing key` (мгновенно, команда не
+/// уходит в UI-поток).
+#[test]
+fn mousemove_missing_key() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"MOUSEMOVE\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(line.trim(), "missing key");
+}
+
+/// ТЗ PHASE5-01: после `MOUSEDOWN <key> <button>` (без UI — ответ `timeout`)
+/// соединение не рвётся: следующий `PING` отвечает `PONG`.
+#[test]
+fn unknown_command_after_new_commands() {
+    let port = light_fw::devtools::server::start(0).expect("server starts");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(b"MOUSEDOWN 0.0 left\n").expect("send");
+    let line = read_line(&mut stream);
+    assert_eq!(
+        line.trim(),
+        "timeout",
+        "без UI-потока mousedown должен завершиться таймаутом, got: {line:?}"
+    );
+    // Соединение живо после timeout.
+    stream.write_all(b"PING\n").expect("ping");
+    let pong = read_line(&mut stream);
+    assert_eq!(pong.trim(), "PONG", "connection alive after mousedown");
+}

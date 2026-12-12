@@ -14,10 +14,12 @@
 | `light-render-cpu` | Программная отрисовка через `softbuffer` (CPU-бэкенд). Вынесен из `light-gui` (0.20.0, этап 5). |
 | `light-render-gpu` | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0, этап 5). |
 | `light-fw-html` | Парсер HTML-шаблонов: теги, атрибуты, директивы, `{{ … }}`, `<include>`. |
+| `light-fw-css` | CSS-подмножество Light: токенайзер, парсер селекторов/деклараций (38 свойств, `!important`), `StylePatch`, специфичность, матчинг селекторов и каскад (`ElementView`, `cascade`). Без зависимости от `light-vdom`; используется в `light-macros` (compile-time каскад `<style>`/`<link>`) и `light-vdom` (0.22.0). |
 | `light-fw-macros` | Процедурные макросы `#[template]` и `#[proxy]`. |
 | `light-fw` | Фасад **GUI-first**: реэкспортирует ядро, макросы и подключённые компоненты. Default-фичи: `elements-basic`, `window`, `softbuffer-backend`, `a11y-winit`. |
 | `light-fw-element-form` | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`, `<option>`. |
 | `light-fw-behavior-validation` | Компонент-поведение: `required`, `:validator`, `@validate`. |
+| `light-fw-icons` | Крейт-плагин: `<icon name="…" size="…" color="…" />` — 1001 монохромная иконка (0.22.0). Шрифт набора регистрируется в generic-хуке `EXTRA_FONTS` (`light-gui/window::font`); ядро об иконках не знает. |
 | `light` | Бинарник `light`: команды `build`, `dev`, `check`, `add`, `search`, `publish`. |
 | `light-fw-cli-core` | Логика CLI без привязки к терминалу: анализ, план, применение, lock, hot-reload supervisor. |
 | `light-fw-devtools-web` | Internal: HTTP-сервер Web UI DevTools. Публикуется как зависимость `light`, не позиционируется как пользовательский компонент. |
@@ -52,7 +54,7 @@ Component::render() → VElement (новое дерево)
 - **`reactive`** (`light-reactivity`) — свойства `Property`/`Proxy`, наблюдатели и запрос перерисовки.
 - **`vdom`** (`light-vdom`) — `VElement`, `NodeKind`, стили, события и `diff`. Ключи узлов стабильны между отрисовками. `v-if="false"` в `build_children` **пропускает** узел, а не прерывает список: соседние элементы рендерятся независимо (тест `v_if_false_skips_siblings_stay_rendered`).
 - **`layout`** (`light-vdom`) — вычисление `Rect` для каждого узла.
-- **`window`** (`light-gui`) — цикл `winit`, управление окнами. Подмодуль `devtools` (фича `devtools`) — TCP-сервер на 127.0.0.1:9229.
+- **`window`** (`light-gui`) — цикл `winit`, управление окнами. Подмодуль `devtools` (фича `devtools`) — TCP-сервер на 127.0.0.1:9229. `window::font` держит метрики текста: основной шрифт системы, фолбэк-шрифты (эмодзи) и generic-хук `EXTRA_FONTS` — distributed-slice, куда плагины (например, `light-fw-icons`) кладут свои TTF; PUA-глифы ищутся в extra-шрифтах раньше системного, а высота строки считается по всей цепочке (`FontMetrics::line_metrics`).
 - **`window::paint`** (`light-gui/src/window/paint/`) — программная растеризация (render.rs, canvas.rs, mod.rs).
 - **`a11y`** (`light-gui`) — построение дерева AccessKit.
 - **`validation`** — `required`, пользовательские валидаторы.
@@ -68,7 +70,7 @@ Component::render() → VElement (новое дерево)
 Дерево зависимостей E2E-тестом подтверждено чистым (см. `docs/guide.md`, раздел
 «API/CLI без GUI»).
 
-События приходят из `winit`, преобразуются в `vdom::Event` и передаются компоненту.
+События приходят из `winit`, преобразуются в `vdom::Event` и передаются компоненту. В `runtime-templates` ключ узла с обработчиком — имя первого обработчика (`@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup`); имя каждого не-click обработчика хранится в `data-event-<event>`, доставка идёт через `Component::invoke_handler` (у `@click` — через `dispatch_by_name`). Сложные обработчики (`save('x')`, `Dom::…`) без литерального `key` откатывают шаблон на статическое дерево.
 
 ## CLI и Hot Reload
 

@@ -44,7 +44,7 @@ light init my-app --template counter
 
 ## Статус
 
-Текущая версия — **0.20.2**. Проект в стадии **пре-1.0**: публичный API ещё не стабилен и может меняться между минорными версиями. Мы следуем семверу.
+Текущая версия — **0.22.0**; следующая — **0.23.0** (в разработке, ветка `release/0.23.0`). Проект в стадии **пре-1.0**: публичный API ещё не стабилен и может меняться между минорными версиями. Мы следуем семверу.
 
 **Модульность (новое в 0.20.0):** `light-fw-core` декомпозирован на 5 слоёв
 (`light-reactivity`, `light-vdom`, `light-gui`, `light-render-cpu`,
@@ -75,7 +75,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-light-fw = "0.20"
+light-fw = "0.22"
 
 [features]
 dev-mode = ["light-fw/dev-mode"]
@@ -195,8 +195,10 @@ Light разделён на крейты, чтобы вы подключали �
 | **`light-render-gpu`** | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0). |
 | **`light-fw-macros`** | Процедурные макросы `#[template]` и `#[proxy]`. |
 | **`light-fw-html`** | Разбор HTML-шаблонов. |
+| **`light-fw-css`** | CSS-подмножество Light: парсер, `StylePatch`, специфичность, матчинг и каскад; `<style>`/`<link rel="stylesheet">` в шаблонах на этапе компиляции (0.22.0). |
 | **`light-fw-element-form`** | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`. |
 | **`light-fw-behavior-validation`** | Валидация: `required`, `:validator`, `@validate`. |
+| **`light-fw-icons`** | Иконки: `<icon name="..." size="..." color="..." />` — 1001 монохромная иконка, отдельный крейт-плагин (0.22.0). |
 | **`light-fw-cli-core`** | Внутренняя логика CLI. |
 | **`light-fw-devtools-web`** | Web UI DevTools (внутренний, публикуется как зависимость `light`). |
 

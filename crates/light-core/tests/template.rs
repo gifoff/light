@@ -575,6 +575,27 @@ fn events_dispatch_to_handlers() {
     assert_eq!(app.key(), "up:Escape");
 }
 
+/// ТЗ PHASE5-01: явный `key="..."` адресует не-click события в статическом
+/// дереве: `dispatch` по этому ключу вызывает обработчик (та же ветка, что у
+/// `CLICK` — она же используется в DevTools-командах `dblclick`,
+/// `mouse-down`, `mouse-up`, `mouse-move`).
+#[test]
+fn explicit_key_addresses_non_click_events() {
+    let app = EventsApp::new();
+    let tree = app.render();
+    let area = key_of(&tree, "Область");
+    assert_eq!(area, "area");
+
+    app.dispatch(area, Event::Dblclick);
+    assert_eq!(app.mouse(), "dblclick");
+    app.dispatch(area, Event::Mousedown(MouseButton::Right));
+    assert_eq!(app.mouse(), "down:Right");
+    app.dispatch(area, Event::Mouseup(MouseButton::Middle));
+    assert_eq!(app.mouse(), "up:Middle");
+    app.dispatch(area, Event::Mousemove { x: 1.5, y: 2.5 });
+    assert_eq!(app.mouse(), "move:1.5,2.5");
+}
+
 /// Дочерний компонент модального окна из `templates/modal_child.html`.
 #[template("tests/templates/modal_child.html")]
 #[proxy]
@@ -688,6 +709,28 @@ struct FormsApp {
     plan: String,
     city: String,
     secret: String,
+    flagged: bool,
+    clicked: bool,
+    agree: bool,
+    seen: bool,
+}
+
+impl FormsApp {
+    /// `@click` у флажка «С кликом» (PHASE5-03: v-model + @click).
+    fn on_flagged(&self) {
+        self.set_clicked(true);
+    }
+
+    /// `@click` у переключателя «Вариант C» (PHASE5-03: v-model + @click).
+    fn on_plan_c(&self) {
+        self.set_clicked(true);
+    }
+
+    /// `@click` у флажка «С согласованием» (D4, PHASE5-03-FIX2): читает
+    /// `agree` — фиксирует, какое значение модели видит обработчик.
+    fn on_agree_seen(&self) {
+        self.set_seen(self.agree());
+    }
 }
 
 #[test]
@@ -780,6 +823,60 @@ fn form_elements_render_and_bind() {
 
     app.dispatch(password_key, Event::TextChange("hunter2".to_owned()));
     assert_eq!(app.secret(), "hunter2", "поле пароля пишется как обычное");
+}
+
+/// PHASE5-03: `v-model` + `@click` на одном `<checkbox>` — клик переключает
+/// `v-model` **и** вызывает обработчик (обработчик видит новое значение).
+#[test]
+fn checkbox_with_click_updates_model_and_calls_handler() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let checkbox = find_kind(
+        &tree,
+        &|kind| matches!(&kind, NodeKind::Checkbox { label, .. } if label == "С кликом"),
+    )
+    .expect("checkbox «С кликом»");
+    let checkbox_key = checkbox.key;
+
+    assert!(app.dispatch(checkbox_key, Event::Click), "клик доставлен");
+    assert!(app.flagged(), "v-model переключил флаг");
+    assert!(app.clicked(), "@click вызван");
+}
+
+/// PHASE5-03: `v-model` + `@click` на одном `<radio>` — клик записывает `value`
+/// в `v-model` **и** вызывает обработчик.
+#[test]
+fn radio_with_click_updates_model_and_calls_handler() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let radio = find_kind(&tree, &|kind| {
+        matches!(&kind, NodeKind::Radio { label, value, .. } if label == "Вариант C" && value == "c")
+    })
+    .expect("radio «Вариант C»");
+    let radio_key = radio.key;
+
+    assert!(app.dispatch(radio_key, Event::Click), "клик доставлен");
+    assert_eq!(app.plan(), "c", "v-model записал value");
+    assert!(app.clicked(), "@click вызван");
+}
+
+/// D4 (PHASE5-03-FIX2): `v-model` + `@click` на `<checkbox>` — в static-режиме
+/// writeback выполняется **до** обработчика, поэтому `@click` видит новое
+/// значение модели (`seen == true` после первого клика).
+#[test]
+fn checkbox_click_handler_sees_new_model_value() {
+    let app = FormsApp::new();
+    let tree = app.render();
+    let checkbox = find_kind(
+        &tree,
+        &|kind| matches!(&kind, NodeKind::Checkbox { label, .. } if label == "С согласованием"),
+    )
+    .expect("checkbox «С согласованием»");
+    let checkbox_key = checkbox.key;
+
+    assert!(app.dispatch(checkbox_key, Event::Click), "клик доставлен");
+    assert!(app.agree(), "v-model переключил флаг");
+    assert!(app.seen(), "@click видит новое значение v-model");
 }
 
 #[test]

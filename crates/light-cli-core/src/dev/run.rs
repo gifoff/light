@@ -10,7 +10,7 @@ use std::os::unix::process::ExitStatusExt as _;
 #[cfg(windows)]
 use std::os::windows::process::ExitStatusExt as _;
 
-use notify::{Config, PollWatcher, RecursiveMode, Watcher as _};
+use notify::{Config, PollWatcher, Watcher as _};
 use sha2::Digest as _;
 
 use super::args::{
@@ -21,15 +21,17 @@ use super::build::{
     classify_change, cleanup_run_dir, copy_fresh_to_run, file_hash, fresh_bin_path,
     handle_watch_event, kill_child, request_reload_template_with_retry, resolve_startup_completion,
 };
+use super::instance::DevInstance;
+use super::instance::ping;
 use super::version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,
     read_fw_core_version_from_lock, read_fw_core_version_from_workspace_toml, same_minor,
     save_build_info,
 };
 use super::watch::{
-    apply_state_env, apply_window_env, detect_package_from_cwd, is_port_open, request_save_all,
-    request_save_state, resolve_package_root, resolve_workspace_root, state_file_path, watch_paths,
-    window_file_path,
+    apply_state_env, apply_window_env, detect_package_from_cwd, request_save_all,
+    request_save_state, resolve_package_root, resolve_workspace_root, state_file_path, watch_mode,
+    watch_paths, window_file_path,
 };
 
 /// Точка входа команды `light dev`: запускает дочерний процесс и цикл
@@ -38,36 +40,38 @@ use super::watch::{
 ///
 /// Не вызывается автоматически из других частей библиотеки — только из
 /// бинарного `light-fw-cli` (см. `cmd_dev` в `light-cli`).
+///
+/// ТЗ PHASE3-04: обёртка захватывает единственный экземпляр (`DevInstance::acquire`)
+/// и передаёт его [`run_with_instance`]; web-порт здесь неизвестен — `None`.
 pub fn run(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
-    // ТЗ 0.16.0: `--agent` — автоматически создаём session recorder ДО запуска
-    // приложения и закрываем его (сгенерировав summary.md) при выходе/kill.
-    // Обёртка гарантирует завершение сессии на любом пути выхода (в т.ч. panic
-    // через `?`), потому что `run_inner` вызывается здесь единственно.
     let cwd = std::env::current_dir()?;
-    let agent_session = if args.agent {
-        match crate::session::start_session(&cwd) {
-            Ok(id) => {
-                eprintln!("light dev: agent session started → {:?}", id);
-                Some(id)
-            }
-            Err(e) => {
-                eprintln!("light dev: не удалось создать agent session: {e}");
-                None
-            }
+    let mut instance = match DevInstance::acquire(&cwd, DEVTOOLS_PORT, None) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("light dev: {}", e);
+            return Err(std::io::Error::other(e.to_string()));
         }
-    } else {
-        None
     };
-    let code = run_inner(args)?;
-    if let Some(id) = agent_session
-        && let Ok(summary) = crate::session::stop_session(&cwd, &id)
-    {
-        eprintln!("light dev: agent session summary → {:?}", summary);
-    }
+    let code = run_with_instance(args, &mut instance)?;
+    drop(instance);
     Ok(code)
 }
 
-fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
+/// Главный цикл супервизора `light dev` с уже занятым экземпляром
+/// [`DevInstance`] (lock + sidecar).
+///
+/// ТЗ 0.16.0: `--agent` — автоматически создаём session recorder ДО запуска
+/// приложения и закрываем его (сгенерировав summary.md) при выходе/kill.
+/// Обёртка гарантирует завершение сессии на любом пути выхода (в т.ч. panic
+/// через `?`), потому что основной цикл вызывается здесь единственно.
+///
+/// ТЗ PHASE3-04: `instance` — единственный экземпляр `light dev` на проект.
+/// После каждого spawn мы записываем PID приложения в sidecar, а при выходе —
+/// сбрасываем его.
+pub fn run_with_instance(
+    args: &DevArgs,
+    instance: &mut DevInstance,
+) -> std::result::Result<i32, std::io::Error> {
     let cwd = std::env::current_dir()?;
     // Имя пакета: явное значение из CLI или автоопределение по cwd.
     let resolved = args
@@ -300,6 +304,9 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
     child_cmd.stderr(Stdio::inherit());
     apply_state_env(&mut child_cmd, &package_root);
     apply_window_env(&mut child_cmd, &package_root);
+    // ТЗ PHASE3-04: приложение знает, что запущено под supervisor — при
+    // невозможности занять DevTools-порт выходит с кодом 2 (вместо тишины).
+    child_cmd.env("LIGHT_DEV_SUPERVISOR", "1");
     // ТЗ 0.14.3-fix5 (откат fix4): на cold start state.json НЕ применяется —
     // дефолты из нового кода имеют приоритет над устаревшим state. При swap
     // состояние сохраняется (см. блок ниже): LIGHT_RESUME_FROM_SWAP=1 +
@@ -316,6 +323,10 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
             return Ok(1);
         }
     };
+    // ТЗ PHASE3-04: фиксируем PID приложения в sidecar.
+    if let Err(e) = instance.set_app_pid(child.id()) {
+        eprintln!("light dev: не удалось записать app_pid в sidecar: {e}");
+    }
 
     // ТЗ 0.14.2-B: общая обёртка для thread-safe доступа (main loop + rebuild
     // thread). `child_arc` — приложение, которое сейчас работает (или будет
@@ -351,7 +362,9 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
     let done_flag_watch = done_flag.clone();
     let watcher = thread::spawn(move || {
         if watch_paths_copy.is_empty() {
-            eprintln!("light dev: нет путей для наблюдения (нет src/, templates/, Cargo.toml)");
+            eprintln!(
+                "light dev: нет путей для наблюдения (нет src/, templates/, assets/, Cargo.toml)"
+            );
             return;
         }
         let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
@@ -372,7 +385,7 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
             }
         };
         for path in &watch_paths_copy {
-            if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
+            if let Err(e) = watcher.watch(path, watch_mode(path)) {
                 eprintln!("light dev: не удалось следить за {}: {e}", path.display());
             }
         }
@@ -437,7 +450,10 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
             //    Применяем накопленный pending (если есть) как ReloadHtml /
             //    Restart — без эвристики «обнаружены изменения».
             if state.is_starting {
-                let port_open = is_port_open(DEVTOOLS_PORT);
+                // ТЗ PHASE3-04: готовность приложения проверяем по протоколу
+                // DevTools (PING → PONG), а не по открытости порта — иначе
+                // чужой listener на 9229 сочтём за готовое приложение.
+                let port_open = ping(DEVTOOLS_PORT);
                 let deadline_reached = start_at.elapsed() >= STARTUP_IGNORE;
                 if port_open || deadline_reached {
                     let reason = if port_open {
@@ -765,8 +781,20 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
                     eprintln!(
                         "light dev: app exited cleanly (window closed by user or session end)"
                     );
+                } else if code == 2 {
+                    // ТЗ PHASE3-04: приложение вышло с кодом 2, когда не смог
+                    // занять DevTools-порт (порт занят чужим процессом или
+                    // предыдущий экземпляр не освободился вовремя).
+                    eprintln!(
+                        "light dev: app exited with code 2 — DevTools port is occupied. \
+                         Stop another `light dev` (`light dev --stop`) and retry."
+                    );
                 } else {
                     eprintln!("light dev: app crashed (exit code {code})");
+                }
+                // ТЗ PHASE3-04: перед возвратом сбрасываем PID приложения в sidecar.
+                if let Err(e) = instance.clear_app_pid() {
+                    eprintln!("light dev: не удалось сбросить app_pid в sidecar: {e}");
                 }
                 return Ok(code);
             }
@@ -835,6 +863,9 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
                     // (state уже сохранён предыдущим процессом через SAVE_STATE
                     // или будет восстановлен из файла).
                     new_cmd.env("LIGHT_SWAP", "1");
+                    // ТЗ PHASE3-04: приложение знает, что запущено под supervisor
+                    // (exit 2 при занятом DevTools-порту).
+                    new_cmd.env("LIGHT_DEV_SUPERVISOR", "1");
                     // ТЗ 0.14.3-fix5 (откат fix4): по умолчанию состояние
                     // СОХРАНЯЕТСЯ при .rs change (как до fix4): child
                     // восстанавливает count из state.json, а вычисляемые
@@ -852,6 +883,10 @@ fn run_inner(args: &DevArgs) -> std::result::Result<i32, std::io::Error> {
                     match new_cmd.spawn() {
                         Ok(c) => {
                             let new_pid = c.id();
+                            // ТЗ PHASE3-04: фиксируем новый PID приложения в sidecar.
+                            if let Err(e) = instance.set_app_pid(new_pid) {
+                                eprintln!("light dev: не удалось записать app_pid в sidecar: {e}");
+                            }
                             if let Ok(mut g) = child_arc.lock() {
                                 *g = c;
                             } else {

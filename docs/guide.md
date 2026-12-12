@@ -32,9 +32,9 @@ Light — декларативный реактивный GUI-фреймворк
 - [DevTools](#devtools)
   - [CLI-обёртка `light devtools`](#cli-обёртка-light-devtools)
   - [Автоматизированное тестирование с ИИ (Session Recorder)](#автоматизированное-тестирование-с-ии-session-recorder)
-  - [Web UI DevTools](#web-ui-devtools)
+  - [Web UI DevTools](#web-ui-devtools-018)
 - [Настраиваемый реестр (Configurable Registry)](#настраиваемый-реестр-configurable-registry)
-- [Плагины и кастомные теги](#плагины-и-кастомные-теги)
+- [Плагины и кастомные теги](#плагины-и-кастомные-теги-plugin-api-0190)
 
 ## Философия и обзор
 
@@ -54,7 +54,7 @@ Light строится на нескольких принципах:
 
 ```toml
 [dependencies]
-light-fw = "0.20"
+light-fw = "0.22"
 
 [features]
 # Включает поддержку hot-reload и DevTools
@@ -128,8 +128,9 @@ fn main() -> light_fw::Result<()> {
 
 | Задача | Команда |
 |---|---|
-| Разработка (hot-reload HTML + `.rs`, DevTools) | `light dev` |
+| Разработка (hot-reload HTML/CSS/PNG + `.rs`, DevTools) | `light dev` |
 | Разработка + сессия ИИ-агента | `light dev --agent` |
+| Остановить запущенный `light dev` | `light dev --stop` |
 | Сборка release + путь и размер бинарника | `light build` |
 | Быстрый запуск (debug, ручной) | `cargo run` |
 | Запуск с DevTools (ручной) | `cargo run --features dev-mode` |
@@ -137,11 +138,17 @@ fn main() -> light_fw::Result<()> {
 
 Ключевая разница: при `cargo run` правки в HTML **не подхватываются** (шаблон
 встраивается в бинарник на этапе компиляции через `include_str!`), а `light dev`
-— это supervisor, который следит за `templates/` и `src/`: правки HTML применяются
-мгновенно (`RELOAD_TEMPLATE`, без пересборки), правки `.rs` — через инкрементальную
-пересборку и перезапуск с сохранением состояния окна. Для разработки используйте
-`light dev` (или `light dev --agent` для ИИ-агентов), для CI/production —
-`light build`. Детали hot-reload — в разделе [Горячая перезагрузка](#горячая-перезагрузка-hot-reload).
+— это supervisor, который следит за `templates/` (рекурсивно) и `src/`: правки
+`.html`, `.css` и `.png` применяются мгновенно (`RELOAD_TEMPLATE`, без пересборки;
+включая вложенные `<include>` и подключённые стили), правки `.rs` — через
+инкрементальную пересборку и перезапуск с сохранением состояния окна. Для
+разработки используйте `light dev` (или `light dev --agent` для ИИ-агентов),
+для CI/production — `light build`. Детали hot-reload — в разделе
+[Горячая перезагрузка](#горячая-перезагрузка-hot-reload).
+
+`light dev` — один экземпляр: повторный запуск останавливает предыдущий
+и занимает его место (последний выигрывает). Порты фиксированы (DevTools 9229,
+Web UI 9228), без фолбэка; остановить — `light dev --stop`.
 
 Два типовичных вопроса про релиз на Windows — **как скрыть консольное окно**
 и **как добавить иконку файлу .exe** — разобраны в
@@ -156,7 +163,7 @@ Light собран по принципу «платите только за то
 интеграция доступности:
 
 ```toml
-light-fw = "0.20" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
+light-fw = "0.22" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
 ```
 
 Для показа через `wgpu` включите `wgpu-backend`. Если включены обе фичи,
@@ -176,6 +183,7 @@ light-fw = "0.20" # default = ["elements-basic", "window", "softbuffer-backend",
 | `light-render-gpu`          | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0, этап 5)             | фича `wgpu-backend` |
 | `light-fw`                  | Мета-крейт: реэкспортирует ядро, макросы и подключённые компоненты                                    | обычная зависимость |
 | `light-fw-ui`               | Готовые виджеты: `<tooltip>`, `<toast-container>`, `<dialog>`, `<progress>` (Plugin API)                | фичи крейта (`async-runtime`, `widget-progress`) + `use light_fw_ui as _;` |
+| `light-fw-icons`             | Иконки: `<icon name="…" />` — 1001 монохромная иконка (Plugin API, 0.22.0)                              | обычная зависимость + `use light_fw_icons as _;` |
 | `light-fw-element-form`      | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`/`<option>`                                      | фича `elements-form` или прямая зависимость |
 | `light-fw-behavior-validation` | Компонент-поведение: `required`, `:validator`, `@validate`                                             | фича `validation` или прямая зависимость |
 
@@ -253,7 +261,7 @@ light-fw = "0.20" # default = ["elements-basic", "window", "softbuffer-backend",
 Минимальная сборка — только базовые элементы без окна:
 
 ```toml
-light-fw = { version = "0.20", default-features = false, features = ["elements-basic"] }
+light-fw = { version = "0.22", default-features = false, features = ["elements-basic"] }
 ```
 
 Если шаблон использует элемент, для которого фича не включена, компилятор сообщит об ошибке и подскажет, какую фичу добавить. Пользовательскую валидацию включает `validation`; ограничения размера — `min-max-size`.
@@ -341,7 +349,7 @@ light suggest # что стоит добавить
 
 ```
 🟢 Установлено:
-  - light-fw-element-form 0.20.0 (elements: select, checkbox, radio, option)
+  - light-fw-element-form 0.22.0 (elements: select, checkbox, radio, option)
 
 🟡 Доступно (установить):
   - datepicker → light-widget-datepicker ^0.18
@@ -350,7 +358,7 @@ light suggest # что стоит добавить
   - my-custom-tag
 
 🗑 Не используется (можно убрать из Cargo.toml):
-  - light-fw-behavior-validation 0.20.0
+  - light-fw-behavior-validation 0.22.0
 
 ⚠️ Конфликты:
   - datepicker: light-widget-datepicker, light-fw-datepicker
@@ -428,7 +436,7 @@ Light doctor
   ⚠ light.lock отсутствует (воспроизводимость не гарантирована)
 
 Компоненты (1):
-  ✓ light-fw-element-form 0.20.0 (совместим)
+  ✓ light-fw-element-form 0.22.0 (совместим)
 ```
 
 ### `light search <запрос>`
@@ -595,7 +603,7 @@ $ light add light-fw-datepicker --features calendar,timezone --yes
 Для `<image>` включите фичу `image-support`:
 
 ```toml
-light-fw = { version = "0.20", features = ["image-support"] }
+light-fw = { version = "0.22", features = ["image-support"] }
 ```
 
 ```html
@@ -629,7 +637,7 @@ fn load_avatar(path: &Path) -> light_fw::Result<ImageData> {
 диалог доступен с фичей `file-dialog`:
 
 ```toml
-light-fw = { version = "0.20", features = ["image-support", "file-dialog"] }
+light-fw = { version = "0.22", features = ["image-support", "file-dialog"] }
 ```
 
 ```rust
@@ -714,6 +722,53 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 | `:pointer-events`   | путь (bool)               | Динамическая привязка: `true` → `auto`, `false` → `none`. |
 
 `z` управляет порядком **среди соседей** (локально для родителя) — как «слои» внутри одного контейнера. Соседи с большим `z` рисуются поверх и первыми перехватывают события мыши; при равных `z` сохраняется порядок в разметке (поздний ребёнок выше). Значение может быть отрицательным. `z` не влияет на раскладку (координаты и размеры не меняются) и не выносит поддерево за пределы родителя.
+
+### CSS-стили (`<style>` и `<link rel="stylesheet">`)
+
+С версии 0.22.0 шаблон может подключать CSS-подмножество Light. Стили
+применяются на этапе компиляции `#[template]`:
+
+```html
+<style>
+    #main { width: 300px; background: #FF0000; }
+    .card { color: #00FF00 !important; padding: 4px; }
+    div > span { height: 50%; }
+</style>
+<link rel="stylesheet" href="css/theme.css">
+<window title="CSS">
+    <div id="main" class="card"><span>Текст</span></div>
+</window>
+```
+
+Поддерживаются селекторы `tag`, `.class`, `#id`, `*`, составные (`.a.b`),
+списки через запятую, потомки (пробел) и дети (`>`); `!important` и
+специфичность (`id` > `class` > `tag`). CSS-имена свойств стандартные:
+`color` → `font-color`, `border-width` → `border-size`, `z-index` → `z`;
+остальные (`width`, `height`, `padding`, `margin`, `flex`, `overflow`,
+`background`, `font-size`, `white-space`, `justify-content`, `align-items`,
+`pointer-events`, `top`/`right`/`bottom`/`left`) совпадают с атрибутами.
+
+Приоритет: **по умолчанию → CSS → инлайн-атрибуты Light**. Например,
+`<div width="50">` выигрывает у `div { width: 100px }`.
+
+`<link>` — void-элемент: `/>` не обязателен, `href` разрешается
+относительно файла шаблона. `<style>`/`<link>` не рендерятся.
+
+Ограничения 0.22.0:
+
+- Каскад работает и в `runtime-templates` (`light dev`): `<style>`,
+  `<link rel="stylesheet">` и подключённые `.css`-файлы перечитываются с диска
+  при изменении (hot-reload без пересборки); до этого используется дерево и
+  stylesheet, собранные при старте;
+- динамические `:id`/`:class` не участвуют в compile-time матчинге;
+- ошибки внутри `<style>` сообщаются с `line = 1` (HTML-парсер схлопывает
+  переводы строк); для `<link>`-файлов строки корректны;
+- Light-специфичные `position-x`/`position-y`/`position-offset-*` в CSS
+  не поддерживаются (для `position: absolute` используйте
+  `top`/`right`/`bottom`/`left`);
+- не поддерживаются `display`, `visibility`, `opacity`, `border-radius`,
+  `box-shadow`, псевдоклассы, атрибутные селекторы, `+`/`~`, at-правила,
+  named-цвета и `rgb()`/`hsl()`.
 
 ### Динамические атрибуты (`:attr`)
 
@@ -911,7 +966,7 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.21" }
+light-fw-ui = { version = "0.22" }
 ```
 
 В `main.rs` (обязательно, иначе линкер вырежет registration из `distributed_slice`):
@@ -963,7 +1018,7 @@ elements = ["progress"]
 
 ### Ограничения
 
-- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.21", default-features = false, features = ["async-runtime"] }`.
+- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.22", default-features = false, features = ["async-runtime"] }`.
 
 ## Кнопки
 
@@ -1064,6 +1119,18 @@ elements = ["progress"]
 <radio v-model="plan" value="free">Бесплатный</radio>
 <radio v-model="plan" value="pro">Pro</radio>
 <radio v-model="plan" value="team">Команда</radio>
+```
+
+`v-model` и обработчик (`@click` и др.) на одном элементе совместимы: сначала обновляется модель, затем вызывается обработчик, поэтому в обработчике видно **уже новое** значение:
+
+```html
+<checkbox v-model="agreed" @click="on_agree_click">Согласен</checkbox>
+```
+
+```rust
+fn on_agree_click(&self) {
+    // self.agreed() уже содержит новое значение после клика
+}
 ```
 
 **Выпадающий список** `<select>` привязан к строке и содержит только `<option>`. Если у пункта нет `value`, значением служит его подпись. Курсор по клику раскрывает список; выбор пункта (или `Escape`) закрывает его:
@@ -1170,9 +1237,13 @@ fn collect_errors(&self) -> Result<(), Vec<(String, String)>> {
 | `@mouseup`    | Отпускание кнопки мыши.            | `fn(&self, button: MouseButton)`          |
 | `@mouseenter` | Курсор вошёл в узел.               | `fn(&self)`                               |
 | `@mouseleave` | Курсор покинул узел.               | `fn(&self)`                               |
-| `@mousemove`  | Движение курсора над узлом.        | `fn(&self)`                               |
+| `@mousemove`  | Движение курсора над узлом.        | `fn(&self, x: f32, y: f32)`               |
 | `@keydown`    | Нажатие клавиши.                   | `fn(&self, info: KeyInfo)`                |
 | `@keyup`      | Отпускание клавиши.                | `fn(&self, info: KeyInfo)`                |
+
+Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`.
+
+В режиме `light dev` (runtime-шаблоны) все события доставляются по имени обработчика — явный `key="..."` не нужен, но если он задан, ключом узла становится он. Без явного ключа ключ узла в `light devtools tree/find` — имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup`. Имя обработчика должно быть уникальным в шаблоне: если два узла используют одно имя, срабатывает первый найденный. Сложные выражения в обработчике (`save('x')`, `Dom::…`) runtime-диспетчеризации не подлежат: без литерального `key` такой шаблон целиком рендерится статическим деревом — обработчик работает, но разметка не перезагружается на лету (hot-reload); с `key="..."` сложный обработчик работает и в runtime.
 
 Событие доставляется, начиная с **самого глубокого** узла под курсором, и всплывает вверх по дереву, пока обработчик не вернёт `true` (обработал). `@mouseenter`/`@mouseleave` генерируются один раз при входе/выходе курсора в узел. Такая модель похожа на DOM-события в браузере, но без фазы перехвата.
 
@@ -1281,7 +1352,7 @@ struct App {}
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.21" }
+light-fw-ui = { version = "0.22" }
 ```
 
 В `main.rs` (обязательно):
@@ -1359,7 +1430,7 @@ elements = ["dialog"]
 
 Явный `z="…"` в HTML **переопределяет** дефолт для всех трёх оверлеев (фреймворк — механизм, пользователь — политика).
 
-См. также: [Tooltip](#tooltip), [Dialog](#виджет-dialog-light-fw-ui), [ProgressBar](#progressbar).
+См. также: [Tooltip](#оверлеи-которые-не-перехватывают-мышь-tooltip-прогресс-бар), [Dialog](#виджет-dialog-light-fw-ui), [ProgressBar](#progressbar).
 
 ## Второе главное окно и общее состояние
 
@@ -1477,7 +1548,19 @@ struct App { /* ... */ }
 </div>
 ```
 
-Секции, в свою очередь, могут включать вложенные шаблоны. Циклы включений обнаруживаются на этапе сборки и вызывают ошибку компиляции. Такой подход заменяет «компоненты» из веб-фреймворков: у вас есть отдельные HTML-файлы, которые можно переиспользовать в разных окнах и страницах.
+Секции, в свою очередь, могут включать вложенные шаблоны. Циклы включений
+обнаруживаются и отклоняются: на этапе сборки — ошибкой компиляции, в
+`light dev` — ошибкой разбора (см. ниже). Такой подход заменяет «компоненты»
+из веб-фреймворков: у вас есть отдельные HTML-файлы, которые можно
+переиспользовать в разных окнах и страницах.
+
+В `light dev` (фича `runtime-templates`) `<include>` разрешается при чтении
+шаблона с диска, поэтому правка любого вложенного файла перерисовывает окно
+**без пересборки** бинарника. Зависимости — сам шаблон, все `<include>` и
+подключённые `.css` — отслеживаются по mtime. Если runtime-разбор не удался
+(битый HTML, цикл, ошибка CSS), один раз пишется предупреждение и
+используется статическое дерево, собранное при сборке; рабочее окно при этом
+не падает.
 
 ## Реактивность
 
@@ -1516,7 +1599,7 @@ items.each(|item| println!("{item}"));
 // Cargo.toml
 // [dependencies]
 // light-fw-core = { path = "…", default-features = false }
-// (для crates.io-версии: light-fw-core = { version = "0.20", default-features = false })
+// (для crates.io-версии: light-fw-core = { version = "0.22", default-features = false })
 
 use light_fw_core::reactive::Property;
 use light_fw_core::watch;
@@ -1564,7 +1647,7 @@ cargo tree # не должно содержать winit / softbuffer / pixels / 
 
 Для CLI-инструментов, которым нужен только реактивный слой + VDOM, достаточно `default-features = false` без дополнительных фич. Если нужны только отдельные подсистемы — включайте их точечно (например, `features = ["elements-select", "min-max-size"]`).
 
-
+## Доступ к виртуальному DOM
 
 `light_fw::Dom` даёт глобальный доступ к виртуальному дереву активного окна (внутренний аналог `document` в браузере):
 
@@ -1606,6 +1689,12 @@ let many = Dom::find_all(|n| n.tag == "button");   // Collection<VNode> всех
 3. генерирует Rust-код, который строит виртуальное дерево.
 
 Во время работы приложения файлы на диск не читаются и не парсятся — в исполняемый файл попадает уже готовый код. Зависимость от исходных шаблонов регистрируется через `include_str!`, поэтому при изменении любого шаблона (включая вложенные `<include>`) сборка выполняется заново.
+
+Это верно для релизной сборки и ручного `cargo run`. В `light dev` (фича
+`runtime-templates`) шаблон читается с диска при старте и по команде
+`RELOAD_TEMPLATE`; зависимости — вложенные `<include>` и `.css` из
+`<style>`/`<link rel="stylesheet">` — отслеживаются по mtime, поэтому их правка
+перерисовывает окно без пересборки бинарника.
 
 Ошибки шаблона (неизвестный элемент, несовпадение тегов, некорректный цвет или размер) обнаруживаются при компиляции с указанием файла и строки. Это резко сокращает класс ошибок «опечатка в разметке, которая всплывёт только в рантайме».
 
@@ -1901,19 +1990,23 @@ cargo run --features dev-mode
 ### Горячая перезагрузка (Hot Reload)
 
 Команда `light dev` (без аргументов) запускает приложение с автоматической
-перезагрузкой при изменении исходников или HTML-шаблонов. Если в текущей папке
-несколько пакетов, укажите нужный: `light dev -p my-package`. Архитектура:
+перезагрузкой при изменении исходников, HTML/CSS-шаблонов и изображений
+(`.png`). Если в текущей папке несколько пакетов, укажите нужный:
+`light dev -p my-package`. Архитектура:
 
 1. **Phase A** — блокирующая warm-up сборка в изолированном
    `target/hot-build` (не трогает основную `target/`).
 2. **Phase B** — копирование свежего бинарника в `target/hot-run` и запуск
    дочернего процесса.
-3. **Watcher** — наблюдает за `.rs` и `.html` файлами, debounce'ит изменения
-   (100 мс для HTML, 500 мс для исходников), пересобирает в фоне и
-   перезапускает процесс, сохраняя состояние через DevTools. Перед kill
-   старого процесса supervisor шлёт `SAVE_ALL\n` по TCP 9229 (graceful save
-   state + geometry без debounce, ответ `ok` ≤ 500 мс); при таймауте —
-   fallback на `TerminateProcess`.
+3. **Watcher** — рекурсивно наблюдает за `src/` и `templates/`, debounce'ит
+   изменения (100 мс для `.html`/`.css`/`.png`, 500 мс для `.rs`). Реакции:
+   - `.html`, `.css`, `.png` → `RELOAD_TEMPLATE` по TCP 9229: приложение
+     перечитывает шаблон и его зависимости (`<include>`, `.css`) с диска и
+     перерисовывает окно **без пересборки**;
+   - `.rs` / `Cargo.toml` → фоновая пересборка и hot-swap с сохранением
+     состояния. Перед kill старого процесса supervisor шлёт `SAVE_ALL\n`
+     (graceful save state + geometry, ответ `ok` ≤ 500 мс); при таймауте —
+     fallback на `TerminateProcess`.
 
    Env-переменные, которые supervisor передаёт дочернему процессу:
    - `LIGHT_SWAP=1` — текущий запуск является hot-swap (не cold start).
@@ -1931,6 +2024,38 @@ light dev --verbose
 # Полный сброс кэша dev-сборки перед стартом
 light dev --clean
 ```
+
+#### Один экземпляр, фиксированные порты, остановка
+
+Одновременно работает **один** `light dev`: порт DevTools `127.0.0.1:9229`
+глобальный. При запуске новый экземпляр проверяет порт и, если его держит
+другой Light (проверка — `PING` → `PONG`, а не открытость порта),
+останавливает его: `SAVE_ALL` → `SHUTDOWN` → при необходимости kill по PID.
+Это работает и для экземпляра, запущенного из другого проекта. Выигрывает
+последний запущенный.
+
+Порты фиксированы, фолбэка нет: DevTools — `9229`, Web UI — `9228`.
+
+| Ситуация | Поведение |
+|---|---|
+| 9229 занят другим `light dev` | предыдущий останавливается, новый занимает порт |
+| 9229 занят не-Light процессом | код 1, печатается PID и подсказка; чужой процесс не убивается |
+| 9228 занят | код 1 (Web UI-порт не подбирается); обход — `--no-web` или `--web-port` |
+| приложение не смогло занять 9229 | приложение выходит с кодом 2, supervisor печатает подсказку |
+
+Остановка:
+
+```bash
+light dev --stop
+```
+
+Идемпотентна: если ничего не запущено — «нет запущенного экземпляра light dev»,
+код 0. Останавливает supervisor и приложение, освобождает порты 9228/9229.
+`light devtools session stop` также останавливает экземпляр (best-effort).
+
+`light dev --detach` печатает PID и **фактические** порты из sidecar
+`.light/dev-instance.json`; если фоновый запуск не удался — `{"ok":false,…}`,
+хвост лога и код 1.
 
 #### Кэш и его инвалидация
 
@@ -1996,11 +2121,12 @@ Hot-reload сохраняет артефакты сборки в `target/hot-bui
 | `SNAPSHOT\n` | JSON + `\n` (или `null\n`) | Последний снимок состояния UI. |
 | `PING\n` | `PONG\n` | Проверка живости сервера. |
 | `CLICK <key>\n` | `ok\n` | Симулирует клик по элементу с ключом `key` (вызывает `Component::dispatch(key, Event::Click)` в UI-потоке при ближайшей перерисовке). |
-| `SET_STATE <field> <json>\n` | `not supported yet\n` | Заглушка: прямая запись в реактивные поля пока не реализована. |
+| `SET_STATE <field> <json>\n` | `ok:true\n` / `ok:false\n` / `timeout\n` / `missing field\n` / `invalid json\n` | Записывает реактивное поле через `Component::inject_state` (с 0.21.0). `ok:false` — активного окна нет, `timeout` — UI не ответил за 1 с. |
 | `SAVE_STATE\n` | `ok\n` / `error\n` | Сохраняет `.light/state.json` (снимок реактивных полей). |
-| `RELOAD_TEMPLATE\n` | `ok\n` / `error\n` | Перезагружает HTML-шаблон без пересборки бинарника. |
+| `RELOAD_TEMPLATE\n` | `ok\n` / `error\n` | Перечитывает HTML-шаблон и его зависимости (`<include>`, `.css`) с диска и перерисовывает UI без пересборки; изображения читаются с диска при рендере. |
 | `SAVE_ALL\n` | `ok\n` / `error\n` / `timeout\n` | Graceful save: `.light/state.json` + принудительная запись `.light/window.json` (обходит debounce). Используется supervisor'ом перед kill при hot-swap. |
-| `QUIT\n` | *(соединение закрывается)* | Корректно завершает сессию. |
+| `QUIT\n` | *(соединение закрывается)* | Закрывает соединение (процесс продолжает работу). |
+| `SHUTDOWN\n` | `ok\n` | Graceful-завершение приложения: `event_loop.exit()` (используется supervisor'ом при остановке). |
 | `TREE\n` | JSON + `\n` / `no ui\n` | Дерево VDOM (ключи, теги, текст, дети). |
 | `LAYOUT\n` | JSON + `\n` / `no ui\n` | Плоское дерево раскладки с `x,y,w,h`. |
 | `FIND <json>\n` | JSON + `\n` / `not found\n` / `invalid json\n` | Поиск элемента по `{"tag","text","attr"}`; возвращает `{key,tag,rect}`. |
@@ -2022,15 +2148,20 @@ light devtools layout                   # плоская раскладка с r
 light devtools find --tag button --text "+1"      # найти элемент → ключ + rect
 light devtools find --attr class=btn              # поиск по атрибуту
 
-# ⚠️ `find` ищет в основном статическом (до-рендер) дереве. С включённой
-# фичей `runtime-templates` элементы, созданные динамически (`v-if`,
-# `<template>`), могут не находиться — используйте `tree` или `state`
-# для просмотра актуального дерева.
+# `find` ищет по runtime-дереву (результат `render()` компонента), поэтому
+# находит и элементы, созданные динамически (`v-if`, `<template>`) с фичей
+# `runtime-templates` (с 0.21.0).
 
 # «потрогать» UI
-light devtools click --key 0.0.0        # клик по ключу узла
-light devtools type  --key 0.0.1 "hi"   # ввести текст в поле
-light devtools key    --key 0.0.1 Enter # именованная клавиша
+light devtools click       --key 0.0.0         # клик по ключу узла
+light devtools dblclick    --key 0.0.0         # двойной клик (@dblclick)
+light devtools mouse-down  --key 0.0.0         # нажатие кнопки (@mousedown; --button left|right|middle)
+light devtools mouse-up    --key 0.0.0         # отпускание кнопки (@mouseup; --button left|right|middle)
+light devtools move        --key tip_trigger   # курсор вошёл в узел (@mouseenter)
+light devtools move-leave  --key tip_trigger   # курсор покинул узел (@mouseleave)
+light devtools mouse-move  --key 0.0.0         # движение над узлом (@mousemove, координаты — центр узла)
+light devtools type        --key 0.0.1 "hi"    # ввести текст в поле
+light devtools key         --key 0.0.1 Enter   # именованная клавиша
 
 # снять состояние и скриншот
 light devtools state                    # JSON-снимок реактивных полей
@@ -2041,7 +2172,19 @@ light devtools shot --path .shots       # сохранить PNG в катало
 Если приложение не запущено (порт никто не слушает), CLI выводит понятную ошибку
 `Приложение не запущено (порт 9229)` и не падает.
 
-> ⚠️ **Ограничение:** Команда `light devtools move` может возвращать `ok:false` для элементов с `@mouseenter`/`@mouseleave`, если используется фича `runtime-templates`. В этом случае используйте `light devtools click` (клик) для программного вызова обработчика, либо тестируйте наведение вручную.
+> **`click` / `dblclick` / `mouse-down` / `mouse-up` / `move` / `move-leave` /
+> `mouse-move`:** с 0.22.0 все эти команды работают и с фичей
+> `runtime-templates`: если статический диспетчер не нашёл ключ, обработчик
+> вызывается через `invoke_handler`. Для элементов шаблона с обработчиком ключ
+> в runtime-дереве — **имя обработчика** (например, `show_tip`), а не
+> позиционный `.0.1`; реальный ключ всегда можно получить через
+> `light devtools find` или `tree`.
+
+> **`click` — настоящий клик.** Если ключ принадлежит кнопке
+> `type="submit"` внутри формы с невалидными полями, проверка поглощает
+> событие и пользовательский `@click` **не вызывается** (как при ручном
+> клике). Чтобы проверить обработчик, приведите форму в валидное состояние
+> (заполните поля через `light devtools type`, сверьте `state`).
 
 #### Сохранение скриншота
 
@@ -2102,6 +2245,7 @@ light devtools tree                     # логируется в actions.jsonl
 light devtools shot --path shots        # PNG + ссылка в actions.jsonl
 light devtools click --key 0.0.0
 light devtools session stop             # → "Session stopped: …"; пишет summary.md
+                                        # и останавливает запущенный light dev (best-effort)
 ```
 
 **Автоматически через `light dev`:**
@@ -2170,8 +2314,9 @@ light dev --web-port 8080 # кастомный порт
 > дефолт (enabled=true, port=9228). Явное `--web-port` принудительно включает
 Web UI, даже если `dev.devtools.web.enabled: false`.
 
-Если запрошенный порт занят, CLI попытается занять следующий (до +10) и
-напечатает фактический адрес в консоли.
+Если запрошенный порт занят, `light dev` завершается с ошибкой (код 1): порт
+Web UI не подбирается автоматически. Обход — освободить порт, указать другой
+через `--web-port` или отключить Web UI флагом `--no-web`.
 
 **HTTP API (локальный, только 127.0.0.1):**
 
@@ -2285,6 +2430,19 @@ CLI-команды для работы с компонентами (`light searc
 4. `light dev` **автоматически обнаруживает** кастомные теги в шаблонах проекта
    и, в зависимости от режима (TTY/non-TTY/`--no-auto-install`), предлагает или
    сразу устанавливает нужный крейт.
+5. Приложение обязано сослаться на крейт-плагин — `use light_fw_ui as _;`
+   (или другой плагин) в `main.rs`. Реестр `linkme` собирается линкером, и
+   записи из крейта, на который нет ссылок, вырезаются: без этой строки
+   элемент отрендерится пустым, а в stderr появится
+   `light: <тег>: плагин не подключён`.
+
+**Одинаковый рендер в dev и release.** Контент элемента собирает сам плагин
+(`CustomElement::render`) — и в `light dev`, где шаблон читается с диска, и в
+обычной сборке, где дерево сгенерировано `#[template]` на этапе компиляции.
+Атрибуты (`{{ поле }}` и `:атрибут="путь"`) и дочерние узлы передаются плагину
+в обоих случаях. CSS-каскад на корень кастомного элемента не применяется —
+оформление задаёт плагин своими атрибутами. Для тестов, которым нужна именно
+compile-time ветка, есть `Component::render_static()`.
 
 **Пример** — `examples/plugin-demo`:
 
@@ -2302,6 +2460,82 @@ pub struct Datepicker { /* … */ }
 > опубликовать на crates.io с метаданными `[package.metadata.light]`.
 
 > **Known issue.** Нативные атрибуты (`{{bg}}` в `<div>`, `{{text}}` в `<button>` и т.п.) **не** интерполируются — только атрибуты кастомных элементов (плагинов) поддерживают `{{ поле }}`. Отдельный тикет.
+
+---
+
+## Иконки (`<icon>`, light-fw-icons, 0.22.0)
+
+Иконки — отдельный крейт-плагин `light-fw-icons` (как `light-fw-ui`): ядро об
+иконках ничего не знает, а `light-gui` даёт только generic-хук «дополнительные
+шрифты» (`EXTRA_FONTS`).
+
+```html
+<icon name="user" size="24" color="#2563EB" />
+```
+
+| Атрибут | Обязателен | Значение |
+| --- | --- | --- |
+| `name` | да | Имя иконки (`user`, `search`, `heart`, …) — 1001 имя. Регистр важен. |
+| `size` | нет | Размер в px — семантика CSS `font-size`, не `width`/`height`. Без него иконка наследует размер шрифта родителя. |
+| `color` | нет | `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `0xRRGGBB[AA]`. |
+
+**Неизвестное или пустое `name`** — плейсхолдер `□` и однократное предупреждение
+в stderr — **в том числе в release-сборке**: молчаливой пустой иконки не бывает.
+
+**Подключение:**
+
+```toml
+# Cargo.toml приложения
+[dependencies]
+light-fw-icons = "0.22"
+
+# Разрешает тег `<icon>` макросу `#[template]` в этом пакете.
+[package.metadata.light.provides]
+elements = ["icon"]
+```
+
+```rust
+// main.rs: плагины регистрируются linkme-линкером — нужна ссылка на крейт,
+// иначе `<icon>` отрендерится пустым с предупреждением «плагин не подключён».
+use light_fw_icons as _;
+```
+
+Если `<icon>` уже используется, а зависимости нет, `light check` / `light dev`
+предложат установить `light-fw-icons` (крейт есть в реестре); в неинтерактивном
+режиме — установят автоматически.
+
+**Размер и масштабирование.** `size` — это `font-size` в пикселях. Глиф
+векторный и растеризуется под каждый размер, поэтому увеличение не теряет
+качества. Без `size` иконка наследует размер шрифта родителя:
+
+```html
+<div font-size="20"><icon name="bell" /></div>   <!-- 20 px -->
+```
+
+Относительных единиц (`em`, `%`, `rem`) в Light пока нет — только px или
+наследование. Высота строки с иконкой считается по всей цепочке шрифтов
+(`FontMetrics::line_metrics`), поэтому глиф целиком помещается в свой
+прямоугольник и не обрезается.
+
+**Ограничения.**
+
+- CSS-каскад и CSS-классы на корень `<icon>` не применяются: размер и цвет —
+  только атрибутами `size`/`color` (общее правило для кастомных элементов).
+- Невалидный `size` (не число или `<= 0`) молча игнорируется — иконка
+  наследует размер родителя; невалидный `color` не применяется (в debug-сборке
+  срабатывает `debug_assert` парсера цвета). Предупреждения нет — кандидат в
+  доработку.
+- Список имён: `light_fw_icons::names()`; таблица `name<TAB>hex` — в
+  `assets/icons.tsv` крейта.
+
+**Лицензии.** Шрифт набора — SIL OFL 1.1, глифы — CC BY 4.0. Полная атрибуция
+и тексты лицензий — в `NOTICE.md` и `assets/LICENSE-*` крейта
+`light-fw-icons`. Публичный API Light (`<icon>`, имена иконок, файлы `lfw-*`)
+не использует сторонних торговых обозначений.
+
+**Dev и release.** `<icon>` рендерится одинаково: и в `light dev` (шаблон
+читается с диска), и в релизной сборке (`#[template]`), включая динамические
+атрибуты (`:name="icon_name"`). Демо — `examples/icons-demo`.
 
 ---
 

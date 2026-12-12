@@ -44,7 +44,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-light-fw = "0.20"
+light-fw = "0.22"
 
 [features]
 dev-mode = ["light-fw/dev-mode"]
@@ -106,21 +106,28 @@ light dev            # hot-reload + DevTools
 
 | Задача | Команда |
 |---|---|
-| Разработка (hot-reload HTML + `.rs`, DevTools) | `light dev` |
+| Разработка (hot-reload HTML/CSS/PNG + `.rs`, DevTools) | `light dev` |
 | Разработка + сессия ИИ-агента | `light dev --agent` |
+| Остановить запущенный `light dev` | `light dev --stop` |
 | Сборка release + путь и размер бинарника | `light build` |
 
 ```bash
-light dev          # hot-reload; правки HTML применяются мгновенно
+light dev          # hot-reload; правки HTML/CSS/PNG применяются мгновенно
 light build        # cargo build --release, затем показывает путь к .exe
 ```
 
-- `light dev` — supervisor: собирает бинарник, следит за `templates/` и `src/`;
-  правки HTML шлют `RELOAD_TEMPLATE` (мгновенно), правки `.rs` — инкрементальная
+- `light dev` — supervisor: собирает бинарник, следит за `templates/` (включая
+  вложенные каталоги и `<include>`) и `src/`; правки `.html`, `.css` и `.png` шлют
+  `RELOAD_TEMPLATE` (мгновенно, без пересборки), правки `.rs` — инкрементальная
   пересборка и перезапуск с сохранением состояния.
 - `light build` — оборачивает `cargo build --release` и после сборки печатает
   путь к бинарнику и его размер. Флаги: `-f form` (фича), `--no-release`
   (debug-сборка), `--no-auto-install`, дополнительные аргументы `cargo` после `--`.
+
+`light dev` — один экземпляр: повторный запуск останавливает предыдущий
+и поднимает новый (последний выигрывает). Порты фиксированы (DevTools 9229, Web UI
+9228), без фолбэка. Остановить: `light dev --stop` (идемпотентен; если ничего не
+запущено — код 0).
 
 ### Ручной `cargo` (альтернатива)
 
@@ -174,10 +181,10 @@ fn main() {
 ```
 
 Пересоберите (`light build`) — иконка появится у `.exe`. Для иконки *окна*
-используйте `icon` у `<window>` (см. [guide.md](guide.md#окно)).
+используйте `icon` у `<window>` (см. [guide.md](https://gifoff.github.io/light/guide.html#окно)).
 
 ## Дальше
 
-- [Руководство пользователя](guide.md) — директивы, стили, события и окна.
-- [Архитектура](ARCHITECTURE.md) — как устроен фреймворк.
-- [Разработка компонентов](COMPONENT_AUTHORING.md) — свои элементы и поведения.
+- [Руководство пользователя](https://gifoff.github.io/light/guide.html) — директивы, стили, события и окна.
+- [Архитектура](https://gifoff.github.io/light/ARCHITECTURE.html) — как устроен фреймворк.
+- [Разработка компонентов](https://gifoff.github.io/light/COMPONENT_AUTHORING.html) — свои элементы и поведения.

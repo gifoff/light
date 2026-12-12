@@ -1,0 +1,10 @@
+<div>
+    <div @dblclick="on_dbl" @mousedown="on_down" @mouseenter="on_enter" @mouseleave="on_leave">area</div>
+    <div @mousedown="on_down" @mouseup="on_up" @mousemove="on_move">buttons</div>
+    <text v-model="typed" @keydown="on_keydown" @keyup="on_keyup" />
+    <button @click="on_click" @dblclick="on_dbl_btn">both</button>
+    <checkbox v-model="agree" @mouseenter="on_cb_enter">agree</checkbox>
+    <checkbox v-model="agree" @click="on_cb_click">agree click</checkbox>
+    <checkbox v-model="agree" @click="on_agree_seen">agree seen</checkbox>
+    <radio v-model="plan" value="x" @click="on_radio_click">radio x</radio>
+</div>

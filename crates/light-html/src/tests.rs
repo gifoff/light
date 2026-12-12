@@ -234,6 +234,35 @@ mod tests {
         let element = root_element(&nodes[0]);
         assert_eq!(attr_value(element, "required"), Some(""));
     }
+
+    #[test]
+    fn parses_void_link_without_slash() {
+        // `<link>` — void-элемент: закрывающий тег не требуется (как в HTML).
+        let nodes = parse("<link rel=\"stylesheet\" href=\"a.css\"><div>x</div>")
+            .expect("должен разобраться");
+        assert_eq!(nodes.len(), 2, "два корневых узла");
+        let link = root_element(&nodes[0]);
+        assert_eq!(link.name, "link");
+        assert!(link.children.is_empty(), "у <link> нет детей");
+        assert_eq!(attr_value(link, "rel"), Some("stylesheet"));
+        assert_eq!(attr_value(link, "href"), Some("a.css"));
+        let div = root_element(&nodes[1]);
+        assert_eq!(div.name, "div");
+    }
+
+    #[test]
+    fn parses_self_closing_link() {
+        let nodes = parse("<link rel=\"stylesheet\" href=\"a.css\" /><div>x</div>")
+            .expect("должен разобраться");
+        assert_eq!(nodes.len(), 2, "два корневых узла");
+        let link = root_element(&nodes[0]);
+        assert_eq!(link.name, "link");
+        assert!(link.children.is_empty(), "у <link> нет детей");
+        assert_eq!(attr_value(link, "rel"), Some("stylesheet"));
+        assert_eq!(attr_value(link, "href"), Some("a.css"));
+        let div = root_element(&nodes[1]);
+        assert_eq!(div.name, "div");
+    }
 }
 
 #[cfg(test)]

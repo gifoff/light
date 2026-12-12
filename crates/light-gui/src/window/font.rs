@@ -12,6 +12,26 @@ use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
 use crate::Error;
 use light_vdom::layout::TextMetrics;
 
+/// Дополнительный шрифт, регистрируемый плагином (например, набор иконок).
+///
+/// Плагин добавляет запись в distributed-slice [`EXTRA_FONTS`]; [`FontMetrics`]
+/// загружает их при старте и ищет в них глифы **раньше** основного шрифта для
+/// Private Use Area (U+E000..=U+F8FF), чтобы иконки не «перехватывались»
+/// системным шрифтом (на Windows `seguisym.ttf` покрывает часть PUA).
+pub struct ExtraFont {
+    /// Имя набора (для диагностики), например `"lfw-icons"`.
+    pub name: &'static str,
+    /// Байты TTF/OTF. Обычно `include_bytes!("…")` в крейте-плагине.
+    pub bytes: &'static [u8],
+}
+
+/// Все дополнительные шрифты, зарегистрированные плагинами.
+///
+/// Пустой слайс, если ни один плагин не подключён. Плагин добавляет запись:
+/// `#[linkme::distributed_slice(EXTRA_FONTS)] static F: ExtraFont = …;`
+#[linkme::distributed_slice]
+pub static EXTRA_FONTS: [ExtraFont];
+
 /// Шрифты, которые пробуются по порядку: сначала типовые для Windows,
 /// затем для Linux/Unix, затем macOS-названия.
 const CANDIDATES: &[&str] = &[
@@ -172,13 +192,41 @@ pub fn load_fallback_fonts() -> Vec<FontVec> {
     result
 }
 
+/// Загружает дополнительные шрифты из плагинного хука [`EXTRA_FONTS`].
+///
+/// Возвращает пустой `Vec`, если ни один плагин не подключён — это нормальная
+/// ситуация для сборок без иконок. Некорректный файл пропускается с
+/// диагностической строкой (не падает): плагин не должен ломать стартовое
+/// окно. Порядок — как объявлены в слайсе.
+fn load_extra_fonts() -> Vec<FontVec> {
+    let mut result = Vec::new();
+    for entry in EXTRA_FONTS.iter() {
+        if let Ok(font) = FontVec::try_from_vec(entry.bytes.to_vec()) {
+            // Отладочный лог — только в debug-сборке (как у эмодзи-фолбэков).
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "light: loaded extra font {:?} ({} bytes)",
+                    entry.name,
+                    entry.bytes.len()
+                );
+            }
+            result.push(font);
+        } else {
+            eprintln!("light: extra font {:?} is invalid", entry.name);
+        }
+    }
+    result
+}
+
 /// Метрики текста на системном шрифте + цепочка фолбэков.
 pub struct FontMetrics {
-    /// Полный набор шрифтов: [основной, фолбэки...]. Индекс 0 — основной.
+    /// Полный набор шрифтов: [основной, extras..., фолбэки...]. Индекс 0 —
+    /// основной; `1..=extra_len` — дополнительные шрифты плагинов.
     fonts: Vec<FontVec>,
+    /// Количество дополнительных (плагинных) шрифтов после основного.
+    extra_len: usize,
     texts: RefCell<HashMap<(u32, String), (f32, f32)>>,
     advances: RefCell<HashMap<(u32, char, usize), f32>>,
-    heights: RefCell<HashMap<u32, f32>>,
 }
 
 const TEXT_CACHE_LIMIT: usize = 4096;
@@ -187,14 +235,17 @@ impl FontMetrics {
     /// Загружает системный шрифт + все доступные фолбэки.
     pub fn load() -> Result<Self, Error> {
         let primary = load_system_font()?;
+        let extras = load_extra_fonts();
+        let extra_len = extras.len();
         let fallbacks = load_fallback_fonts();
         let mut fonts = vec![primary];
+        fonts.extend(extras);
         fonts.extend(fallbacks);
         Ok(Self {
             fonts,
+            extra_len,
             texts: RefCell::new(HashMap::new()),
             advances: RefCell::new(HashMap::new()),
-            heights: RefCell::new(HashMap::new()),
         })
     }
 
@@ -217,6 +268,20 @@ impl FontMetrics {
     ///
     /// Если глиф не найден нигде — `None` (рисуется плейсхолдер U+25A1).
     pub fn glyph_for(&self, ch: char) -> Option<(usize, GlyphId)> {
+        // 0. PUA (Private Use Area): сначала extras — плагины-наборы иконок.
+        //    На Windows/Linux системный шрифт (seguisym/DejaVu) может содержать
+        //    часть PUA, поэтому без этого приоритета иконки «перехватываются».
+        //    (Ссылка на `extra_len` здесь — extras идут сразу после основного,
+        //    поэтому индексы 1..=extra_len — именно они.)
+        let cp = ch as u32;
+        if (0xE000..=0xF8FF).contains(&cp) {
+            for (idx, font) in self.fonts.iter().enumerate().skip(1).take(self.extra_len) {
+                let id = font.glyph_id(ch);
+                if id.0 != 0 && font.outline(id).is_some() {
+                    return Some((idx, id));
+                }
+            }
+        }
         // 1. Основной шрифт — первым, для любого символа.
         let id = self.fonts[0].glyph_id(ch);
         if id.0 != 0 {
@@ -270,6 +335,32 @@ impl FontMetrics {
             }
         }
     }
+
+    /// Вертикальные метрики строки: `(ascent, descent)` — максимум `ascent` и
+    /// минимум `descent` по шрифтам, чьи глифы реально участвуют в строке.
+    ///
+    /// Высота строки — `ascent - descent`. Метрики берутся по всей
+    /// фолбэк-цепочке, а не только по основному шрифту: глиф из extra-шрифта
+    /// (иконки) может иметь больший `ascent` (`448/512` у `lfw-icons.ttf`
+    /// против `2210/2724` у Segoe UI) и при расчёте по основному шрифту
+    /// вылезает за прямоугольник текста и обрезается
+    /// (`paint::render` рисует внутри `canvas.clipped`).
+    ///
+    /// Для текста без фолбэков возвращает метрики основного шрифта — поведение
+    /// не меняется.
+    pub fn line_metrics(&self, text: &str, font_size: f32) -> (f32, f32) {
+        let primary = self.fonts[0].as_scaled(PxScale::from(font_size));
+        let mut ascent = primary.ascent();
+        let mut descent = primary.descent();
+        for ch in text.chars() {
+            if let Some((idx, _)) = self.glyph_for(ch) {
+                let scaled = self.fonts[idx].as_scaled(PxScale::from(font_size));
+                ascent = ascent.max(scaled.ascent());
+                descent = descent.min(scaled.descent());
+            }
+        }
+        (ascent, descent)
+    }
 }
 
 impl TextMetrics for FontMetrics {
@@ -294,14 +385,11 @@ impl TextMetrics for FontMetrics {
                 advance
             })
             .sum();
-        let height = if let Some(height) = self.heights.borrow().get(&size) {
-            *height
-        } else {
-            let scaled = self.fonts[0].as_scaled(PxScale::from(font_size));
-            let height = scaled.ascent() - scaled.descent();
-            self.heights.borrow_mut().insert(size, height);
-            height
-        };
+        // Высота строки — по фолбэк-цепочке (см. [`line_metrics`]): глиф из
+        // extra-шрифта может иметь больший ascent и выйти за прямоугольник,
+        // если считать высоту только по основному шрифту.
+        let (ascent, descent) = self.line_metrics(text, font_size);
+        let height = ascent - descent;
         let measured = (width, height);
         let mut texts = self.texts.borrow_mut();
         if texts.len() >= TEXT_CACHE_LIMIT {
@@ -395,7 +483,81 @@ mod tests {
         );
     }
 
-    /// ТЗ 0.14.3 Task 6.3: на Windows 🔥 должен резолвиться в один из
+    /// Регресс основного текста: для строк, чьи глифы все в основном шрифте
+    /// (ASCII), `line_metrics` возвращает ровно метрики основного шрифта —
+    /// поведение текста без фолбэков не меняется. Сравниваем с `as_scaled`,
+    /// а не с числом (высота зависит от конкретного системного шрифта).
+    #[test]
+    fn line_metrics_primary_text_matches_primary_font() {
+        let Ok(metrics) = FontMetrics::load() else {
+            eprintln!(
+                "SKIP: system font unavailable ({}); line_metrics() not checked on this platform",
+                std::env::consts::OS
+            );
+            return;
+        };
+        let size = 20.0;
+        let text = "Ag";
+        let font = metrics.font();
+        let scaled = font.as_scaled(PxScale::from(size));
+
+        let (ascent, descent) = metrics.line_metrics(text, size);
+
+        assert!(
+            (ascent - scaled.ascent()).abs() < 0.01,
+            "line_metrics() ascent {ascent} must equal primary font ascent \
+             ({})",
+            scaled.ascent()
+        );
+        assert!(
+            (descent - scaled.descent()).abs() < 0.01,
+            "line_metrics() descent {descent} must equal primary font descent \
+             ({})",
+            scaled.descent()
+        );
+    }
+
+    /// Инвариант measure ↔ line_metrics: высота из `measure` равна
+    /// `ascent - descent` из `line_metrics` (одна и та же расчётка, поэтому
+    /// прямоугольник layout гарантированно совпадает с базовой линией paint).
+    /// Ширина здесь — сумма шагов глифов, как раньше.
+    #[test]
+    fn measure_height_equals_line_metrics() {
+        let Ok(metrics) = FontMetrics::load() else {
+            eprintln!(
+                "SKIP: system font unavailable ({}); measure/line_metrics invariant not checked",
+                std::env::consts::OS
+            );
+            return;
+        };
+        let size = 20.0;
+        let text = "Ag";
+        let font = metrics.font();
+        let scaled = font.as_scaled(PxScale::from(size));
+
+        let (width, height) = metrics.measure(text, size);
+        let (ascent, descent) = metrics.line_metrics(text, size);
+
+        assert!(
+            (height - (ascent - descent)).abs() < 0.01,
+            "measure() height {height} must equal line_metrics() ascent - descent \
+             ({} - {})",
+            ascent,
+            descent
+        );
+        // Ширина не изменилась: сумма h_advance по символам основного шрифта.
+        let expected_width: f32 = text
+            .chars()
+            .map(|ch| scaled.h_advance(font.glyph_id(ch)))
+            .sum();
+        assert!(
+            (width - expected_width).abs() < 0.01,
+            "measure() width {width} must equal sum of glyph advances \
+             ({expected_width})"
+        );
+    }
+
+    /// ТЗ 0.14.3 Task 6.3: на Windows 🔥 должен резолиться в один из
     /// шрифтов (основной или фолбэк). На Linux/macOS тест пропускается,
     /// если Noto/Symbola/AppleColorEmoji не установлены.
     #[test]
@@ -436,5 +598,15 @@ mod tests {
             let (idx, _) = m.glyph_for(ch).unwrap();
             assert_eq!(idx, 0, "whitespace {:?} must be in primary", ch);
         }
+    }
+
+    /// Гарантирует, что в тестовом бинарнике `light-gui` плагинных шрифтов
+    /// нет: distributed-slice [`EXTRA_FONTS`] пустой и не «протекает» из
+    /// других крейтов. Это важно для изолированности: если бы какой-то
+    /// другой тест/демо подключил шрифт, он бы помешал проверкам
+    /// «основной шрифт = индекс 0».
+    #[test]
+    fn extra_fonts_slice_empty_in_light_gui_tests() {
+        assert_eq!(EXTRA_FONTS.iter().count(), 0);
     }
 }

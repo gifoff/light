@@ -216,6 +216,7 @@ mod tests {
             "light-fw-element-form",
             "light-fw-behavior-validation",
             "light-fw-ui",
+            "light-fw-icons",
         ];
         let r = ComponentRegistry::builtin();
         for name in covered {

@@ -1,0 +1,113 @@
+<style>
+    #css-id { width: 150px; background: #112233; }
+    .css-card { padding: 6px; background: #EEF2FF; }
+    .css-important { background: #FFE4E6 !important; }
+    .css-important { background: #000000; }
+    div > span.css-child { color: #7C3AED; }
+    #css-inline { width: 500px; background: #DC2626; }
+</style>
+<link rel="stylesheet" href="../assets/theme.css" />
+
+<window title="Widgets Gallery" width="1200" height="860" resizable="false" background="#F8FAFC">
+    <titlebar background="#1F2937" height="36" padding-left="12" align-items="center">
+        <div font-color="#F9FAFB" font-size="15">Widgets Gallery — E2E (0.22.0)</div>
+    </titlebar>
+
+    <div direction="vertical" padding="12">
+
+        <!-- 1. Заголовки + span + image -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <h1>h1</h1><h2>h2</h2><h3>h3</h3><h4>h4</h4><h5>h5</h5>
+            <span aria-label="el-span" font-color="#0F766E">span</span>
+            <image src="assets/logo.png" width="40" height="40" alt="logo" aria-label="el-image" />
+        </div>
+
+        <!-- 2. Все 9 событий -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <button type="button" @click="on_click" aria-label="ev-click">Клик</button>
+            <div @dblclick="on_dblclick" aria-label="ev-dblclick" background="#E0E7FF" padding="8" margin="6">Двойной клик</div>
+            <div @mousedown="on_mousedown" aria-label="ev-mousedown" background="#E0E7FF" padding="8" margin="6">Нажатие</div>
+            <div @mouseup="on_mouseup" aria-label="ev-mouseup" background="#E0E7FF" padding="8" margin="6">Отпускание</div>
+            <div @mouseenter="on_mouseenter" @mouseleave="on_mouseleave" aria-label="ev-hover" background="#E0E7FF" padding="8" margin="6">Наведение</div>
+            <div @mousemove="on_mousemove" aria-label="ev-mousemove" background="#E0E7FF" padding="8" margin="6">Движение</div>
+            <button type="button" @keydown="on_keydown" @keyup="on_keyup" aria-label="ev-key">Клавиши</button>
+            <button type="button" @click="on_explicit_click" key="explicit-key" aria-label="ev-explicit">Явный ключ</button>
+        </div>
+
+        <!-- 3. Поля ввода -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <text v-model="typed" placeholder="Введите текст" aria-label="field-typed" width="180" margin="6" />
+            <password v-model="secret" placeholder="Секрет" aria-label="field-secret" width="140" margin="6" />
+            <text v-model="note" textarea resize="vertical" aria-label="field-note" width="220" height="56" />
+        </div>
+
+        <!-- 4. Форма: required + v-model (БЕЗ @validate и БЕЗ :validator) -->
+        <div role="form" aria-label="form-gallery" direction="horizontal" align-items="center" margin-bottom="6">
+            <text v-model="email" required placeholder="E-mail" aria-label="field-email" width="180" margin="6" />
+            <checkbox v-model="agree" @click="on_agree_click" aria-label="field-agree">Есть @click</checkbox>
+            <checkbox v-model="flagged" @click="on_flagged_click" aria-label="field-flagged">Флаг</checkbox>
+            <checkbox v-model="plain" aria-label="field-plain">Без @click</checkbox>
+            <radio v-model="plan" value="free" aria-label="field-plan-free">Free</radio>
+            <radio v-model="plan" value="pro" aria-label="field-plan-pro">Pro</radio>
+            <radio v-model="plan" value="team" aria-label="field-plan-team">Team</radio>
+            <select v-model="city" aria-label="field-city" margin="6">
+                <option value="msk">Москва</option>
+                <option value="spb">Санкт-Петербург</option>
+                <option value="kzn">Казань</option>
+            </select>
+            <button type="submit" @click="on_submit" aria-label="form-submit">Отправить</button>
+        </div>
+
+        <!-- 5. CSS: inline > CSS, класс, id, !important, потомок, внешний файл -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <div id="css-inline" width="220" height="36" background="#16A34A" aria-label="css-inline" margin="6" />
+            <div class="css-card" width="140" height="36" aria-label="css-class" margin="6" />
+            <div id="css-id" height="36" aria-label="css-id" margin="6" />
+            <div class="css-important" width="140" height="36" aria-label="css-important" margin="6" />
+            <div width="140" height="36" margin="6"><span class="css-child" aria-label="css-child">потомок</span></div>
+            <div class="theme-box" width="140" height="36" aria-label="css-external" />
+        </div>
+
+        <!-- 6. Иконки -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <icon name="user" size="28" color="#2563EB" />
+            <icon name="search" size="28" color="#0F766E" />
+            <icon name="heart" size="28" color="#DC2626" />
+            <icon name="bell" size="28" color="#B45309" />
+            <icon name="star" size="28" color="#7C3AED" />
+            <icon name="check" size="28" color="#15803D" />
+            <icon name="trash" size="28" color="#B91C1C" />
+            <icon name="home" size="28" color="#1F2937" />
+            <icon name="eye" size="28" color="#0F766E" />
+        </div>
+
+        <!-- 7. Плагинные виджеты (триггеры) -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <div @mouseenter="tooltip_show" @mouseleave="tooltip_hide" aria-label="tooltip-trigger" background="#E0E7FF" padding="8" margin="6">Наведи</div>
+            <button type="button" @click="open_dialog" aria-label="dialog-open">Диалог</button>
+            <button type="button" @click="on_toast" aria-label="toast-trigger">Toast</button>
+            <!-- <progress> игнорирует width (корень всегда 100% родителя),
+                 поэтому ширину задаёт обёртка. aria-label нужен E2E-раннеру
+                 (find --tag progress не работает: у корня Custom-элемента
+                 VElement.tag пустой). -->
+            <div width="240" height="14" margin="6" aria-label="progress-wrap">
+                <progress value="40" max="100" color="#2563EB" background="#E5E7EB" />
+            </div>
+        </div>
+
+        <!-- 8. Журнал: то, что проверяют DevTools и скриншоты -->
+        <div aria-label="event-log" font-size="13" font-color="#374151">
+            last_event = {{ last_event }} | count = {{ event_count }} | typed = {{ typed }} | agree = {{ agree }} | flagged = {{ flagged }} | plain = {{ plain }} | plan = {{ plan }} | city = {{ city }} | submitted = {{ submitted }} | dialog = {{ dialog_open }} | tooltip = {{ show_tooltip }}
+        </div>
+    </div>
+
+    <!-- Оверлеи — прямые дети <window>: top/left отсчитываются от окна.
+         tooltip в пустой области (ниже контента) — не перекрывает клики. -->
+    <tooltip v-if="show_tooltip" text="Подсказка" position="absolute" top="560" left="30"
+             background="#111827" font-color="#F9FAFB" />
+    <dialog v-if="dialog_open" title="Диалог" position="absolute" top="140" left="420" width="360">
+        <div aria-label="dialog-body">Плагинный оверлей открыт. Закрой его.</div>
+        <button type="button" @click="close_dialog" aria-label="dialog-close">Закрыть</button>
+    </dialog>
+    <toast-container position="absolute" top="48" right="8" />
+</window>

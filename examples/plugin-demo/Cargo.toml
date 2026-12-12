@@ -29,7 +29,7 @@ linkme = "0.3"
 core = "^0.18"
 
 [package.metadata.light.provides]
-elements = ["datepicker"]
+elements = ["datepicker", "stat-probe"]
 
 [lints]
 workspace = true

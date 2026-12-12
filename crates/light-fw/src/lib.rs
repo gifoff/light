@@ -218,7 +218,18 @@ pub fn run(component: impl Component + 'static) -> crate::Result<()> {
         }
         match enable_devtools(9229) {
             Ok(port) => eprintln!("DevTools listening on 127.0.0.1:{port}"),
-            Err(error) => eprintln!("Не удалось запустить сервер DevTools на порту 9229: {error}"),
+            Err(error) => {
+                eprintln!("Не удалось запустить сервер DevTools на порту 9229: {error}");
+                // ТЗ PHASE3-04: под supervisor (`light dev`) приложение не
+                // должно молча работать без DevTools — порт фиксированный,
+                // если его не удалось занять, это ошибка: выходим с кодом 2.
+                if std::env::var_os("LIGHT_DEV_SUPERVISOR").is_some() {
+                    eprintln!(
+                        "light: порт 9229 занят. Остановите другой `light dev`: `light dev --stop`"
+                    );
+                    std::process::exit(2);
+                }
+            }
         }
     }
     // Фабрика: (width, height, window) -> Box<dyn RendererBackend>.
@@ -311,10 +322,23 @@ pub fn run_with_config(
         {
             match enable_devtools(devtools.port) {
                 Ok(port) => eprintln!("DevTools listening on 127.0.0.1:{port}"),
-                Err(error) => eprintln!(
-                    "Не удалось запустить сервер DevTools на порту {}: {error}",
-                    devtools.port
-                ),
+                Err(error) => {
+                    eprintln!(
+                        "Не удалось запустить сервер DevTools на порту {}: {error}",
+                        devtools.port
+                    );
+                    // ТЗ PHASE3-04: под supervisor (`light dev`) приложение
+                    // не должно молча работать без DevTools — порт
+                    // фиксированный, если его не удалось занять, это ошибка:
+                    // выходим с кодом 2.
+                    if std::env::var_os("LIGHT_DEV_SUPERVISOR").is_some() {
+                        eprintln!(
+                            "light: порт {} занят. Остановите другой `light dev`: `light dev --stop`",
+                            devtools.port
+                        );
+                        std::process::exit(2);
+                    }
+                }
             }
         }
     }

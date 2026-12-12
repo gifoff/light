@@ -99,7 +99,7 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
 - **Web UI DevTools**: браузерный интерфейс для инспекции VDOM, State и логов ✓.
 - Крейт `light-fw-devtools-web` (tiny_http, без tokio/axum/tungstenite), HTTP 127.0.0.1:9228 + SSE (500 мс) ✓.
 - Флаги `light dev --no-web` и `--web-port <ПОРТ>` ✓.
-- Конфиг `dev.devtools.web.{enabled, port}` в `light.config.json`, приоритет флагов > конфиг > дефолт, fallback порта +1..+10 ✓.
+- Конфиг `dev.devtools.web.{enabled, port}` в `light.config.json`, приоритет флагов > конфиг > дефолт, fallback порта +1..+10 ✓ (удалён в 0.22.0: порты фиксированные, занят → ошибка).
 - Визуализация дерева VDOM (ключи, теги, текст, дети) + панель State (SNAPSHOT) + Event Log ✓.
 - Команды из браузера: Click selected, Screenshot (base64), Refresh ✓.
 - JSON-контракт: HTTP → `{ok, result}`, SSE → `{kind, data}` ✓.
@@ -132,32 +132,68 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
 - **Тестирование без окон**: Возможность запускать UI-компоненты в headless-режиме через `light test`.
 - [x] Этап 1: скелет 5 новых крейтов (light-reactivity, light-vdom,
       light-gui, light-render-cpu, light-render-gpu) + workspace + зависимости.
-- [ ] Этап 2: перенос реактивности (src/reactive/ → light-reactivity).
-- [ ] Этап 3: перенос VDOM + layout (vdom.rs, layout.rs, dom.rs → light-vdom).
-- [ ] Этап 4: перенос окна + a11y (window/, control.rs, a11y/ → light-gui).
-- [ ] Этап 5: перенос CPU-рендера (render/softbuffer.rs, window/paint.rs → light-render-cpu).
-- [ ] Этап 6: перенос GPU-рендера (render/wgpu.rs → light-render-gpu).
-- [ ] Этап 7: `light-fw` становится фасадом, `light-fw-core` помечен deprecated.
+- [x] Этап 2: перенос реактивности (src/reactive/ → light-reactivity).
+- [x] Этап 3: перенос VDOM + layout (vdom.rs, layout.rs, dom.rs → light-vdom).
+- [x] Этап 4: перенос окна + a11y (window/, control.rs, a11y/ → light-gui).
+- [x] Этап 5: перенос CPU-рендера (render/softbuffer.rs, window/paint.rs → light-render-cpu).
+- [x] Этап 6: перенос GPU-рендера (render/wgpu.rs → light-render-gpu).
+- [x] Этап 7: `light-fw` становится фасадом, `light-fw-core` помечен deprecated.
 
 ---
 
-## Версия 0.21.0 — UI Foundation (CSS и базовые виджеты)
+## Версия 0.21.0 (выполнено) — UI Foundation: Widgets & Overlays
 
-*Цель: сделать фреймворк пригодным для верстки сложных интерфейсов.*
+*Цель: базовые виджеты и оверлеи. CSS-скоуп перенесён в 0.22.0 — версия вышла
+без него, чтобы не задерживать виджеты.*
 
-- **CSS-каскады**: Поддержка стилей через классы (`.class`), каскадирование, приоритеты.
-- **Внешние стили**: Возможность подключения `.css` файлов.
-- **Базовые виджеты** (через Plugin API): Tooltip, Modal/Alert, ProgressBar, Toast.
-- **Иконки**: Компонент `<icon name="..." />`.
+- **Базовые виджеты** (через Plugin API): Tooltip, Toast, Dialog (Modal/Alert),
+  ProgressBar ✓.
+- **Оверлеи**: z-порядок, `pointer-events`, абсолютное позиционирование
+  `top/right/bottom/left`, форс-инвалидация toast/tooltip ✓.
+- **CLI/инфраструктура**: настраиваемый реестр, `light search --yes/--json`,
+  `init --headless`, `dev --detach`, единый `AGENTS.md` ✓.
 
 ---
 
-## Версия 0.22.0 — Data & Metrics (Таблицы и метрики)
+## Версия 0.22.0 — CSS Foundation & Icons
+
+*Цель: закрыть CSS-обещание 0.21.0 (перенесено, т.к. 0.21.0 вышел без CSS).*
+
+- **CSS-каскады** ✅ (compile-time): `<style>`-блок и внешний `.css`;
+  селекторы по стандартной CSS-семантике (`tag`, `.class`, `#id`, составные,
+  потомки/дети); каскад со специфичностью; инлайн-атрибуты имеют приоритет;
+  маппинг на существующий `Style`; ошибки на неизвестные свойства.
+- **Внешние стили** ✅ (compile-time и runtime): подключение `.css` (через
+  `<link rel="stylesheet">`); hot-reload `.css`, вложенных `<include>` и
+  `.png` в `light dev` — без пересборки.
+- **Новый крейт `light-fw-css`**: токенайзер, парсер селекторов/деклараций,
+  `StylePatch` и специфичность; без зависимостей от `light-vdom` (его
+  используют и `light-macros`, и `light-vdom`).
+- **Иконки** ✅: `<icon name="..." />` — отдельный крейт-плагин `light-fw-icons`
+  (как `light-fw-ui`), не встроенный в ядро: шрифт набора под SIL OFL 1.1,
+  глифы — CC BY 4.0 (полная атрибуция — `NOTICE.md` крейта), 1001 имя из
+  `icons.tsv`; ядро получает только generic-хук «дополнительные шрифты»
+  (`EXTRA_FONTS` в `light-gui`), знаний об иконках в ядре нет.
+- **Оба пути**: статический codegen (`light-macros`) и `runtime-templates`,
+  покрыты тестами.
+- **Фазы**: 1) `light-fw-css` (парсер/AST/`StylePatch`) ✅, 2) каскад на
+  compile-time ✅, 3) каскад в runtime + hot-reload `.css`/`<include>`/`.png` ✅,
+  4) `light-fw-icons` ✅, 5) E2E всех виджетов и событий со скриншотами «до/после» ✅.
+- **Один экземпляр `light dev`** ✅: последний запуск останавливает предыдущий
+  (определение по `PING` → `PONG`, `SHUTDOWN`), фиксированные порты
+  (9229 DevTools / 9228 Web, без фолбэка), `light dev --stop` (идемпотентен),
+  код 1 при занятом чужим порту, код 2 если приложение не заняло DevTools.
+
+---
+
+## Версия 0.23.0 — Data & Metrics (Таблицы и метрики)
 
 - **Виджеты данных**: Table (виртуализированный скроллинг), List (динамические списки).
-- **Performance Metrics**: Сбор FPS, времени клика, Diff-а, Layout-а. Вывод в Web UI DevTools.
+- **Performance Metrics**: FPS, время клика, Diff, Layout; вывод в Web UI DevTools.
+- **Quick wins (перенесены из 0.22.0)**: `--pre` для `search`/`add`, нативная
+  интерполяция `{{}}`, настоящий semver в vdom-матчере (T17), T6/T7/D3.
 
-## Версия 0.23.0+ — Ecosystem & Cross-platform
+## Версия 0.24.0+ — Ecosystem & Cross-platform
 - **Кросс-компиляция**: CI-матрицы для сборки под Linux/Windows/macOS из любой ОС.
 - **Каталог компонентов**: Развитие `light search` и `light check`.
 

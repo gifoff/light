@@ -43,6 +43,14 @@ pub enum DevtoolsCmd {
     Move(MoveArgs),
     /// Симулировать уход курсора с элемента (Mouseleave).
     MoveLeave(MoveArgs),
+    /// Двойной клик по ключу.
+    Dblclick(MoveArgs),
+    /// Нажатие кнопки мыши.
+    MouseDown(MouseButtonArgs),
+    /// Отпускание кнопки мыши.
+    MouseUp(MouseButtonArgs),
+    /// Движение курсора над узлом (координаты — центр узла из раскладки).
+    MouseMove(MoveArgs),
     /// Управление session recorder: start / stop.
     Session(SessionArgs),
 }
@@ -118,11 +126,11 @@ pub struct KeyArgs {
     #[arg(long, required = true)]
     key: String,
     /// Именованная клавиша.
-    #[arg(required = true, value_enum)]
+    #[arg(required = true, value_enum, ignore_case = true)]
     named: NamedKey,
 }
 
-#[derive(Clone, Copy, ValueEnum, Debug)]
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
 enum NamedKey {
     Enter,
     Tab,
@@ -162,6 +170,40 @@ pub struct MoveArgs {
     key: String,
 }
 
+#[derive(Args, Debug)]
+pub struct MouseButtonArgs {
+    /// Порт DevTools (по умолчанию 9229).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Выдавать JSON как есть.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+    /// Ключ узла.
+    #[arg(long, required = true)]
+    key: String,
+    /// Кнопка мыши.
+    #[arg(long, value_enum, default_value_t = ButtonArg::Left)]
+    button: ButtonArg,
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum ButtonArg {
+    Left,
+    Right,
+    Middle,
+}
+
+impl ButtonArg {
+    /// Строковое имя для протокола DevTools.
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum SessionAction {
     Start,
@@ -186,6 +228,35 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                     "Session stopped. Summary: {:?}",
                     summary.strip_prefix(&cwd)?
                 );
+                // ТЗ PHASE3-04: останавливаем и экземпляр `light dev` (lock +
+                // sidecar + порты 9228/9229) — best effort, как и сессия.
+                let outcome = light_fw_cli_core::dev::instance::stop(
+                    &cwd,
+                    light_fw_cli_core::dev::DEVTOOLS_PORT,
+                );
+                match outcome {
+                    Ok(light_fw_cli_core::dev::StopOutcome::Stopped {
+                        supervisor_pid,
+                        app_pid,
+                    }) => {
+                        println!(
+                            "light dev instance stopped: supervisor {}, app {}; ports 9228/9229 freed",
+                            supervisor_pid
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "-".to_owned()),
+                            app_pid
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "-".to_owned())
+                        );
+                    }
+                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {}
+                    Err(e) => {
+                        eprintln!(
+                            "light devtools session stop: не удалось остановить instance: {e}"
+                        );
+                        return Ok(1);
+                    }
+                }
             }
         }
         return Ok(0);
@@ -356,6 +427,46 @@ fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsReques
                 json: m.json,
             },
         ),
+        DevtoolsCmd::Dblclick(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "dblclick".into(),
+                body: Some(m.key.clone()),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseDown(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-down".into(),
+                body: Some(format!("{} {}", m.key, m.button.as_wire())),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseUp(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-up".into(),
+                body: Some(format!("{} {}", m.key, m.button.as_wire())),
+                save_path: None,
+                json: m.json,
+            },
+        ),
+        DevtoolsCmd::MouseMove(m) => (
+            m.port,
+            m.json,
+            DevtoolsRequest {
+                cmd: "mouse-move".into(),
+                body: Some(m.key.clone()),
+                save_path: None,
+                json: m.json,
+            },
+        ),
         DevtoolsCmd::Session(_) => unreachable!("handled earlier"),
     })
 }
@@ -439,4 +550,35 @@ fn log_error(cwd: &std::path::Path, req: &DevtoolsRequest, err: &str) -> anyhow:
     let result_val = Value::String(format!("error: {err}"));
     session::record_action(cwd, &req.cmd, &args_val, &result_val, None)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    /// D5 (PHASE5-03-FIX2): именованные клавиши `key` принимаются в любом
+    /// регистре (`Enter`/`enter`, `Tab`/`tab`, `Escape`/`escape`) — как
+    /// указано в доках и AGENTS.md.
+    #[test]
+    fn named_key_is_case_insensitive() {
+        for (s, want) in [
+            ("Enter", NamedKey::Enter),
+            ("enter", NamedKey::Enter),
+            ("Escape", NamedKey::Escape),
+            ("escape", NamedKey::Escape),
+            ("Tab", NamedKey::Tab),
+            ("tab", NamedKey::Tab),
+        ] {
+            let cli = crate::Cli::try_parse_from(["light", "devtools", "key", "--key", ".0.1", s])
+                .expect(s);
+            match cli.command {
+                crate::Command::Devtools(a) => match a.cmd {
+                    DevtoolsCmd::Key(k) => assert_eq!(k.named, want, "{s}"),
+                    _ => panic!("не Key"),
+                },
+                _ => panic!("не Devtools"),
+            }
+        }
+    }
 }

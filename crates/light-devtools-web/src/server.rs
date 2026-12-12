@@ -12,7 +12,9 @@
 //! возвращают `{"error":"devtools not running"}` (HTTP 200); сервер продолжает
 //! работать, а фронтенд сам переподключится.
 
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use tiny_http::{Header, Method, Server, StatusCode};
 
@@ -121,64 +123,64 @@ pub fn route(path: &str, method: &str, body: &str) -> RouterResponse {
     }
 }
 
-/// Строит список кандидатов портов: `base` либо `base..=base+10`.
-/// - `None` → пустой вектор;
-/// - `Some(0)` → ephemeral, один кандидат `[0]`;
-/// - `Some(b)` → `[b, b+1, …, b+10]` (saturating add, max u16::MAX).
+/// Строит список кандидатов портов: **ровно один** — `Some(p)` → `[p]`,
+/// `None` → пустой вектор. Порты не подбираются (ТЗ PHASE3-04): при ошибке
+/// бинда сообщаем `BindOutcome::Failed` и останавливаем `light dev`.
+/// `Some(0)` — ephemeral порт (для тестов).
 fn port_candidates(base: Option<u16>) -> Vec<u16> {
     match base {
-        Some(0) => vec![0],
-        Some(b) => (0..=10).map(|d| b.saturating_add(d)).collect(),
+        Some(p) => vec![p],
         None => vec![],
     }
 }
 
+/// Результат бинда web-сервера, который поток-обработчик сообщает родителю
+/// сразу после bind (до accept-цикла).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BindOutcome {
+    /// Сервер успешно привязан к порт `port`.
+    Bound(u16),
+    /// Web UI отключён в конфиге — сервер не запускается.
+    Disabled,
+    /// Не удалось привязать порт (например, занят чужим процессом).
+    Failed(String),
+}
+
 /// Запускает web-сервер в текущем потоке (блокирующе). Возвращает реальный порт,
-/// если бинд на порту `0` (для тестов), либо выбранный после fallback'а.
+/// если бинд на порту `0` (для тестов), либо выбранный порт.
 ///
 /// `shutdown` — общий флаг остановки; когда он становится `true`, главный
 /// цикл вызывает `server.unblock()` и завершается. Внешний код (см.
 /// [`WebServer`]) устанавливает флаг через свой `stop()` / `Drop`.
 ///
-/// При ошибке бинда на всех кандидатах печатает warning и возвращает `None`.
+/// При ошибке бинда отправляет наружу [`BindOutcome::Failed`] и завершается
+/// (без предупреждений «продолжаю без Web UI» — решение принимает родитель).
 fn serve_blocking_inner(
     opts: &ServeOptions,
     port_override: Option<u16>,
     shutdown: &std::sync::atomic::AtomicBool,
+    outcome_tx: mpsc::Sender<BindOutcome>,
 ) -> Option<u16> {
     if !opts.config.enabled {
         eprintln!("light dev: web ui отключён в light.config.json (devtools.web.enabled=false)");
+        let _ = outcome_tx.send(BindOutcome::Disabled);
         return None;
     }
 
-    // Базовый порт: override (тесты/порт `0`) либо конфиг (+ fallback +1..+10).
-    let base: Option<u16> = port_override.or(Some(opts.config.port));
-    let candidates = port_candidates(base);
+    // Базовый порт: override (тесты/порт `0`) либо из конфига.
+    // ТЗ PHASE3-04: ровно один кандидат — порт не подбирается.
+    let candidates = port_candidates(port_override.or(Some(opts.config.port)));
 
-    let mut last_err: Option<String> = None;
-    let mut bound: Option<Server> = None;
-    for p in &candidates {
-        match Server::http(format!("127.0.0.1:{p}")) {
-            Ok(s) => {
-                bound = Some(s);
-                break;
-            }
+    let server = match candidates.first() {
+        Some(&p) => match Server::http(format!("127.0.0.1:{p}")) {
+            Ok(s) => s,
             Err(e) => {
-                last_err = Some(e.to_string());
+                let _ = outcome_tx.send(BindOutcome::Failed(e.to_string()));
+                return None;
             }
-        }
-    }
-    let server = match bound {
-        Some(s) => s,
+        },
         None => {
-            eprintln!(
-                "light dev: web dev tools не запущен — все порты {:?} заняты{}",
-                candidates,
-                last_err
-                    .as_deref()
-                    .map(|m| format!(" ({m})"))
-                    .unwrap_or_default()
-            );
+            let _ = outcome_tx.send(BindOutcome::Disabled);
             return None;
         }
     };
@@ -188,6 +190,9 @@ fn serve_blocking_inner(
         Some(a) => a.port(),
         None => 0,
     };
+    // Результат бинда сообщаем сразу (до accept-цикла), чтобы `wait_bound`
+    // не зависел от трафика.
+    let _ = outcome_tx.send(BindOutcome::Bound(real_port));
     println!("Web DevTools: http://127.0.0.1:{real_port}");
 
     // Фоновый poller (SSE) — отдельный тред. `0` → поллер спит (без опроса).
@@ -322,6 +327,12 @@ pub struct WebServer {
     pub handle: std::sync::Mutex<Option<thread::JoinHandle<Option<u16>>>>,
     /// Общий флаг остановки (общий между обработчиком и внешним кодом).
     pub shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Канал получения результата бинда от потока-обработчика (отправляется
+    /// сразу после bind, до accept-цикла).
+    outcome: mpsc::Receiver<BindOutcome>,
+    /// Сохранённый результат бинда: повторные вызовы [`WebServer::wait_bound`]
+    /// возвращают его, не ожидая снова.
+    cached_outcome: std::sync::Mutex<Option<BindOutcome>>,
 }
 
 impl Drop for WebServer {
@@ -349,6 +360,34 @@ impl Drop for WebServer {
 }
 
 impl WebServer {
+    /// Ждёт результат бинда (или `None` на таймауте). Повторные вызовы
+    /// возвращают сохранённый результат.
+    pub fn wait_bound(&self, timeout: Duration) -> Option<BindOutcome> {
+        let mut cached = self
+            .cached_outcome
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(outcome) = cached.take() {
+            return Some(outcome);
+        }
+        match self.outcome.recv_timeout(timeout) {
+            Ok(outcome) => {
+                *cached = Some(outcome.clone());
+                Some(outcome)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Фактический порт, если сервер привязан ([`BindOutcome::Bound`]);
+    /// иначе `None` (отключён по конфиге, ошибка бинда или таймаут).
+    pub fn port(&self) -> Option<u16> {
+        match self.wait_bound(Duration::ZERO) {
+            Some(BindOutcome::Bound(p)) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Явно останавливает сервер: устанавливает `shutdown`, ждёт потока.
     /// Возвращает реальный порт (если сервер успел стартовать).
     pub fn stop(self) -> Option<u16> {
@@ -376,18 +415,22 @@ impl WebServer {
 /// [`WebServer`], который при `drop` автоматически останавливает сервер.
 ///
 /// `port_override: Some(0)` — ephemeral (для тестов); `Some(p)` — конкретный
-/// порт без fallback'а; `None` — порт из конфига + fallback +1..+10.
+/// порт; `None` — порт из конфига. Порт не подбирается: при ошибке бинда
+/// `wait_bound` вернёт [`BindOutcome::Failed`].
 pub fn serve(opts: ServeOptions, port_override: Option<u16>) -> WebServer {
     let shutdown: std::sync::Arc<std::sync::atomic::AtomicBool> =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shutdown_for_thread = shutdown.clone();
+    let (outcome_tx, outcome_rx) = mpsc::channel::<BindOutcome>();
     let handle = thread::Builder::new()
         .name("devtools-web".into())
-        .spawn(move || serve_blocking_inner(&opts, port_override, &shutdown_for_thread))
+        .spawn(move || serve_blocking_inner(&opts, port_override, &shutdown_for_thread, outcome_tx))
         .expect("spawn web thread");
     WebServer {
         handle: std::sync::Mutex::new(Some(handle)),
         shutdown,
+        outcome: outcome_rx,
+        cached_outcome: std::sync::Mutex::new(None),
     }
 }
 
@@ -469,10 +512,40 @@ mod tests {
     }
 
     #[test]
-    fn port_candidates_range() {
-        let c = port_candidates(Some(9228));
-        assert_eq!(c.len(), 11);
-        assert_eq!(c[0], 9228);
-        assert_eq!(c[10], 9238);
+    fn port_candidates_single() {
+        assert_eq!(port_candidates(Some(9228)), vec![9228]);
+    }
+
+    #[test]
+    fn port_candidates_zero() {
+        assert_eq!(port_candidates(Some(0)), vec![0]);
+    }
+
+    #[test]
+    fn port_candidates_disabled() {
+        assert!(port_candidates(None).is_empty());
+    }
+
+    /// ТЗ PHASE3-04: порт не подбирается — если занят, `serve` сообщает
+    /// `Failed` (и ни одного `Bound`).
+    #[test]
+    fn serve_second_bind_fails() {
+        // Занимаем порт, чтобы `serve` не смог его занять.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let opts = ServeOptions {
+            config: WebConfig {
+                enabled: true,
+                port,
+            },
+            devtools_port: DEVTOOLS_TCP_PORT,
+        };
+        let server = serve(opts, Some(port));
+        match server.wait_bound(Duration::from_secs(2)) {
+            Some(BindOutcome::Failed(_)) => {}
+            other => panic!("ожидался Failed, получили {other:?}"),
+        }
+        assert_eq!(server.port(), None);
+        drop(server);
     }
 }

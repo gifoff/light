@@ -1,38 +1,60 @@
 use std::{
     collections::HashMap,
-    sync::{LazyLock, Mutex, MutexGuard},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
 
-use crate::{
-    component::{Component, WindowConfig},
-    plugins,
-    vdom::{Align, NodeKind, Overflow, VElement, intern_key},
-};
+use light_css::{ElementView, Stylesheet};
 
-#[cfg(feature = "image-support")]
-use crate::vdom::ImageData;
+use crate::{
+    component::Component,
+    plugins,
+    vdom::{NodeKind, VElement, intern_key},
+};
 
 #[cfg(feature = "runtime-templates")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "runtime-templates")]
 use std::time::SystemTime;
 
-use super::custom::{build_children, store_custom_instance};
-use super::fields::{ROOT_KEY, build_checkbox, build_radio, build_select, build_text_field};
-use super::style::{
-    attr_value, build_style, build_window_config, collect_meta, eval_simple,
-    interpolate_attr_value, is_unsupported_directive, resolve_button_type, resolve_disabled,
-};
+use super::css::{build_stylesheet, element_view};
+use super::custom::{build_children, finish_custom_render};
+/// Перенесено в [`super::element`]; реэкспортируется, чтобы путь
+/// `crate::runtime::parse::build_element` оставался стабильным (используется в
+/// тестах и в [`super::custom`]).
+pub(crate) use super::element::build_element;
+use super::fields::ROOT_KEY;
+#[cfg(feature = "runtime-templates")]
+use super::include::resolve_file;
+use super::include::resolve_nodes;
+use super::style::{build_window_config, eval_simple, interpolate_attr_value};
+
+/// Кэш одного шаблона: разобранный HTML-дерево (после вставки `<include>`),
+/// собранный stylesheet (если в шаблоне есть CSS) и зависимости (само шаблон,
+/// все `<include>`, все `.css`) с mtime для hot-reload.
+///
+/// [`VElement`] в кэш не кладётся: дерево пересобирается при каждом рендере,
+/// чтобы `{{ поле }}` всегда вычислялось из актуального state компонента.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
+pub(crate) struct CachedTemplate {
+    /// Разобранное HTML-дерево (после вставки `<include>`).
+    nodes: Arc<Vec<light_fw_html::Node>>,
+    /// Собранный stylesheet (`None`, если CSS-блоков нет).
+    stylesheet: Option<Arc<Stylesheet>>,
+    /// Зависимости: `(путь, mtime)` для шаблона, всех `<include>` и всех `.css`.
+    deps: Vec<(PathBuf, Option<Duration>)>,
+}
 
 #[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
 /// Внутренний: кэш шаблонов (используется кастомными элементами).
-pub(crate) static CACHE: LazyLock<Mutex<HashMap<&'static str, (Duration, String)>>> =
+pub(crate) static CACHE: LazyLock<Mutex<HashMap<&'static str, CachedTemplate>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
 /// Внутренний: доступ к кэшу (используется кастомными элементами).
-pub(crate) fn cache() -> MutexGuard<'static, HashMap<&'static str, (Duration, String)>> {
+pub(crate) fn cache() -> MutexGuard<'static, HashMap<&'static str, CachedTemplate>> {
     // Отравленное мутекс не является ошибкой, требующим возврата: мы просто
     // теряем кэш (разбор происходит заново) — допустимая деградация.
     CACHE.lock().unwrap_or_else(|guard| guard.into_inner())
@@ -46,7 +68,14 @@ static FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 /// используется статическое дерево из бинарника.
 #[cfg(feature = "runtime-templates")]
 fn log_fallback_once() {
-    let _ = FALLBACK_LOGGED.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed);
+    if FALLBACK_LOGGED
+        .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        eprintln!(
+            "light: runtime-шаблон не разобрался — используется статическое дерево из бинарника"
+        );
+    }
 }
 
 /// Логирует ошибку разбора конкретного атрибута элемента.
@@ -73,7 +102,7 @@ pub(crate) fn parse_fail(_element: &str, _attr_name: &str, _attr_value: &str) {}
 /// сопоставляет именно это имя. Аналог `normalize_click` в `custom.rs`,
 /// но для мышиных событий (0.21.0: `@mouseenter`/`@mouseleave` на
 /// контейнерах в runtime-шаблонах).
-fn normalize_event_handler(handler: &str) -> String {
+pub(crate) fn normalize_event_handler(handler: &str) -> String {
     let trimmed = handler.trim();
     let trimmed = trimmed.strip_prefix("this.").unwrap_or(trimmed);
     trimmed
@@ -83,6 +112,31 @@ fn normalize_event_handler(handler: &str) -> String {
         .to_owned()
 }
 
+/// Обработчик, подходящий для runtime-диспетчеризации: простой идентификатор
+/// (без аргументов, без `::`, без пробелов), опционально с префиксом `this.`
+/// и/или пустыми скобками вызова — `increment`, `this.increment()` и т. п.
+/// Сложные выражения не диспетчеризуются во runtime.
+///
+/// Семантика 1:1 с `light-macros::template::tokens::is_plain_click_handler`:
+/// если проверки разойдутся, runtime-ключ перестанет совпадать с ключом,
+/// ради которого всё и сделано.
+pub(crate) fn is_plain_event_handler(handler: &str) -> bool {
+    let trimmed = handler.trim();
+    let body = trimmed.strip_prefix("this.").unwrap_or(trimmed);
+    let name = body.strip_suffix("()").unwrap_or(body);
+    is_plain_ident(name.trim())
+}
+
+/// ASCII-идентификатор: начинается буквой или `_`, далее буквы/цифры/`_`.
+fn is_plain_ident(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Читает HTML-шаблон с диска и разбирает его в [`VElement`], используя mtime-кэш.
 ///
 /// `path` — `'static` путь к файлу (генерируется макросом); `fallback` — текст
@@ -90,9 +144,12 @@ fn normalize_event_handler(handler: &str) -> String {
 /// прочитать не удалось; `component` — инстанс, чьи поля читаются при разрешении
 /// `{{ … }}`, а методы вызываются из `dispatch_by_name`.
 ///
-/// Кэшируется **HTML-строка**, а не [`VElement`]: при каждом вызове шаблон
-/// повторно разбирается через [`parse_template`], так что `{{ поле }}` всегда
-/// вычисляется с актуальным state компонента.
+/// Кэшируются **разобранное дерево и stylesheet**, а не [`VElement`]: при каждом
+/// вызове VDOM пересобирается, так что `{{ поле }}` всегда вычисляется с
+/// актуальным state компонента. Hot-reload: если мtime любой зависимости
+/// (самого шаблона, любого `<include>` или любого `.css`) изменился — шаблон
+/// перечитывается и пересобирается; если ничего не изменилось — дерево и
+/// stylesheet берутся из кэша.
 ///
 /// Возвращает `None`, если шаблон содержит неподдерживаемую на этапе выполнения
 /// конструкцию или не читается, и fallback тоже не разбирается; в этом случае
@@ -106,31 +163,50 @@ pub fn render_dynamic<C: Component + ?Sized>(
 ) -> Option<VElement> {
     #[cfg(feature = "runtime-templates")]
     {
-        let html = match std::fs::metadata(path) {
-            Ok(metadata) => {
-                let mtime = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
-                match mtime {
-                    Some(mtime) => {
-                        let mut cache = cache();
-                        if let Some((cached_mtime, cached_html)) = cache.get(path)
-                            && *cached_mtime == mtime
-                        {
-                            cached_html.clone()
-                        } else {
-                            let html = std::fs::read_to_string(path).ok()?;
-                            cache.insert(path, (mtime, html.clone()));
-                            html
-                        }
-                    }
-                    None => return parse_template(fallback, component),
-                }
-            }
-            Err(_) => return parse_template(fallback, component),
+        // Основной шаблон обязан существовать; иначе — статическое дерево.
+        if std::fs::metadata(path).is_err() {
+            return fallback_to_static(fallback, component);
+        }
+
+        // Заглянуть в кэш не держит мутекс во время I/O: копируем запись
+        // (или её отсутствие) и сразу освобождаем.
+        let cached = {
+            let cache = cache();
+            cache.get(path).cloned()
         };
-        let result = parse_template(&html, component);
+
+        // Дерево и stylesheet: из кэша, если mtime всех зависимостей не
+        // изменился, иначе перечитываем и пересобираем с диска.
+        let (nodes, stylesheet) = match (&cached, deps_changed(&cached)) {
+            (Some(c), false) => (c.nodes.clone(), c.stylesheet.clone()),
+            _ => {
+                let mut stack = Vec::new();
+                let resolved = match resolve_file(Path::new(path), &mut stack) {
+                    Ok(resolved) => resolved,
+                    Err(_) => return fallback_to_static(fallback, component),
+                };
+                let stylesheet = match build_stylesheet(&resolved.blocks) {
+                    Ok(sheet) => sheet.map(Arc::new),
+                    Err(_) => return fallback_to_static(fallback, component),
+                };
+                let nodes = Arc::new(resolved.nodes);
+                // Обновляем кэш (без I/O под замком).
+                {
+                    let mut cache = cache();
+                    cache.insert(
+                        path,
+                        CachedTemplate {
+                            nodes: nodes.clone(),
+                            stylesheet: stylesheet.clone(),
+                            deps: resolved.deps,
+                        },
+                    );
+                }
+                (nodes, stylesheet)
+            }
+        };
+
+        let result = parse_template_with_nodes(&nodes, component, stylesheet.as_deref());
         if result.is_none() {
             log_fallback_once();
             let result = parse_template(fallback, component);
@@ -148,6 +224,38 @@ pub fn render_dynamic<C: Component + ?Sized>(
     }
 }
 
+/// Изменился ли mtime хотя бы одной из зависимостей кэшированного шаблона
+/// (шаблон, `<include>`, `.css`). Кэш не найден — считается изменённым.
+#[cfg(feature = "runtime-templates")]
+fn deps_changed(cached: &Option<CachedTemplate>) -> bool {
+    match cached {
+        Some(c) => c.deps.iter().any(|(dep_path, dep_mtime)| {
+            match std::fs::metadata(dep_path) {
+                Ok(metadata) => {
+                    let new_mtime = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+                    *dep_mtime != new_mtime
+                }
+                // Файл исчез — считаем изменённым.
+                Err(_) => true,
+            }
+        }),
+        None => true,
+    }
+}
+
+/// Откат к статическому дереву из бинарника (с однократной диагностикой).
+#[cfg(feature = "runtime-templates")]
+fn fallback_to_static<C: Component + ?Sized>(
+    fallback: &'static str,
+    component: &C,
+) -> Option<VElement> {
+    log_fallback_once();
+    parse_template(fallback, component)
+}
+
 /// Разбирает текст HTML-шаблона в корневой [`VElement`].
 ///
 /// Это строгое runtime-подмножество синтаксиса шаблонов. Поддерживается:
@@ -159,16 +267,65 @@ pub fn render_dynamic<C: Component + ?Sized>(
 /// - `checkbox`/`radio`/`select` — только при включённых соответствующих фичах
 ///   элементов, иначе `None`;
 /// - интерполяция `{{ поле }}` (простой идентификатор, без точек), атрибуты
-///   раскладки из [`Style`], статические атрибуты (без директив).
+///   раскладки из [`Style`], статические атрибуты (без директив);
+/// - CSS-каскад: `<style>` и `<link rel="stylesheet">` (0.22.0);
+/// - `<include src="...">` (0.22.0) — вставка вложенного шаблона.
+///
+/// `<include>` и `<link>` без базового каталога не поддерживаются (см.
+/// [`parse_template_in_dir`]) — возвращают `None`.
 ///
 /// Неподдерживаемые конструкции возвращают `None` — без panics.
 pub fn parse_template<C: Component + ?Sized>(html: &str, component: &C) -> Option<VElement> {
+    parse_template_in_dir(html, component, None)
+}
+
+/// Разбирает текст HTML-шаблона в корневой [`VElement`], разрешая
+/// `<include>`, `<style>` и `<link rel="stylesheet">`.
+///
+/// `base_dir` — каталог файла шаблона (например, [`Path::new(path).parent()`]);
+/// используется для разрешения путей `<include>` и `<link>`. `None` — только
+/// инлайн-`<style>` поддерживается, `<include>`/`<link>` — ошибка.
+///
+/// Всё остальное совпадает с [`parse_template`].
+pub fn parse_template_in_dir<C: Component + ?Sized>(
+    html: &str,
+    component: &C,
+    base_dir: Option<&Path>,
+) -> Option<VElement> {
     let nodes = match light_fw_html::parse(html) {
         Ok(nodes) => nodes,
         Err(_) => {
             return None;
         }
     };
+    // Без base_dir поддерживается только инлайн-`<style>`: `<include>` и
+    // `<link>` требуют каталога, чтобы разрешить пути.
+    if base_dir.is_none() && has_include_or_link(&nodes) {
+        return None;
+    }
+    let base = base_dir.unwrap_or(Path::new(""));
+    let resolved = match resolve_nodes(nodes, base, "<template>", &mut Vec::new()) {
+        Ok(resolved) => resolved,
+        Err(_) => return None,
+    };
+    let stylesheet = match build_stylesheet(&resolved.blocks) {
+        Ok(sheet) => sheet,
+        Err(_) => return None,
+    };
+    parse_template_with_nodes(&resolved.nodes, component, stylesheet.as_ref())
+}
+
+/// Разбирает уже разобранное дерево в корневой [`VElement`].
+///
+/// Дерево должно быть уже обработано [`resolve_nodes`] (включённые `<include>`
+/// вставлены на месте, `<style>`/`<link>` удалены). `sheet` — уже собранный
+/// stylesheet (из кэша в [`render_dynamic`] или построенный в
+/// [`parse_template_in_dir`]); если `None`, stylesheet не применяется.
+fn parse_template_with_nodes<C: Component + ?Sized>(
+    nodes: &[light_fw_html::Node],
+    component: &C,
+    sheet: Option<&Stylesheet>,
+) -> Option<VElement> {
     match nodes.len() {
         0 => Some(VElement::container("", NodeKind::Column, Vec::new())),
         1 => {
@@ -185,51 +342,48 @@ pub fn parse_template<C: Component + ?Sized>(html: &str, component: &C) -> Optio
                     ROOT_KEY,
                     Some(build_window_config(window)),
                     component,
+                    sheet,
+                    &mut Vec::new(),
                 )
             } else {
-                wrap_nodes(&nodes, component)
+                wrap_nodes(nodes, component, sheet, &mut Vec::new())
             }
         }
-        _ => wrap_nodes(&nodes, component),
+        _ => wrap_nodes(nodes, component, sheet, &mut Vec::new()),
     }
+}
+
+/// Содержит ли дерево (рекурсивно) узел `<include>` или `<link>`.
+fn has_include_or_link(nodes: &[light_fw_html::Node]) -> bool {
+    for node in nodes {
+        if let light_fw_html::Node::Element(element) = node {
+            if element.name == "include" || element.name == "link" {
+                return true;
+            }
+            if has_include_or_link(&element.children) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Оборачивает плоскую последовательность узлов (без корневого `<window>`)
 /// в колонку-корень.
-fn wrap_nodes<C: Component + ?Sized>(
-    nodes: &[light_fw_html::Node],
+fn wrap_nodes<'a, C: Component + ?Sized>(
+    nodes: &'a [light_fw_html::Node],
     component: &C,
+    sheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<VElement> {
     let column_kind = NodeKind::Column;
-    let children = build_children(nodes, ROOT_KEY, &column_kind, component)?;
+    let children = build_children(nodes, ROOT_KEY, &column_kind, component, sheet, ancestors)?;
     Some(VElement::container(ROOT_KEY, NodeKind::Column, children))
 }
 
 // ---------------------------------------------------------------------------
 // Построение дерева
 // ---------------------------------------------------------------------------
-
-const HEADING_SIZES: [(u8, f32); 5] = [(1, 32.0), (2, 24.0), (3, 20.0), (4, 18.0), (5, 16.0)];
-
-/// Базовый размер шрифта для заголовков `h1`–`h5`.
-fn heading_font(tag: &str) -> Option<f32> {
-    let num = tag.strip_prefix('h')?.parse::<u8>().ok()?;
-    HEADING_SIZES
-        .iter()
-        .find(|(n, _)| *n == num)
-        .map(|(_, size)| *size)
-}
-
-enum ElementKind {
-    Container(NodeKind),
-    TextLeaf,
-    Checkbox,
-    Radio,
-    Select,
-    /// Изображение (`<image>`): PNG-данные и `alt`.
-    #[cfg(feature = "image-support")]
-    Image(ImageData, String),
-}
 
 /// Эвалюирует директиву `v-if` в runtime-режиме.
 ///
@@ -282,225 +436,6 @@ pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> bo
     true
 }
 
-/// Строит один элемент (контейнер или лист) вместе со стилем, тегом, атрибутами
-/// и, если задан `window_config`, настройками окна.
-/// Внутренний: фабрика элемента (используется кастомными элементами).
-pub(crate) fn build_element<C: Component + ?Sized>(
-    element: &light_fw_html::Element,
-    key: &str,
-    window_config: Option<WindowConfig>,
-    component: &C,
-) -> Option<VElement> {
-    // Директива `v-if` (compile-time и runtime): если условие явно ложно — узел
-    // не строится вообще (видимость «скрываем»). Поддерживается простое поле
-    // (`v-if="is_maximized"`) либо его инверсия (`v-if="!is_maximized"`); см.
-    // [`eval_v_if`]. Если `v-if` задан — он **не** считается «неподдерживаемой»
-    // директивой ниже (в отличие от `v-else-if`/`v-else`/`v-for`/`:attr`/
-    // `@focus` и т.п. — их по-прежнему нельзя использовать в runtime).
-    if let Some(cond) = attr_value(&element.attrs, "v-if")
-        && !eval_v_if(component, cond)
-    {
-        return None;
-    }
-    for attr in &element.attrs {
-        // `v-if` уже обработан выше — пропускаем его здесь.
-        if attr.name == "v-if" {
-            continue;
-        }
-        if is_unsupported_directive(&attr.name) {
-            parse_fail(&element.name, &attr.name, &attr.value);
-            return None;
-        }
-    }
-    let (kind, default_font) = match element.name.as_str() {
-        "div" | "span" => {
-            let direction = attr_value(&element.attrs, "direction");
-            let node_kind = match direction {
-                // `vertical` и отсутствие атрибута — стандартная колонка (по
-                // умолчанию); `horizontal` — ряд. Любое другое значение не
-                // является ошибкой: родитель выравнивает его через `align-items`.
-                None | Some("vertical") => NodeKind::Column,
-                Some("horizontal") => NodeKind::Row,
-                Some(bad) => {
-                    parse_fail(&element.name, "direction", bad);
-                    NodeKind::Column
-                }
-            };
-            (ElementKind::Container(node_kind), None)
-        }
-        "h1" | "h2" | "h3" | "h4" | "h5" => {
-            let font = heading_font(&element.name)?;
-            (ElementKind::Container(NodeKind::Column), Some(font))
-        }
-        "titlebar" => (ElementKind::Container(NodeKind::TitleBar), None),
-        "template" => (ElementKind::Container(NodeKind::Column), None),
-        "window" => (ElementKind::Container(NodeKind::Window), None),
-        "button" => {
-            let disabled = resolve_disabled(&element.attrs, component)?;
-            let button_type = resolve_button_type(&element.attrs, component)?;
-            (
-                ElementKind::Container(NodeKind::Button {
-                    disabled,
-                    button_type,
-                }),
-                None,
-            )
-        }
-        "text" | "password" => (ElementKind::TextLeaf, None),
-        "checkbox" => (ElementKind::Checkbox, None),
-        "radio" => (ElementKind::Radio, None),
-        "select" => (ElementKind::Select, None),
-        // `<image>`: PNG читается с диска в runtime; `width`/`height` обрабатываются
-        // общим путём стилей ниже (layout берёт их против intrinsic-размера).
-        #[cfg(feature = "image-support")]
-        "image" => {
-            let src = attr_value(&element.attrs, "src")
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            // Атрибут обязателен (тот же контракт, что в compile-time макросе).
-            let Some(src) = src else {
-                parse_fail(&element.name, "src", "");
-                return None;
-            };
-            // Слэш-направление допускаем: шаблон может писать `assets\x.png`.
-            let src = src.replace('\\', "/");
-            let alt = attr_value(&element.attrs, "alt")
-                .unwrap_or_default()
-                .to_owned();
-            // Файл читается относительно CWD — `light dev` работает в каталоге
-            // проекта (как и macro: путь из `src` относителен к Cargo.toml).
-            let bytes = match std::fs::read(&src) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("light: <image> не удалось прочитать файл {src:?}: {e}");
-                    return None;
-                }
-            };
-            let image = match ImageData::from_png(bytes) {
-                Ok(image) => image,
-                Err(e) => {
-                    eprintln!("light: <image> не удалось декодировать PNG {src:?}: {e}");
-                    return None;
-                }
-            };
-            (ElementKind::Image(image, alt), None)
-        }
-        #[cfg(not(feature = "image-support"))]
-        "image" => {
-            // Явное сообщение вместо «неподдерживаемый тег»: тег известен, но
-            // фича выключена. Формулировка как в compile-time макросе.
-            eprintln!(
-                "light: тег <image> недоступен: Cargo-фича `image-support` выключена\n \
-                 help: включите её в зависимости, например \
-                 `light-fw = {{ features = [\"image-support\"] }}`"
-            );
-            return None;
-        }
-        // Нестандартный тег: ищем зарегистрированную фабрику плагина (Plugin API,
-        // Этап 3). Если плагин подключён — строим кастомный элемент через его
-        // render(); если нет — это неподдерживаемый тег (откат как раньше).
-        _ => match build_custom_element(element, key, component) {
-            Some(custom) => return Some(custom),
-            None => {
-                parse_fail(&element.name, "tag", &element.name);
-                return None;
-            }
-        },
-    };
-    let leaf = match &kind {
-        ElementKind::Container(node_kind) => {
-            let children = build_children(&element.children, key, node_kind, component)?;
-            VElement::container(intern_key(key), node_kind.clone(), children)
-        }
-        ElementKind::TextLeaf => build_text_field(element, key, component)?,
-        ElementKind::Checkbox => build_checkbox(element, key, component)?,
-        ElementKind::Radio => build_radio(element, key, component)?,
-        ElementKind::Select => build_select(element, key, component)?,
-        #[cfg(feature = "image-support")]
-        ElementKind::Image(image, alt) => {
-            // `ImageData` — дешёвый clone (Arc-подложка), alt — короткий String.
-            VElement::leaf(
-                intern_key(key),
-                NodeKind::RuntimeImage {
-                    image: image.clone(),
-                    alt: alt.clone(),
-                },
-            )
-        }
-    };
-    let style = build_style(&element.name, &element.attrs, default_font, component)?;
-    let (raw_tag, raw_attrs) = collect_meta(&element.attrs, &element.name);
-    let tag = intern_key(&raw_tag);
-    let mut attrs: Vec<(&'static str, String)> = raw_attrs
-        .into_iter()
-        .map(|(name, value)| (intern_key(&name), value))
-        .collect();
-    // Для элементов с v-model сохраняем имя поля как data-атрибут, чтобы
-    // макрос-генерируемый dispatch_vmodel мог написать новое значение
-    // по ключу узла (runtime-дерево использует позиционные ключи).
-    if let Some(model) = attr_value(&element.attrs, "v-model") {
-        attrs.push(("data-v-model", model.to_owned()));
-    }
-    // Для radio дополнительно сохраняем data-value (значение этого варианта).
-    if element.name == "radio"
-        && let Some(val) = attr_value(&element.attrs, "value")
-    {
-        attrs.push(("data-value", val.to_owned()));
-    }
-    // Runtime-обработчики мыши (`@mouseenter`/`@mouseleave`, 0.21.0): имена ВСЕХ
-    // существующих сохраняются в узле через ОТДЕЛЬНЫЕ атрибуты
-    // `data-event-enter="name"` / `data-event-leave="name"`. Общий атрибут
-    // `data-event` не работает: `VElement::attr` возвращает ПЕРВУЮ совпадающую
-    // пару, и второй обработчик (например `@mouseleave`) оставался невидимым
-    // (баг 6-го раунда E2E). Окно доставляет событие через
-    // `Component::invoke_handler` (devtools.rs L454–483), где сгенерированные
-    // ветки читают оба атрибута и вызывают СВОЙ метод по каждому варианту
-    // независимо от ключа узла. Два разных обработчика на одном элементе
-    // больше не конфликтуют: каждый вариант события идёт в свой атрибут.
-    // `@click` не сохраняется: для кнопок работает существующий путь
-    // `dispatch_by_name` по имени.
-    if let Some(handler) = attr_value(&element.attrs, "@mouseenter") {
-        let name = normalize_event_handler(handler);
-        if !name.is_empty() {
-            attrs.push((intern_key("data-event-enter"), name));
-        }
-    }
-    if let Some(handler) = attr_value(&element.attrs, "@mouseleave") {
-        let name = normalize_event_handler(handler);
-        if !name.is_empty() {
-            attrs.push((intern_key("data-event-leave"), name));
-        }
-    }
-    let mut elem = leaf.with_style(style).with_tag(tag).with_attrs(attrs);
-    if let Some(cfg) = window_config {
-        elem = elem.with_window(cfg);
-    }
-    // Заголовки `h1`–`h5`: текст внутри центрируется (`justify-content="center"`),
-    // чтобы заголовок отображался по центру, когда родитель имеет
-    // `align-items="center"`. Ширина остаётся auto (max-content) — layout.rs
-    // сам решает stretch через `flow.stretch` (stretch только при
-    // `align_items == Start`).
-    let is_heading = matches!(element.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5");
-    if is_heading
-        && matches!(&kind, ElementKind::Container(NodeKind::Column))
-        && let Some(child) = elem.children.first_mut()
-    {
-        child.style.justify_content = Align::Center;
-    }
-    // Button клипит содержимое по своим границам (аналог overflow:hidden в CSS),
-    // но ТОЛЬКО при явном width: без width кнопка Auto по max-content и overflow
-    // ломает intrinsic-размер (схлопывается до min-content).
-    if matches!(&kind, ElementKind::Container(NodeKind::Button { .. }))
-        && attr_value(&element.attrs, "width").is_some()
-    {
-        let mut s = elem.style;
-        s.overflow_x = Overflow::Hidden;
-        s.overflow_y = Overflow::Hidden;
-        elem = elem.with_style(s);
-    }
-    Some(elem)
-}
-
 /// Строит кастомный элемент, зарегистрированный плагином (Plugin API, Этап 3).
 ///
 /// Ищет фабрику по тегу в distributed-slice [`plugins::REGISTERED_COMPONENTS`],
@@ -511,6 +446,14 @@ pub(crate) fn build_element<C: Component + ?Sized>(
 /// [`NodeKind::Custom`] с интернированным ключом — так layout/paint/diff
 /// видят его как атомарное целое, а окно может доставлять события плагину.
 ///
+/// Атрибуты, переданные в `CustomElement::render`, определяются правилом
+/// [`is_skipped_plugin_attr`]: каркасные директивы (`@*`, `v-*` кроме
+/// `v-model`, `key`, `:id`, `:class`) отбрасываются; `:attr="поле"` резолвится
+/// в значение поля через [`resolve_plugin_attr`] (аналог `path_expr` в
+/// compile-time); остальные значения интерполируются с `{{ поле }}`. Если
+/// `:`-атрибут не резолвился (нет такого поля) — `None` и откат на статическое
+/// дерево.
+///
 /// Ключ узла (`key`) — ключ родительского тега (например `"0.1"`). С ним
 /// связывается созданный экземпляр элемента в карте [`custom_instances`]:
 /// при следующем рендере того же дерева запись перезаписывается свежим
@@ -518,14 +461,16 @@ pub(crate) fn build_element<C: Component + ?Sized>(
 /// оконному бэкенду для доставки событий через [`CustomElement::on_event`].
 ///
 /// Возвращает `None`, если тег не зарегистрирован (это обычный
-/// «неподдерживаемый тег» — откат к статическому дереву) или если версия
-/// ядра несовместима с требованием плагина. В обоих случаях запись в лог идёт
-/// через [`parse_fail`].
+/// «неподдерживаемый тег» — откат к статическому дереву), если версия ядра
+/// несовместима с требованием плагина или если `:`-атрибут не резолвился (нет
+/// такого поля). Во всех случаях запись в лог идёт через [`parse_fail`].
 /// Внутренний: кастомный элемент (Plugin API).
-pub(crate) fn build_custom_element<C: Component + ?Sized>(
-    element: &light_fw_html::Element,
+pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
+    element: &'a light_fw_html::Element,
     key: &str,
     component: &C,
+    stylesheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<VElement> {
     let factory = match plugins::lookup(&element.name) {
         Some(f) => f,
@@ -538,55 +483,90 @@ pub(crate) fn build_custom_element<C: Component + ?Sized>(
         parse_fail(&element.name, "core-version", &msg.to_string());
         return None;
     }
-    // Атрибуты тега (имя + значение) передаются плагину; значения с
-    // `{{ поле }}` интерполируются через [`interpolate_attr_value`] (BUG 0e,
-    // 0.21.0) — кастомные атрибуты обязаны обновляться так же, как нативные
-    // (инвариант ТЗ). Директивы (`@click`/`:attr`/`v-if`) не поддерживаются
-    // в runtime-шаблонах и уже отсеяны вызывающим кодом — сюда доходят только
-    // простые атрибуты. `v-model` (если задан) уже присутствует в списке —
-    // плагин может использовать его как имя поля в `on_event` (Этап 5).
-    let attrs: Vec<(&'static str, String)> = element
-        .attrs
-        .iter()
-        .map(|a| {
-            (
-                intern_key(&a.name),
-                interpolate_attr_value(component, &a.value),
-            )
-        })
-        .collect();
+    // Атрибуты, передаваемые плагину (единое правило с compile-time путём —
+    // `codegen::gen_custom_element`):
+    //  - директивы каркаса отбрасываются (`is_skipped_plugin_attr`);
+    //  - `:name="поле"` резолвится как значение поля — как `path_expr` в макросе;
+    //  - `{{ поле }}` интерполируется с сохранением префикса/суффикса.
+    // Не удалось резолвить `:`-атрибут (нет такого поля) — `parse_fail` и
+    // `None`: дерево откатится на статическое, где значение гарантированно
+    // корректно (сгенерировано на этапе компиляции).
+    let mut attrs: Vec<(&'static str, String)> = Vec::with_capacity(element.attrs.len());
+    for attr in &element.attrs {
+        if is_skipped_plugin_attr(&attr.name) {
+            continue;
+        }
+        match attr.name.strip_prefix(':') {
+            Some(base) => {
+                let Some(value) = resolve_plugin_attr(component, &attr.value) else {
+                    parse_fail(&element.name, &attr.name, &attr.value);
+                    return None;
+                };
+                attrs.push((intern_key(base), value));
+            }
+            None => attrs.push((
+                intern_key(&attr.name),
+                interpolate_attr_value(component, &attr.value),
+            )),
+        }
+    }
     // Дочерние узлы разбираем с обычным компонентом: тексты с `{{ }}`
     // интёрполируются геттером компонента, элементы — рекурсивно. Кастомный
     // тег внутри (если плагин вкладывает свой же тег) снова попадёт в
     // `build_custom_element` через общий путь `build_element`.
-    let children = build_children(&element.children, ROOT_KEY, &NodeKind::Column, component)?;
+    // Сам кастомный элемент — родитель для дочерних узлов (цепочка предков
+    // для матчинга CSS-селекторов).
+    let view = element_view(element);
+    ancestors.push(view);
+    let children = build_children(
+        &element.children,
+        ROOT_KEY,
+        &NodeKind::Column,
+        component,
+        stylesheet,
+        ancestors,
+    )?;
+    ancestors.pop();
     let instance = (factory.factory)();
-    let mut rendered = instance.render(&attrs, &children);
-    // Плагин вернул произвольное поддерево. Перекрашиваем корень в
-    // Custom(tag): ядро узнаёт, что это чужой элемент, и layout/paint/diff
-    // обрабатывают его как атомарное целое. Дочерние узлы остаются в
-    // поддереве — layout развернёт их как у обычного контейнера.
-    // Если плагин вернул лист (Text/Button и т. п.), оборачиваем его в
-    // Column, чтобы Custom гарантированно оставался контейнером.
-    if !matches!(
-        rendered.kind,
-        NodeKind::Column
-            | NodeKind::Row
-            | NodeKind::TitleBar
-            | NodeKind::Window
-            | NodeKind::Custom(_)
-    ) {
-        let col = VElement::container(intern_key(ROOT_KEY), NodeKind::Column, vec![rendered]);
-        rendered = col;
-    }
+    let rendered = instance.render(&attrs, &children);
+    // Плагин вернул произвольное поддерево: общая финализация для обоих
+    // путей (runtime-шаблоны и статический `#[template]`) — перекраска
+    // корня в Custom(tag), обёртка листа в Column, сохранение экземпляра
+    // для доставки on_event (Этап 5). См. [`finish_custom_render`].
     let tag = intern_key(&element.name);
-    rendered.kind = NodeKind::Custom(tag);
-    // Сохраняем экземпляр по ключу родительского узла, чтобы окно могло
-    // доставить ему события через on_event (Этап 5). Ключ интернируется:
-    // при следующем рендере того же дерева запись перезапишется, при другом
-    // дереве — старая запись будет удалена вместе с map при drain в redraw.
-    store_custom_instance(key, instance);
-    Some(rendered)
+    Some(finish_custom_render(instance, rendered, tag, key))
+}
+
+/// Атрибуты, которые **не** передаются плагину (директивы каркаса).
+///
+/// Правило обязано совпадать с `is_skipped_plugin_attr` в
+/// `light-macros/src/template/codegen.rs` (compile-time не может вызвать этот
+/// код — список дублируется осознанно, оба места ссылаются друг на друга).
+///
+/// Передаются: обычные атрибуты, `v-model` (как имя поля для `on_event`),
+/// `:attr` (резолвится в значение поля). Не передаются: `@*` (события),
+/// `v-*` кроме `v-model`, `key`, `:id` и `:class` (CSS не применяется к корню
+/// кастомного элемента).
+pub(crate) fn is_skipped_plugin_attr(name: &str) -> bool {
+    name.starts_with('@')
+        || (name.starts_with("v-") && name != "v-model")
+        || name == "key"
+        || name == ":id"
+        || name == ":class"
+}
+
+/// Резолвит `:attr="поле"` кастомного элемента — значение поля компонента.
+///
+/// **Не** [`eval_simple`]: она отдаёт `Some("")` для несуществующего поля
+/// (это сделано для нативных `:style-*`, где пустая строка — валидное
+/// «не задано»), и опечатка в имени молча превратилась бы в пустой атрибут.
+/// Здесь `None` означает «поля нет» → откат на статическое дерево.
+fn resolve_plugin_attr<C: Component + ?Sized>(component: &C, name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('.') {
+        return None;
+    }
+    component.eval_field(name)
 }
 
 // ---------------------------------------------------------------------------

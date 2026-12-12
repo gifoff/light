@@ -63,4 +63,6 @@ pub(super) struct Loaded {
     pub(super) nodes: Vec<Node>,
     /// РџСѓС‚Рё Рє РЎвЂћР В°Р в„–Р В»Р В°Р С РѕС‚РЅРѕСЃРёС‚РµР»СЊРЅРѕ РєРѕСЂРЅСЏ РїР°РєРµС‚Р° (РёР»Рё Р°Р±СЃРѕР»СЋС‚РЅС‹Рµ).
     pub(super) files: Vec<String>,
+    /// CSS-блоки (`<style>` и `<link rel="stylesheet">`) в порядке документа.
+    pub(super) styles: Vec<super::css::CssBlock>,
 }

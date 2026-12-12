@@ -115,7 +115,7 @@ impl CustomElement for ProgressBar {
 /// Фабрика плагина: регистрирует кастомный элемент `progress`
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 ///
-/// `core_version_req: "^0.21"` — согласовано с tooltip/toast-container/dialog
+/// `core_version_req: "^0.22"` — согласовано с tooltip/toast-container/dialog
 /// (одна линейка виджетов в light-fw-ui). Кастомный матчер: для 0.x действует
 /// minor-floor (`^0.N` совместимо при `cur_minor >= N`, patch игнорируется);
 /// pre-release/build-метаданные ядра (например `0.21.0-alpha.1`) игнорируются
@@ -123,7 +123,7 @@ impl CustomElement for ProgressBar {
 /// `check_core_version` в `light-vdom/src/plugins.rs:201`.
 const PROGRESS_BAR: CustomElementFactory = CustomElementFactory {
     tag: "progress",
-    core_version_req: "^0.21",
+    core_version_req: "^0.22",
     crate_name: "light-fw-ui",
     provides: &["progress"],
     factory: || Box::new(ProgressBar),
@@ -298,6 +298,6 @@ mod tests {
         assert_eq!(factory.tag, "progress");
         assert_eq!(factory.crate_name, "light-fw-ui");
         assert_eq!(factory.provides, &["progress"]);
-        assert_eq!(factory.core_version_req, "^0.21");
+        assert_eq!(factory.core_version_req, "^0.22");
     }
 }

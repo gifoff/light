@@ -1,0 +1,51 @@
+[package]
+name = "example-widgets-gallery"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Widgets gallery: E2E stand for elements, events, CSS, icons and UI widgets (0.22.0)"
+
+[features]
+devtools = ["light-fw/devtools"]
+dev-mode = ["light-fw/dev-mode"]
+runtime-templates = ["light-fw/runtime-templates"]
+
+[lib]
+name = "example_widgets_gallery"
+# Без [[bin]]: cargo сам называет бинарник по имени пакета
+# (`example-widgets-gallery`). Это требование `light dev`:
+# `bin_name()` в `light-cli-core/src/dev/build.rs` возвращает имя пакета,
+# и `[[bin]]` с другим именем ломает hot-reload:
+# «BUG — build succeeded but binary not at …».
+# Если явный [[bin]] всё же нужен — только `name = "example-widgets-gallery"`.
+
+[dependencies]
+# ВАЖНО: default-фичи light-fw не включают формы/выравнивание/z/image.
+light-fw = { workspace = true, features = [
+    "align-content",
+    "elements-form",      # password + textarea/resize + checkbox + radio + select
+    "image-support",      # <image>
+    "required-fields",    # required/валидация формы
+    "z-order",            # z оверлеев (dialog/toast/tooltip)
+] }
+# Прямые зависимости (не только фичи light-fw): `light dev`/`light check`
+# читают `[dependencies]` проекта и сопоставляют теги/атрибуты шаблона с
+# установленными компонентами по встроенному реестру. `<checkbox>`/`<radio>`/
+# `<select>` → light-fw-element-form, атрибут `required` →
+# light-fw-behavior-validation. Без прямых зависимостей dev не стартует
+# (--no-auto-install).
+light-fw-behavior-validation = { workspace = true }
+light-fw-element-form = { workspace = true }
+light-fw-icons = { workspace = true }
+light-fw-ui = { workspace = true }
+
+[package.metadata.light]
+core = "^0.22"
+
+# Теги плагинов, которые использует шаблон. Макрос `#[template]` берёт их из
+# манифеста ТЕКУЩЕГО пакета (прецедент — examples/icons-demo с "icon").
+[package.metadata.light.provides]
+elements = ["icon", "tooltip", "dialog", "progress", "toast-container"]
+
+[lints]
+workspace = true

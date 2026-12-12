@@ -1,6 +1,6 @@
 [package]
 name = "light-vdom"
-version = "0.21.0-alpha.2"
+version = "0.22.0"
 edition = "2024"
 rust-version = "1.95"
 description = "VDOM, layout, DOM tree and runtime for the Light UI framework (stage 3 of the light-fw-core decomposition)"
@@ -20,6 +20,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 light-reactivity = { workspace = true }
 light-fw-html = { workspace = true }
+light-fw-css = { workspace = true }
 
 # Опциональная зависимость (перенесена из light-fw-core в Этапе 3 — Strangler Fig):
 # декодирование PNG для `<image>` и иконок. `winit` удалён (0.20.2 cleanup):

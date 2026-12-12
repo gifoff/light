@@ -145,6 +145,15 @@ impl Parser<'_> {
             attrs.push(attr);
         }
 
+        // `<link>` — void-элемент: закрывающий тег не требуется (как в HTML).
+        if name == "link" {
+            return Ok(Element {
+                name,
+                attrs,
+                children: Vec::new(),
+            });
+        }
+
         let children = self.parse_sequence(true)?;
 
         if !self.starts_with("</") {

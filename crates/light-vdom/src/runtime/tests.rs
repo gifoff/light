@@ -30,7 +30,8 @@ mod custom_smoke_tests {
             ])],
         };
         assert!(
-            build_custom_element::<NullComponent>(&el, "0", &NullComponent).is_none(),
+            build_custom_element::<NullComponent>(&el, "0", &NullComponent, None, &mut Vec::new())
+                .is_none(),
             "незарегистрированный тег должен давать None"
         );
     }
@@ -142,7 +143,7 @@ mod v_if_tests {
         let comp = BoolComp { show: true };
         let el = div_with_v_if("show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "вложенный элемент <div v-if=\"show\"> должен существовать при show=true"
         );
     }
@@ -153,7 +154,7 @@ mod v_if_tests {
         let comp = BoolComp { show: false };
         let el = div_with_v_if("show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &comp).is_none(),
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
             "узел с ложным v-if обязан исчезнуть (не роняя весь парсинг)"
         );
     }
@@ -164,12 +165,12 @@ mod v_if_tests {
         let hidden = BoolComp { show: true };
         let el = div_with_v_if("!show");
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &hidden).is_none(),
+            build_element::<BoolComp>(&el, "0.0", None, &hidden, None, &mut Vec::new()).is_none(),
             "!show при show=true должно скрывать"
         );
         let shown = BoolComp { show: false };
         assert!(
-            build_element::<BoolComp>(&el, "0.0", None, &shown).is_some(),
+            build_element::<BoolComp>(&el, "0.0", None, &shown, None, &mut Vec::new()).is_some(),
             "!show при show=false должно показывать"
         );
     }
@@ -180,7 +181,7 @@ mod v_if_tests {
         let comp = EmptyComp;
         let el = div_with_v_if("some_method()");
         assert!(
-            build_element::<EmptyComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "непонятное условие в runtime не должно прятать узел (compile-time: показать)"
         );
     }
@@ -275,7 +276,7 @@ mod v_if_tests {
         let comp = MethodComp { active: true };
         let el = div_with_v_if("is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &comp).is_some(),
+            build_element::<MethodComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
             "v-if на метод-геттер (true) обязан построить узел"
         );
     }
@@ -286,7 +287,7 @@ mod v_if_tests {
         let comp = MethodComp { active: false };
         let el = div_with_v_if("is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &comp).is_none(),
+            build_element::<MethodComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
             "v-if на метод-геттер (false) обязан скрыть узел"
         );
     }
@@ -297,12 +298,12 @@ mod v_if_tests {
         let hidden = MethodComp { active: true };
         let el = div_with_v_if("!is_active");
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &hidden).is_none(),
+            build_element::<MethodComp>(&el, "0.0", None, &hidden, None, &mut Vec::new()).is_none(),
             "!is_active при active=true должно скрывать"
         );
         let shown = MethodComp { active: false };
         assert!(
-            build_element::<MethodComp>(&el, "0.0", None, &shown).is_some(),
+            build_element::<MethodComp>(&el, "0.0", None, &shown, None, &mut Vec::new()).is_some(),
             "!is_active при active=false должно показывать"
         );
     }
@@ -330,6 +331,52 @@ mod v_if_tests {
             root_off.children[0].children.len(),
             1,
             "при is_active=false остаётся один видимый div"
+        );
+    }
+
+    /// §1.4 + `v-if`: сложный обработчик без `key` при ИСТИННОМ `v-if` —
+    /// ошибка разбора, а не «скрыть»: всё дерево уходит в static (как без
+    /// `v-if`), кнопка не исчезает.
+    #[test]
+    fn v_if_true_with_complex_handler_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save('x')">ok</button></div>"#,
+            &comp,
+        );
+        assert!(
+            root.is_none(),
+            "истинный v-if + сложный обработчик обязан откатить дерево на static, а не скрыть узел"
+        );
+    }
+
+    /// Обратная сторона: простой обработчик + истинный `v-if` остаётся runtime
+    /// (правка не должна вернуть fallback для обычных шаблонов).
+    #[test]
+    fn v_if_true_with_plain_handler_stays_runtime() {
+        let comp = BoolComp { show: true };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save">ok</button></div>"#,
+            &comp,
+        )
+        .expect("простой обработчик + истинный v-if — runtime");
+        assert_eq!(root.children[0].children[0].key, "save");
+    }
+
+    /// Ложный `v-if` по-прежнему скрывает ТОЛЬКО свой узел, даже если у него
+    /// сложный обработчик; сосед остаётся, шаблон не падает.
+    #[test]
+    fn v_if_false_with_complex_handler_still_hides_only_itself() {
+        let comp = BoolComp { show: false };
+        let root = parse_template(
+            r#"<div direction="vertical"><button v-if="show" @click="save('x')">ok</button><div>sibling</div></div>"#,
+            &comp,
+        )
+        .expect("ложный v-if не должен ронять runtime");
+        assert_eq!(
+            root.children[0].children.len(),
+            1,
+            "скрыта только кнопка, сосед остался"
         );
     }
 }
@@ -380,7 +427,7 @@ mod pointer_events_tests {
             attrs: Vec::new(),
             children: Vec::new(),
         };
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, None);
     }
 
@@ -388,7 +435,7 @@ mod pointer_events_tests {
     #[test]
     fn none_gives_some_false() {
         let e = el("pointer-events", "none");
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, Some(false));
     }
 
@@ -396,7 +443,7 @@ mod pointer_events_tests {
     #[test]
     fn auto_gives_some_true() {
         let e = el("pointer-events", "auto");
-        let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+        let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
         assert_eq!(s.pointer_events, Some(true));
     }
 
@@ -405,7 +452,7 @@ mod pointer_events_tests {
     fn case_insensitive_and_falsey_values() {
         for v in ["NONE", "False", "0"] {
             let e = el("pointer-events", v);
-            let s = build_style::<Null>("div", &e.attrs, None, &Null).unwrap();
+            let s = build_style::<Null>("div", &e.attrs, None, &Null, None).unwrap();
             assert_eq!(s.pointer_events, Some(false), "значение {v} → Some(false)");
         }
     }
@@ -718,7 +765,8 @@ mod custom_attr_interpolation_tests {
             }],
             children: Vec::new(),
         };
-        let result = build_custom_element::<SevenComp>(&el, "0.0", &SevenComp);
+        let result =
+            build_custom_element::<SevenComp>(&el, "0.0", &SevenComp, None, &mut Vec::new());
         assert!(
             result.is_none(),
             "незарегистрированный тег → None (attrs не используются)"
@@ -806,8 +854,8 @@ mod custom_attr_interpolation_tests {
     static TEST_PROGRESS: crate::plugins::CustomElementFactory =
         crate::plugins::CustomElementFactory {
             tag: "test-progress",
-            // Обновлять при major-bump (release checklist): текущий core 0.21.
-            core_version_req: "^0.21",
+            // Обновлять при major-bump (release checklist): текущий core 0.22.
+            core_version_req: "^0.22",
             crate_name: "test-progress",
             provides: &["test-progress"],
             factory: || Box::new(TestProgress),
@@ -855,5 +903,305 @@ mod custom_attr_interpolation_tests {
             }
         }
         assert!(found, "в дереве должен быть Custom-узел test-progress");
+    }
+
+    /// Компонент с числовым полем `val` и полем `empty`, значением которого
+    /// может быть пустая строка. Используется для проверки резолвинга `:attr`
+    /// в runtime.
+    struct AttrComp {
+        val: f32,
+        empty: String,
+    }
+    impl Component for AttrComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+        fn eval_field(&self, name: &str) -> Option<String> {
+            match name {
+                "val" => Some(self.val.to_string()),
+                "empty" => Some(self.empty.clone()),
+                _ => None,
+            }
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// (4.1.1) `:attr="поле"` резолвится в значение поля — фабрика получает
+    /// `("kind", <значение>)`, а не литеральную строку.
+    #[test]
+    fn resolved_colon_attr_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress season="winter" :kind="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("резолvable :attr парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert_eq!(received.len(), 2, "два атрибута: season и kind");
+        assert!(
+            received
+                .iter()
+                .any(|(n, v)| *n == "season" && v == "winter"),
+            "{received:?}"
+        );
+        assert!(
+            received.iter().any(|(n, v)| *n == "kind" && v == "42"),
+            ":kind=\"val\" должен резолвиться в \"42\"; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.2) Директивы каркаса (`@click`, `v-if`, `key`, `:id`, `:class`)
+    /// НЕ передаются плагину; в attrs остаются только обычные атрибуты.
+    #[test]
+    fn directives_not_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress season="winter" @click="noop" v-if="true" key="k1" :id="val" :class="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("директивы не ломають парсинг");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert_eq!(
+            received.len(),
+            1,
+            "в плагин попадает только season; директивы отбрасываются: {received:?}"
+        );
+        assert_eq!(received[0].0, "season");
+        assert_eq!(received[0].1, "winter");
+        let _ = tree;
+    }
+
+    /// (4.1.3) `v-model` передаётся плагину как имя поля (для `on_event`).
+    #[test]
+    fn v_model_passed_to_factory() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress v-model="val"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("v-model парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().any(|(n, v)| *n == "v-model" && v == "val"),
+            "v-model должно передаваться как имя поля; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.4) Неразрешимый `:attr` (нет такого поля) → `None`, фабрика НЕ
+    /// вызывается (откат на статическое дерево).
+    #[test]
+    fn unresolvable_colon_attr_returns_none() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress :kind="no_such_field"></test-progress>"#;
+        assert!(
+            parse_template(html, &comp).is_none(),
+            "неразрешимый :attr → None (откат на статическое дерево)"
+        );
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.is_empty(),
+            "фабрика не должна быть вызвана; got {received:?}"
+        );
+    }
+
+    /// (4.1.5) Поле, которое `eval_field` отдаёт как `Some("")`, даёт пару
+    /// `("kind", "")`, а не `None` — ключевая разница с `eval_simple` (иначе
+    /// регресс вернётся: пустое поле станет «откатом»).
+    #[test]
+    fn empty_field_value_still_passed() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "".to_string(),
+        };
+        let html = r#"<test-progress :kind="empty"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("пустое поле резолвится в пустую строку");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().any(|(n, v)| *n == "kind" && v.is_empty()),
+            "пустое значение поля → (\"kind\", \"\"), не None; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.6) Путь `a.b` и метод → `None` без паники (runtime резолвит только
+    /// поля — см. раздел 7 ТЗ).
+    #[test]
+    fn dotted_and_method_attrs_return_none() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        assert!(
+            parse_template(r#"<test-progress :kind="a.b"></test-progress>"#, &comp).is_none(),
+            "путь с точками → None"
+        );
+        assert!(
+            parse_template(
+                r#"<test-progress :kind="some_method"></test-progress>"#,
+                &comp
+            )
+            .is_none(),
+            "метод → None"
+        );
+    }
+
+    /// (4.2) Копия `is_skipped_plugin_attr` в light-vdom — та же семантика, что
+    /// в light-macros (две копии списка не должны разъехаться незаметно).
+    #[test]
+    fn skipped_plugin_attr_matches_compile_time() {
+        use crate::runtime::parse::is_skipped_plugin_attr;
+        assert!(is_skipped_plugin_attr("@click"));
+        assert!(is_skipped_plugin_attr("v-if"));
+        assert!(is_skipped_plugin_attr("key"));
+        assert!(is_skipped_plugin_attr(":id"));
+        assert!(is_skipped_plugin_attr(":class"));
+        assert!(!is_skipped_plugin_attr("v-model"));
+        assert!(!is_skipped_plugin_attr(":src"));
+        assert!(!is_skipped_plugin_attr(":validator"));
+        assert!(!is_skipped_plugin_attr("season"));
+        assert!(!is_skipped_plugin_attr("name"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CSS-каскад в runtime-шаблонах (0.22.0): [`element_view`] и [`build_style`]
+// с CSS-патчем (приоритет: дефолт → CSS → инлайн-атрибуты).
+// ---------------------------------------------------------------------------
+mod css_cascade_tests {
+    use crate::component::Component;
+    use crate::runtime::css::element_view;
+    use crate::runtime::style::build_style;
+    use crate::vdom::{Edges, NodeKind, Size, VElement, intern_key};
+    use light_css::{ElementView, cascade_patch, parse};
+    use light_fw_html::{Attr, Element};
+
+    /// Компонент без полей (`_component` не используется).
+    struct Null;
+    impl Component for Null {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+    }
+
+    fn attr(name: &str, value: &str) -> Attr {
+        Attr {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    /// `element_view`: тег и статические `id`/`class` берутся из атрибутов.
+    #[test]
+    fn element_view_from_static_attrs() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("id", "main"), attr("class", "card box")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.tag, "div");
+        assert_eq!(view.id, Some("main"));
+        assert_eq!(view.class, Some("card box"));
+    }
+
+    /// Динамический `:id` → `id` в `ElementView` = `None` (элемент не матчится
+    /// по селектору `#id`).
+    #[test]
+    fn element_view_dynamic_id_is_none() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("id", "main"), attr(":id", "dyn")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.id, None, "динамический :id исключает матчинг");
+    }
+
+    /// Динамический `:class` → `class` в `ElementView` = `None` (не матчится
+    /// по селектору `.class`).
+    #[test]
+    fn element_view_dynamic_class_is_none() {
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("class", "card"), attr(":class", "dyn")],
+            children: Vec::new(),
+        };
+        let view = element_view(&el);
+        assert_eq!(view.class, None, "динамический :class исключает матчинг");
+    }
+
+    /// `build_style` с CSS-патчем: значения из патча применяются к стилю.
+    #[test]
+    fn build_style_applies_css_patch() {
+        let sheet = parse(".card { width: 200px; padding: 4px; }").unwrap();
+        let view = ElementView {
+            tag: "div",
+            id: None,
+            class: Some("card"),
+        };
+        let (patch, errors) = cascade_patch(&sheet, &view, &[]);
+        assert!(errors.is_empty(), "ошибки каскада: {errors:?}");
+
+        let el = Element {
+            name: "div".to_string(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        };
+        let s = build_style::<Null>("div", &el.attrs, None, &Null, Some(&patch)).unwrap();
+        assert_eq!(s.width, Size::Px(200.0), "width из CSS");
+        assert_eq!(
+            s.padding,
+            Edges {
+                top: 4.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 4.0,
+            },
+            "padding из CSS"
+        );
+    }
+
+    /// Инлайн-атрибут выигрывает у CSS-патча (приоритет: CSS → атрибут).
+    #[test]
+    fn build_style_inline_attr_overrides_css() {
+        let sheet = parse(".card { width: 200px; height: 300px; }").unwrap();
+        let view = ElementView {
+            tag: "div",
+            id: None,
+            class: Some("card"),
+        };
+        let (patch, errors) = cascade_patch(&sheet, &view, &[]);
+        assert!(errors.is_empty(), "ошибки каскада: {errors:?}");
+
+        let el = Element {
+            name: "div".to_string(),
+            attrs: vec![attr("width", "75")],
+            children: Vec::new(),
+        };
+        let s = build_style::<Null>("div", &el.attrs, None, &Null, Some(&patch)).unwrap();
+        assert_eq!(s.width, Size::Px(75.0), "инлайн-атрибут выигрывает у CSS");
+        assert_eq!(s.height, Size::Px(300.0), "height остаётся из CSS");
     }
 }

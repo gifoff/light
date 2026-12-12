@@ -2,7 +2,184 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.22.0] - 2026-12-11
+
+### Added
+
+- **`light-fw-css` (0.22.0, фаза 1)**: новый крейт — токенайзер, парсер
+  селекторов и деклараций (38 свойств, `!important`, комментарии),
+  `StylePatch`, специфичность селекторов и восстановление после ошибок
+  (`ParseOutcome`). Без зависимости от `light-vdom`.
+- **Матчинг селекторов и каскад `light-fw-css` (0.22.0, фаза 2)**:
+  `ElementView`, `Selector::matches` (потомки/дети, backtracking,
+  линейное время), `cascade` и `cascade_patch`; `!important` и
+  специфичность учитываются, ошибки применения собираются в `Vec`.
+- **Каскад CSS в шаблонах (0.22.0, фаза 2)**: `<style>` и
+  `<link rel="stylesheet">` разбираются на этапе компиляции и применяются
+  к стилям VDOM-узлов. Приоритет: значения по умолчанию → CSS →
+  инлайн-атрибуты Light. Поддерживаются `tag`/`.class`/`#id`, `*`,
+  составные селекторы, списки через запятую, потомки (` `) и дети (`>`),
+  `!important` и специфичность. Динамические `:id`/`:class` исключают
+  элемент из статического матчинга. `<link>` — void-элемент (`/>`
+  не обязателен). Runtime-каскад и hot-reload `.css` — см. ниже.
+- **Каскад CSS в runtime-шаблонах (0.22.0, фазы 2–3)**: `<style>` и
+  `<link rel="stylesheet">` собираются в единый `Stylesheet` при чтении
+  шаблона с диска; матчинг и каскад применяются к VDOM-узлам так же, как в
+  compile-time. Ошибка CSS в runtime не роняет окно: однократное
+  предупреждение и статическое дерево из бинарника.
+- **Hot-reload зависимостей шаблона (0.22.0)**: watcher рекурсивно обходит
+  `src/` и `templates/`; `.html`, `.css` и `.png` шлют `RELOAD_TEMPLATE`
+  без пересборки. Runtime-парсер отслеживает mtime самого шаблона, всех
+  вложенных `<include>` и подключённых `.css` — правка любого из них
+  перерисовывает окно.
+- **`<include>` в runtime-шаблонах (0.22.0)**: включаемый файл вставляется на
+  место тега (позиционные ключи совпадают со статическим деревом), путь —
+  относительно включающего файла; циклы и отсутствующие файлы дают ошибку
+  без panic.
+- **Один экземпляр `light dev` (0.22.0)**: при старте предыдущий экземпляр
+  останавливается (Light определяется по протоколу DevTools `PING` → `PONG`,
+  а не по открытости порта), последний запуск выигрывает; работает и для
+  экземпляра из другого проекта. Порты фиксированы: DevTools
+  `127.0.0.1:9229`, Web UI `127.0.0.1:9228`. Чужой процесс не убивается:
+  код 1 с PID; если приложение не заняло DevTools — код 2.
+- **`light dev --stop` (0.22.0)**: останавливает supervisor и приложение,
+  освобождает порты 9228/9229; идемпотентен (код 0, если экземпляра нет).
+  `light devtools session stop` также останавливает экземпляр (best-effort).
+- **`SHUTDOWN` (DevTools, 0.22.0)**: graceful-завершение приложения
+  (`event_loop.exit()`); используется supervisor'ом при остановке.
+- **`light dev --detach` (0.22.0)**: подтверждает готовность через sidecar
+  `.light/dev-instance.json` (до 45 с) и печатает фактические порты; при
+  неудаче — `{"ok":false,…}` и код 1.
+- **Иконки `<icon>` + крейт `light-fw-icons` (0.22.0)**: отдельный
+  крейт-плагин (как `light-fw-ui`) с 1001 монохромной иконкой. Синтаксис:
+  `<icon name="user" size="28" color="#2563EB" />`; `name` обязателен
+  (неизвестное имя → плейсхолдер `□` и однократное предупреждение в stderr,
+  в том числе в release-сборке), `size` — `font-size` в px и наследуется от
+  родителя, если не задан. Ядро об иконках не знает: `light-gui` даёт
+  generic-хук `EXTRA_FONTS`, PUA-глифы ищутся в extra-шрифтах раньше
+  системного, чтобы иконки не «перехватывались» `seguisym`. Лицензии шрифта
+  и глифов — в `NOTICE.md` крейта. Демо — `examples/icons-demo`.
+- **DevTools: команды `dblclick`, `mouse-down`, `mouse-up`, `mouse-move`
+  (0.22.0, фаза 5)**: доставка `Event::Dblclick`/`Mousedown`/`Mouseup`/
+  `Mousemove` обработчикам через `light devtools`; `mouse-move` берёт
+  координаты центра узла из раскладки (`0, 0`, если узла нет),
+  `mouse-down`/`mouse-up` принимают `--button left|right|middle`
+  (по умолчанию `left`).
+
+### Fixed
+
+- **Обрезка глифов из extra-шрифтов (0.22.0)**: вертикальные метрики строки
+  теперь считаются по всей фолбэк-цепочке (`FontMetrics::line_metrics`), а не
+  только по основному шрифту. У иконок `<icon size="28" />` срезались верхние
+  ~2 px: базовая линия бралась из основного шрифта (`ascent` 22.72 px у
+  Segoe UI), а глиф приходил из шрифта иконок (`ascent` 24.5 px), поэтому верх
+  выходил за прямоугольник текста и обрезался (`canvas.clipped`). `measure`
+  (layout) и `draw_text` (paint) используют один расчёт — глиф целиком внутри
+  узла; высота строки без extra-глифов не изменилась.
+- **Кастомные элементы в release-сборке (0.22.0)**: статический путь
+  (`#[template]`) теперь вызывает `CustomElement::render` плагина и передаёт
+  ему атрибуты (`{{ поле }}`, `:атрибут`) и дочерние узлы — раньше
+  генерировался пустой `NodeKind::Custom`, поэтому `<tooltip>`, `<dialog>`,
+  `<progress>` и `<toast-container>` из `light-fw-ui` были невидимы вне
+  `light dev`. Финализация обоих путей вынесена в `finish_custom_render`.
+- **`pointer-events` в compile-time `#[template]`**: CSS `pointer-events`,
+  атрибут `pointer-events="none|auto"` и `:pointer-events` теперь попадают
+  в `Style`; раньше поле молча терялось.
+- **`light init`**: `.gitignore` нового проекта теперь содержит `.light/`
+  (служебный каталог: lock, sidecar, agent-сессии); раньше только `target/`.
+- **`light dev` (runtime-шаблоны): события `@dblclick`, `@mousedown`,
+  `@mouseup`, `@mousemove`, `@keydown`, `@keyup` не доходили до
+  обработчиков** — ключ runtime-дерева не совпадал со статическими ветками
+  `dispatch`. Теперь все события из таблицы `docs/guide.md` доставляются по
+  имени обработчика, как `@click`; у `<text>`/`<checkbox>`/`<radio>`/
+  `<select>` заработали обработчики в runtime (раньше регистрировались только
+  в статическом пути). Дополнительно: `mouseenter`/`mousemove` на узле с
+  `@click` больше не вызывают click-обработчик.
+- **pre-existing: обработчики с аргументами/выражениями** (`@click="digit('7')"`,
+  `@dblclick="Dom::…"`) терялись в runtime-дереве `light dev`. Теперь шаблон
+  без литерального `key` со сложным обработчиком рендерится статическим
+  деревом (поведение как в release; разметка такого шаблона не
+  hot-reload'ится), а с `key="..."` — работает и в runtime.
+- **`v-model` и `@click` на одном элементе (0.22.0, фаза 5)**: writeback
+  модели выполняется **до** пользовательского обработчика в обоих путях —
+  static и runtime. `@click` у `<checkbox v-model="ok" @click="…">` видит уже
+  новое значение, как в DOM; раньше runtime-путь вызывал
+  `dispatch_by_name`/`invoke_handler` до `dispatch_vmodel`.
+- **`light devtools key` (0.22.0, фаза 5)**: именованные клавиши принимаются
+  без учёта регистра (`enter`, `Enter`, `ENTER`); раньше `enter`
+  завершался ошибкой разбора.
+- **`light devtools` и кириллица (0.22.0, фаза 5)**: ответ DevTools-сервера
+  декодируется как UTF-8 (`Vec<u8>` + `String::from_utf8_lossy`). Раньше
+  байты превращались в символы Latin-1, и `state`/`find`/`tree` печатали
+  mojibake (`Ð’Ð²ÐµÐ´Ð¸Ñ‚Ðµ`). Регрессионный тест — loopback-сервер с
+  кириллицей в ответе.
+- **Встроенный шаблон `cli.md` (0.22.0, фаза 5)**:
+  `crates/light-cli-core/assets/templates/cli.md` синхронизирован с
+  `docs/cli.md` — гейт `assets_templates_match_repo_docs` падал после
+  docs-коммита (`f1c7061`). Файл записан с LF, как требует `.gitattributes`.
+
+### Changed
+
+- **Ключ узла с обработчиком в runtime-дереве** (`light devtools tree/find`) —
+  имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown`
+  → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown`
+  → `@keyup` (раньше — только `@click`/`@mouseenter`, иначе позиционный
+  `.0.1`). Скрипты, адресовавшие такие узлы позиционным ключом, нужно
+  обновить на имя из `find`.
+- **`light dev`**: убран фолбэк портов Web UI (+1..+10) — порты
+  фиксированные, при занятости не-Light процессом команда завершается с
+  кодом 1.
+- **Майлстоун 0.21.0 переименован** в «UI Foundation: Widgets & Overlays»:
+  CSS-скоуп (каскады, внешние `.css`, `<icon>`) выделен в отдельный релиз
+  **0.22.0 — CSS Foundation & Icons**; Data & Metrics и quick wins
+  (`--pre`, `{{}}`, semver-матчер) сдвинуты на **0.23.0** (см. `docs/ROADMAP.md`).
+
+### Docs
+
+- `docs/guide.md`: новый подраздел «CSS-стили (`<style>` и
+  `<link rel="stylesheet">`)» — синтаксис, приоритет атрибутов,
+  поддерживаемые свойства, `!important`/специфичность, ограничения.
+- `docs/guide.md`: `SET_STATE` описан как рабочий (через `inject_state`),
+  сняты устаревшие ограничения `find` (статическое дерево) и
+  `move`/`move-leave` (runtime-templates) — оба работают с 0.21.0.
+- `docs/ROADMAP.md`: версии 0.21/0.22/0.23 приведены в соответствие
+  с фактическим скоупом; этапы Strangler Fig (0.20.0) отмечены выполненными.
+- `docs/TODO_TESTS.md`: T2/T3/T4 помечены выполненными, T10 — закрыт
+  синхронизацией фикстуры с ядром 0.21.
+- `docs/guide.md`: hot-reload — рекурсивный watcher, `.html`/`.css`/`.png`,
+  зависимости `<include>`/`.css` по mtime; новый подраздел «Один экземпляр,
+  фиксированные порты, остановка»; `SHUTDOWN` в таблице протокола;
+  `<include>` в runtime-шаблонах.
+- `docs/cli.md`: `--stop`, `--detach` с фактическими портами, фиксированные
+  порты без фолбэка, коды возврата 1/2.
+- `docs/quickstart.md`: `light dev --stop` и правило одного экземпляра.
+- `docs/ROADMAP.md`: 0.22.0 — single-instance, runtime CSS и hot-reload
+  зависимостей отмечены выполненными; фолбэк портов 0.18.0 помечен удалённым.
+- `docs/guide.md`: раздел «Иконки (`<icon>`, light-fw-icons)» — подключение,
+  атрибуты `name`/`size`/`color`, наследование размера, линейное
+  масштабирование, отсутствие относительных единиц, ограничения (CSS-классы
+  на `<icon>` не применяются), одинаковый рендер в dev и release.
+- `docs/guide.md`: таблица «Компоненты и крейты» — строка `light-fw-icons`.
+- `docs/ARCHITECTURE.md`: `light-fw-icons` в таблице крейтов; generic-хук
+  `EXTRA_FONTS` в описании `light-gui`.
+- `docs/RELEASING.md`: 17-й публикуемый крейт `light-fw-icons`; чек-лист
+  0.22.0 — поднять `core` до `^0.22` (в `Cargo.toml`, `core_version_req`,
+  `registry.toml`).
+- `docs/TODO_TESTS.md`: известное ограничение — свободная `font::measure`
+  (только основной шрифт) для ширины переносов/подписей.
+- `docs/guide.md`: события — в `light dev` все 9 событий доставляются по имени
+  обработчика (явный `key` не нужен), ключ узла и приоритет обработчиков,
+  fallback сложных выражений на static; обновлён блок команд
+  `light devtools` (`dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave`,
+  `mouse-move`); исправлена сигнатура `@mousemove` (`x: f32, y: f32`).
+- `AGENTS.md`: пункт «Стабильные ключи» — полный список событий, приоритет
+  ключей и static-fallback сложных обработчиков.
+- `docs/ARCHITECTURE.md`: доставка событий в `runtime-templates`
+  (`data-event-<event>`, `invoke_handler`, `dispatch_by_name`).
+- `docs/guide.md`: формы — `v-model` и обработчик на одном элементе
+  (writeback до `@click`, обработчик видит новое значение); DevTools —
+  `click` выполняет настоящий клик, поэтому валидация формы поглощает
+  событие отправки.
 
 ## [0.21.0-alpha.2] - 2026-12-02
 
@@ -114,25 +291,19 @@
 
 ### Known limitations
 
-- **devtools**: `light devtools move` / `move-leave` могут возвращать
-  `ok:false` для элементов с `@mouseenter`/`@mouseleave` при включённой
-  фиче `runtime-templates`: команды диспетчируют событие по статическому
-  дереву, а runtime-хэндлеры живут в динамическом. Ограничение инструмента,
-  не баг фреймворка — реальное наведение мышью работает корректно. Обход:
-  программный вызов обработчика через `light devtools click`. Задокументировано
-  в `docs/guide.md` и `docs/TODO_TESTS.md` (цель — 0.22.0).
 - **cli (search/add)**: `light search` и `light add` показывают последнюю
   **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
   pre-release. Alpha-компоненты подключаются через `light init`
   (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
-  Показ pre-release в search/add — флаг `--pre`, цель 0.22.0.
+  Показ pre-release в search/add — флаг `--pre`, цель 0.23.0.
 
 ### Docs (E2E 0.21.0)
 
-- docs/guide.md: примечания об ограничениях `light devtools move`
-  (runtime-templates) и `find` (статическое дерево) в разделе DevTools.
-- docs/TODO_TESTS.md: запись про известное ограничение `move` как
-  known issue для 0.22.0.
+- docs/guide.md: раздел DevTools приведён к фактическому поведению —
+  `SET_STATE` работает через `inject_state`, `find` ищет по runtime-дереву,
+  `move`/`move-leave` работают с `runtime-templates` (см. `[Unreleased]`).
+- docs/TODO_TESTS.md: T2/T3/T4 закрыты, T10 — фикстура синхронизирована
+  с ядром 0.21.
 
 <!-- Этап 6: Modularity-буллеты этапов 1 и 4 перенесены в [0.20.0] выше. -->
 

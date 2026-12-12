@@ -152,6 +152,55 @@ pub enum DevToolsCommand {
         /// Канал возврата: `true` — обработано, `false` — нет.
         response_tx: std::sync::mpsc::Sender<bool>,
     },
+    /// Симулировать двойной клик по элементу с ключом `key`
+    /// (отправляет [`Event::Dblclick`](light_vdom::Event::Dblclick)).
+    ///
+    /// Результат обработки (`true` — обработано) возвращается TCP-серверу по
+    /// каналу `response_tx`; сервер отвечает `ok:true` / `ok:false`.
+    Dblclick {
+        /// Ключ узла (атрибут `key="..."` или runtime-ключ).
+        key: String,
+        /// Канал возврата результата обработки.
+        response_tx: std::sync::mpsc::Sender<bool>,
+    },
+    /// Симулировать нажатие кнопки мыши на элементе с ключом `key`
+    /// (отправляет [`Event::Mousedown`](light_vdom::Event::Mousedown) с `button`).
+    Mousedown {
+        /// Ключ узла.
+        key: String,
+        /// Какая кнопка нажата.
+        button: light_vdom::vdom::MouseButton,
+        /// Канал возврата результата обработки.
+        response_tx: std::sync::mpsc::Sender<bool>,
+    },
+    /// Симулировать отпускание кнопки мыши на элементе с ключом `key`
+    /// (отправляет [`Event::Mouseup`](light_vdom::Event::Mouseup) с `button`).
+    Mouseup {
+        /// Ключ узла.
+        key: String,
+        /// Какая кнопка отпущена.
+        button: light_vdom::vdom::MouseButton,
+        /// Канал возврата результата обработки.
+        response_tx: std::sync::mpsc::Sender<bool>,
+    },
+    /// Симулировать движение курсора над элементом с ключом `key`
+    /// (отправляет [`Event::Mousemove`](light_vdom::Event::Mousemove)).
+    ///
+    /// Координаты вычисляются в UI-потоке из раскладки: центр прямоугольника узла.
+    Mousemove {
+        /// Ключ узла.
+        key: String,
+        /// Канал возврата результата обработки.
+        response_tx: std::sync::mpsc::Sender<bool>,
+    },
+    /// ТЗ PHASE3-04: завершить приложение — UI-поток завершает event loop.
+    ///
+    /// Используется `light dev --stop` и `light devtools session stop`:
+    /// supervisor отправляет `SHUTDOWN\n` по TCP (до/вместо убийства
+    /// процесса), приложение gracefully завершается, а supervisor получает
+    /// подтверждение закрытия порта. Команда выполняется асинхронно;
+    /// TCP-сервер отвечает клиенту `ok\n` сразу после отправки.
+    Shutdown,
 }
 
 /// Сериализация дерева и раскладки для DevTools.

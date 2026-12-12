@@ -42,8 +42,11 @@
 //! ```
 
 use std::any::Any;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
 
-use crate::vdom::{Event, VElement};
+use crate::runtime::custom::finish_custom_render;
+use crate::vdom::{Event, NodeKind, VElement};
 
 /// Кастомный элемент, регистрируемый плагином.
 ///
@@ -260,9 +263,64 @@ fn parse_triple(s: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+/// Строит кастомный элемент в **статическом** пути (`#[template]`, без
+/// `runtime-templates`).
+///
+/// Вызывается сгенерированным кодом макроса. Повторяет семантику
+/// [`crate::runtime::parse::build_custom_element`]:
+/// 1. `lookup(tag)` + `check_core_version` (иначе — деградация: пустой
+///    `Custom(tag)` с детьми и атрибутами, предупреждение один раз на тег);
+/// 2. `instance.render(&attrs, &children)`;
+/// 3. перекраска корня в `NodeKind::Custom(tag)` (лист оборачивается в
+///    `Column`);
+/// 4. `store_custom_instance(key, instance)` — чтобы окно могло доставлять
+///    `on_event` так же, как в runtime-пути.
+pub fn render_custom_static(
+    tag: &'static str,
+    key: &'static str,
+    attrs: Vec<(&'static str, String)>,
+    children: Vec<VElement>,
+) -> VElement {
+    let factory = match lookup(tag) {
+        Some(factory) => factory,
+        None => {
+            warn_once(
+                tag,
+                "плагин не подключён; добавьте `use <crate> as _;` в main.rs (linkme)",
+            );
+            return VElement::container(key, NodeKind::Custom(tag), children)
+                .with_tag(tag)
+                .with_attrs(attrs);
+        }
+    };
+    if let Err(msg) = check_core_version(factory.core_version_req) {
+        warn_once(tag, &msg);
+        return VElement::container(key, NodeKind::Custom(tag), children)
+            .with_tag(tag)
+            .with_attrs(attrs);
+    }
+    let instance = (factory.factory)();
+    let rendered = instance.render(&attrs, &children);
+    finish_custom_render(instance, rendered, tag, key)
+}
+
+/// Отмечен ли уже факт предупреждения по тегу (однократная диагностика).
+static REPORTED: LazyLock<Mutex<HashSet<&'static str>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Печатает предупреждение об интеграции кастомного элемента, не чаще одного
+/// раза на тег. Печатает и в release: это ошибка интеграции, её надо видеть.
+fn warn_once(tag: &'static str, msg: &str) {
+    let mut guard = REPORTED.lock().unwrap_or_else(|guard| guard.into_inner());
+    if guard.insert(tag) {
+        eprintln!("light: {tag}: {msg}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::custom::drain_custom_instances;
     use crate::vdom::NodeKind;
 
     /// Фиктивный плагин «datepicker», зарегистрированный в slice.
@@ -311,6 +369,93 @@ mod tests {
 
     #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
     static FAKE_DATEPICKER_ENTRY: CustomElementFactory = FAKE_DATEPICKER;
+
+    /// Фиктивный плагин, записывающий attrs первым Text-узлом.
+    struct AttrWriter;
+
+    impl CustomElement for AttrWriter {
+        fn tag(&self) -> &'static str
+        where
+            Self: Sized,
+        {
+            "attr-writer"
+        }
+
+        fn render(&self, attrs: &[(&'static str, String)], children: &[VElement]) -> VElement {
+            let attrs_text = attrs
+                .iter()
+                .map(|(n, v)| format!("{n}={v}"))
+                .collect::<Vec<_>>()
+                .join(";");
+            let mut children = children.to_vec();
+            children.insert(
+                0,
+                VElement::leaf(
+                    "",
+                    NodeKind::Text {
+                        content: attrs_text,
+                    },
+                ),
+            );
+            VElement::container("", NodeKind::Column, children)
+        }
+    }
+
+    /// Фабрика фиктивного attr-writer'а.
+    const FAKE_ATTR_WRITER: CustomElementFactory = CustomElementFactory {
+        tag: "attr-writer",
+        core_version_req: "^0.18",
+        crate_name: "fake-attr-writer",
+        provides: &["attr-writer"],
+        factory: || Box::new(AttrWriter),
+    };
+
+    #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
+    static FAKE_ATTR_WRITER_ENTRY: CustomElementFactory = FAKE_ATTR_WRITER;
+
+    /// Фиктивный плагин, возвращающий голый Text-лист (для проверки обёртки
+    /// в Column).
+    struct LeafPlugin;
+
+    impl CustomElement for LeafPlugin {
+        fn tag(&self) -> &'static str
+        where
+            Self: Sized,
+        {
+            "leaf"
+        }
+
+        fn render(&self, _attrs: &[(&'static str, String)], _children: &[VElement]) -> VElement {
+            VElement::leaf(
+                "",
+                NodeKind::Text {
+                    content: "leaf".to_string(),
+                },
+            )
+        }
+    }
+
+    /// Фабрика фиктивного leaf-плагина.
+    const FAKE_LEAF: CustomElementFactory = CustomElementFactory {
+        tag: "leaf",
+        core_version_req: "^0.18",
+        crate_name: "fake-leaf",
+        provides: &["leaf"],
+        factory: || Box::new(LeafPlugin),
+    };
+
+    #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
+    static FAKE_LEAF_ENTRY: CustomElementFactory = FAKE_LEAF;
+
+    /// Есть ли в дереве Text-узел с таким содержимым.
+    fn has_text(node: &VElement, text: &str) -> bool {
+        if let NodeKind::Text { content } = &node.kind
+            && content == text
+        {
+            return true;
+        }
+        node.children.iter().any(|c| has_text(c, text))
+    }
 
     #[test]
     fn lookup_finds_registered_datepicker() {
@@ -457,5 +602,109 @@ mod tests {
             "^{cur_major}.{cur_minor} должно проходить на ядре {cur:?} (pre-release игнорируется)",
             cur = env!("CARGO_PKG_VERSION")
         );
+    }
+
+    // ------------------------------------------------------------------
+    // render_custom_static (статический путь, PHASE4-00)
+    //
+    // Карта экземпляров thread-local и общая для всех тестов — очищаем
+    // до/после каждого вызова (паттерн из light-core/tests/custom_elements.rs).
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn render_custom_static_renders_and_repaints_root() {
+        drain_custom_instances();
+        let children = vec![VElement::leaf(
+            "",
+            NodeKind::Text {
+                content: "child".to_string(),
+            },
+        )];
+        let el = render_custom_static(
+            "datepicker",
+            "0.1",
+            vec![("name", "user".to_string())],
+            children,
+        );
+        assert!(
+            matches!(el.kind, NodeKind::Custom("datepicker")),
+            "корень обязан быть перекрашен в Custom"
+        );
+        assert!(
+            has_text(&el, "DatePicker"),
+            "контент плагина обязан быть в дереве"
+        );
+        drain_custom_instances();
+    }
+
+    #[test]
+    fn render_custom_static_passes_attrs_to_plugin() {
+        drain_custom_instances();
+        let children = vec![VElement::leaf(
+            "",
+            NodeKind::Text {
+                content: "child".to_string(),
+            },
+        )];
+        let el = render_custom_static(
+            "attr-writer",
+            "0.2",
+            vec![("a", "1".to_string()), ("b", "2".to_string())],
+            children,
+        );
+        // AttrWriter пишет attrs первым Text-узлом в порядке передачи.
+        assert!(
+            has_text(&el, "a=1;b=2"),
+            "attrs обязаны дойти до плагина в порядке"
+        );
+        drain_custom_instances();
+    }
+
+    #[test]
+    fn render_custom_static_wraps_leaf_in_column() {
+        drain_custom_instances();
+        let el = render_custom_static("leaf", "0.3", Vec::new(), Vec::new());
+        assert!(matches!(el.kind, NodeKind::Custom("leaf")));
+        // Плагин вернул лист: корень перекрашен в Custom (контейнер), а лист
+        // остаётся его единственным ребёнком.
+        assert_eq!(el.children.len(), 1);
+        assert!(matches!(el.children[0].kind, NodeKind::Text { .. }));
+        drain_custom_instances();
+    }
+
+    #[test]
+    fn render_custom_static_unknown_tag_degrades() {
+        drain_custom_instances();
+        let children = vec![VElement::leaf(
+            "",
+            NodeKind::Text {
+                content: "child".to_string(),
+            },
+        )];
+        let el = render_custom_static("unknown-tag", "0.4", vec![("a", "1".to_string())], children);
+        // Деградация: Custom(tag) с детьми и атрибутами, без паники.
+        assert!(matches!(el.kind, NodeKind::Custom("unknown-tag")));
+        assert_eq!(el.tag, "unknown-tag");
+        assert_eq!(el.attrs, vec![("a", "1".to_string())]);
+        assert_eq!(el.children.len(), 1);
+        drain_custom_instances();
+    }
+
+    #[test]
+    fn render_custom_static_stores_instance_by_key() {
+        drain_custom_instances();
+        let children = vec![VElement::leaf(
+            "",
+            NodeKind::Text {
+                content: "child".to_string(),
+            },
+        )];
+        render_custom_static("datepicker", "0.5", Vec::new(), children);
+        let map = drain_custom_instances();
+        assert!(
+            map.contains_key("0.5"),
+            "реестр обязан содержать запись по ключу"
+        );
+        drain_custom_instances();
     }
 }

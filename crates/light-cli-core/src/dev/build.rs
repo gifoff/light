@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::args::{RELOAD_POLL_INTERVAL, RELOAD_WAIT_MAX};
+use super::instance::ping;
 use super::watch::{is_port_open, request_reload_template};
 
 pub(super) const FILE_HASH_RETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -52,7 +53,8 @@ pub fn file_hash(path: &Path, verbose: bool) -> Option<u64> {
 /// Тип изменения файла для классификации hot-reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
-    /// HTML-шаблон: runtime-перезагрузка без пересборки (`RELOAD_TEMPLATE`).
+    /// Runtime-reload без пересборки: `.html`, `.css`, `.png`
+    /// (команда `RELOAD_TEMPLATE` в DevTools).
     Html,
     /// Rust-исходник или `Cargo.toml`: полная пересборка + рестарт.
     Source,
@@ -60,16 +62,17 @@ pub enum ChangeKind {
 
 /// Классифицирует путь изменённого файла в [`ChangeKind`].
 ///
-/// `.html` → [`ChangeKind::Html`]; `.rs`/`Cargo.toml` → [`ChangeKind::Source`].
-/// Любой другой расширение (например, `.json`, `.png`) считается нерелевантным
-/// и классифицируется как `Source` (консервативно: лучше лишняя пересборка).
+/// `.html`/`.css`/`.png` → [`ChangeKind::Html`] (runtime-reload без пересборки);
+/// `.rs` и `Cargo.toml` → [`ChangeKind::Source`] (полная пересборка + рестарт).
+/// Остальные расширения (например, `.json`, `.txt`) считаются нерелевантными
+/// и классифицируются как `None`.
 pub fn classify_change(path: &std::path::Path) -> Option<ChangeKind> {
     let file_name = path.file_name()?.to_string_lossy();
     if file_name == "Cargo.toml" {
         return Some(ChangeKind::Source);
     }
-    match path.extension()?.to_string_lossy().as_ref() {
-        "html" => Some(ChangeKind::Html),
+    match path.extension()?.to_string_lossy().to_lowercase().as_ref() {
+        "html" | "css" | "png" => Some(ChangeKind::Html),
         "rs" => Some(ChangeKind::Source),
         _ => None,
     }
@@ -223,8 +226,23 @@ pub fn request_reload_template_with_retry(port: u16) -> std::result::Result<(), 
         RELOAD_WAIT_MAX
     );
     if wait_port_available(port, RELOAD_WAIT_MAX, RELOAD_POLL_INTERVAL) {
-        eprintln!("light dev: порт DevTools снова доступен — повторяю RELOAD_TEMPLATE");
-        request_reload_template(port)
+        // ТЗ PHASE3-04: порт мог стать «открытым», но его может уже занимать
+        // чужой (не-Light) процесс. Проверяем по протоколу DevTools (PING →
+        // PONG) и отправляем RELOAD_TEMPLATE только нашему приложению.
+        if ping(port) {
+            eprintln!("light dev: порт DevTools снова доступен — повторяю RELOAD_TEMPLATE");
+            request_reload_template(port)
+        } else {
+            eprintln!(
+                "light dev: порт DevTools {} занят не-Light процессом — \
+                 пропускаю RELOAD_TEMPLATE",
+                port
+            );
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "DevTools port owned by a foreign process",
+            ))
+        }
     } else {
         eprintln!(
             "light dev: порт DevTools {} так и не открылся за {:?} — \
