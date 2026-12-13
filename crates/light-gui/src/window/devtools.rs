@@ -584,6 +584,39 @@ impl App {
                 }
                 let _ = response_tx.send(handled);
             }
+            // ТЗ 0.23.0: Wheel — прокрутка узла (или ближайшего
+            // прокручиваемого предка) с доставкой `Event::Scroll` узлу и
+            // предкам. Узел ищется в раскладке по ключу; прокручиваемость —
+            // через `first_scrollable` (корень не считается).
+            crate::devtools::DevToolsCommand::Wheel {
+                key,
+                dx,
+                dy,
+                response_tx,
+            } => {
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(Some("unknown key".to_owned()));
+                    return;
+                };
+                if window.layout.as_ref().and_then(|l| l.node(&key)).is_none() {
+                    let _ = response_tx.send(Some("unknown key".to_owned()));
+                    return;
+                }
+                if window
+                    .layout
+                    .as_ref()
+                    .and_then(|l| l.first_scrollable(&key))
+                    .is_none()
+                {
+                    let _ = response_tx.send(Some("not scrollable".to_owned()));
+                    return;
+                }
+                if let Some(info) = window.apply_wheel(&key, dx, dy) {
+                    window.deliver_scroll(&key, info);
+                    window.invalidate();
+                }
+                let _ = response_tx.send(Some("ok".to_owned()));
+            }
             // ТЗ PHASE3-04: Shutdown — реальное завершение приложения происходит
             // в `window/events.rs` (`event_loop.exit()`), до попадания сюда.
             // Эта ветка защитная (no-op): если команда каким-то образом

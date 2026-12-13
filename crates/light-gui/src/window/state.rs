@@ -16,7 +16,7 @@ use crate::render::RendererBackend;
 use light_vdom::component::{Component, WindowConfig};
 use light_vdom::layout::{Layout, Point, Rect, TextMetrics};
 use light_vdom::window_backend::{WindowToken, set_active_window, set_current_window_token};
-use light_vdom::{ButtonType, Event as DomEvent, NodeKind, VElement};
+use light_vdom::{ButtonType, Event as DomEvent, NodeKind, ScrollInfo, VElement};
 
 use super::font::FontMetrics;
 #[allow(unused_imports)]
@@ -318,6 +318,28 @@ impl WindowState {
             }
         }
         false
+    }
+
+    /// Доставляет `Event::Scroll` узлу с ключом `key` и всем предкам
+    /// (от узла до корня; сам узел и корень в обход предков не входят).
+    ///
+    /// Плагин получает событие через [`Self::dispatch_custom_at`], но его
+    /// обработка **не** останавливает доставку в приложение (в отличие от клика):
+    /// `@scroll` у приложения вызывается независимо.
+    pub(super) fn deliver_scroll(&mut self, key: &str, info: ScrollInfo) {
+        let event = DomEvent::Scroll(info);
+        // Плагин уведомляется, но не перехватывает `@scroll` (в отличие от click).
+        let _ = self.dispatch_custom_at(key, &event);
+        // Сначала сам узел.
+        if self.dispatch(key, event.clone()) {
+            return;
+        }
+        // Затем предки (родители до корня, сам узел исключён).
+        for ancestor in Layout::ancestor_keys(key) {
+            if self.dispatch(&ancestor, event.clone()) {
+                return;
+            }
+        }
     }
 
     /// Доставляет `@mousemove` узлам под курсором с координатами относительно узла.

@@ -15,7 +15,7 @@ use super::paint::Canvas;
 #[allow(unused_imports)]
 use super::state::ScaledMetrics;
 use light_vdom::layout::{Layout, Point, Rect, coalesce_regions, damage_regions, snapshot_rects};
-use light_vdom::{Event as DomEvent, NodeKind, VElement, diff};
+use light_vdom::{Event as DomEvent, NodeKind, ScrollInfo, VElement, diff};
 use std::sync::Arc;
 
 use super::keys::map_button;
@@ -46,34 +46,87 @@ impl WindowState {
             MouseScrollDelta::LineDelta(x, y) => (x * step, y * step),
             MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
         };
-        let mut changed = false;
+        // Цели прокрутки ищутся по осям отдельно: вертикально и горизонтально
+        // прокручиваемые узлы под курсором могут отличаться.
+        let mut target_key: Option<&'static str> = None;
+        let mut info: Option<ScrollInfo> = None;
         if dy != 0.0
-            && let Some((key, max)) = self
+            && let Some(node) = self
                 .layout
                 .as_ref()
                 .and_then(|layout| layout.scroll_target(self.cursor, false))
-                .map(|node| (node.key, node.max_scroll_y()))
         {
-            let offset = self.scroll.entry(key).or_insert(Point::new(0.0, 0.0));
-            let next = (offset.y - dy).clamp(0.0, max);
-            changed |= next != offset.y;
-            offset.y = next;
+            let key = node.key;
+            if let Some(i) = self.apply_wheel(key, 0.0, dy) {
+                target_key = Some(key);
+                info = Some(i);
+            }
         }
         if dx != 0.0
-            && let Some((key, max)) = self
+            && let Some(node) = self
                 .layout
                 .as_ref()
                 .and_then(|layout| layout.scroll_target(self.cursor, true))
-                .map(|node| (node.key, node.max_scroll_x()))
         {
-            let offset = self.scroll.entry(key).or_insert(Point::new(0.0, 0.0));
-            let next = (offset.x - dx).clamp(0.0, max);
+            let key = node.key;
+            if let Some(i) = self.apply_wheel(key, dx, 0.0) {
+                target_key = Some(key);
+                info = Some(i);
+            }
+        }
+        if let (Some(key), Some(info)) = (target_key, info) {
+            self.deliver_scroll(key, info);
+            self.invalidate();
+        }
+    }
+
+    /// Применяет дельту колеса (в пикселях) прокручиваемому узлу с ключом
+    /// `key` (если сам узел не прокручиваемый — ближайшему прокручиваемому
+    /// предку). Смещения клампятся в `0..=max`; возвращает [`ScrollInfo`]
+    /// узла, если какое-то смещение изменилось, иначе `None`.
+    pub(super) fn apply_wheel(&mut self, key: &str, dx: f32, dy: f32) -> Option<ScrollInfo> {
+        let layout = self.layout.as_ref()?;
+        let node = layout.first_scrollable(key)?;
+        // Копируем данные из раскладки: ниже нужно mut-займ `self.scroll`,
+        // а `node` живёт за счёт заимствования `self.layout`.
+        let target_key = node.key;
+        let max_x = node.max_scroll_x();
+        let max_y = node.max_scroll_y();
+        let ox = node.overflow_x.scrollable();
+        let oy = node.overflow_y.scrollable();
+        let mut changed = false;
+        if dy != 0.0 && oy && max_y > 0.5 {
+            let offset = self
+                .scroll
+                .entry(target_key)
+                .or_insert(Point::new(0.0, 0.0));
+            let next = (offset.y - dy).clamp(0.0, max_y);
+            changed |= next != offset.y;
+            offset.y = next;
+        }
+        if dx != 0.0 && ox && max_x > 0.5 {
+            let offset = self
+                .scroll
+                .entry(target_key)
+                .or_insert(Point::new(0.0, 0.0));
+            let next = (offset.x - dx).clamp(0.0, max_x);
             changed |= next != offset.x;
             offset.x = next;
         }
-        if changed {
-            self.invalidate();
+        if !changed {
+            return None;
         }
+        let offset = self
+            .scroll
+            .get(target_key)
+            .copied()
+            .unwrap_or(Point::new(0.0, 0.0));
+        Some(ScrollInfo {
+            x: offset.x,
+            y: offset.y,
+            max_x,
+            max_y,
+        })
     }
 
     /// Обработка нажатий/отпусканий кнопок мыши.

@@ -1,4 +1,4 @@
-//! Виджет-галерея (0.22.0): E2E-стенд для всех элементов, 9 событий, форм,
+//! Виджет-галерея (0.23.0): E2E-стенд для всех элементов, 10 событий, форм,
 //! CSS, иконок и плагинных виджетов.
 //!
 //! Запуск: `light dev --agent --detach` из каталога примера. Контекстные
@@ -6,6 +6,7 @@
 //! runtime-парсер читает `<image src>` относительно CWD, а не от
 //! `CARGO_MANIFEST_DIR`.
 use light_fw::prelude::*;
+use light_fw::vdom::ScrollInfo;
 use light_fw_icons as _;
 use light_fw_ui as _;
 
@@ -28,6 +29,7 @@ pub struct WidgetsGallery {
     submitted: i64,
     show_tooltip: bool,
     dialog_open: bool,
+    scroll_count: i64,
 }
 
 impl WidgetsGallery {
@@ -106,6 +108,11 @@ impl WidgetsGallery {
         self.record("submit");
     }
 
+    fn on_gallery_scroll(&self, info: ScrollInfo) {
+        self.set_scroll_count(self.scroll_count() + 1);
+        self.record(&format!("scroll:x={:.0},y={:.0}", info.x, info.y));
+    }
+
     fn on_toast(&self) {
         light_fw_ui::show_toast("Событие обработано", 5000);
         self.record("toast");
@@ -144,6 +151,7 @@ mod runtime_contract {
             ("ev-mousemove", "on_mousemove"),
             ("ev-key", "on_keydown"),
             ("ev-explicit", "explicit-key"),
+            ("scroll-panel", "on_gallery_scroll"),
         ];
         for (label, expected_key) in pairs {
             let node = find_by_aria_label(&tree, label);
@@ -167,6 +175,10 @@ mod runtime_contract {
         let key = find_by_aria_label(&tree, "ev-key");
         assert_eq!(key.attr("data-event-keydown"), Some("on_keydown"));
         assert_eq!(key.attr("data-event-keyup"), Some("on_keyup"));
+
+        let panel = find_by_aria_label(&tree, "scroll-panel");
+        assert_eq!(panel.attr("data-event-scroll"), Some("on_gallery_scroll"));
+        assert_eq!(panel.attr("overflow"), Some("auto"));
     }
 
     /// Форма: `v-model` и `@click` живут на одном узле (data-атрибут + ключ).
@@ -192,5 +204,6 @@ mod runtime_contract {
         assert_eq!(app.city(), "msk");
         assert_eq!(app.last_event(), "");
         assert_eq!(app.event_count(), 0);
+        assert_eq!(app.scroll_count(), 0);
     }
 }

@@ -22,7 +22,7 @@
             <image src="assets/logo.png" width="40" height="40" alt="logo" aria-label="el-image" />
         </div>
 
-        <!-- 2. Все 9 событий -->
+        <!-- 2. Все 10 событий -->
         <div direction="horizontal" align-items="center" margin-bottom="6">
             <button type="button" @click="on_click" aria-label="ev-click">Клик</button>
             <div @dblclick="on_dblclick" aria-label="ev-dblclick" background="#E0E7FF" padding="8" margin="6">Двойной клик</div>
@@ -95,7 +95,27 @@
             </div>
         </div>
 
-        <!-- 8. Журнал: то, что проверяют DevTools и скриншоты -->
+        <!-- 8. Панель скролла (0.23.0): @scroll — колесо/скроллбар доставляют
+             Event::Scroll узлу и предкам. Вложенные строки явные (v-for в
+             runtime-шаблонах не поддерживается). Контент 300px > высота 180px. -->
+        <div direction="horizontal" align-items="center" margin-bottom="6">
+            <div aria-label="scroll-panel" width="320" height="180" overflow="auto"
+                 background="#E0E7FF" @scroll="on_gallery_scroll">
+                <div aria-label="scroll-row-0" height="30" padding-left="8">строка 1</div>
+                <div aria-label="scroll-row-1" height="30" padding-left="8">строка 2</div>
+                <div aria-label="scroll-row-2" height="30" padding-left="8">строка 3</div>
+                <div aria-label="scroll-row-3" height="30" padding-left="8">строка 4</div>
+                <div aria-label="scroll-row-4" height="30" padding-left="8">строка 5</div>
+                <div aria-label="scroll-row-5" height="30" padding-left="8">строка 6</div>
+                <div aria-label="scroll-row-6" height="30" padding-left="8">строка 7</div>
+                <div aria-label="scroll-row-7" height="30" padding-left="8">строка 8</div>
+                <div aria-label="scroll-row-8" height="30" padding-left="8">строка 9</div>
+                <div aria-label="scroll-row-9" height="30" padding-left="8">строка 10</div>
+            </div>
+            <span aria-label="scroll-count" font-size="13">scrolls = {{ scroll_count }}</span>
+        </div>
+
+        <!-- 9. Журнал: то, что проверяют DevTools и скриншоты -->
         <div aria-label="event-log" font-size="13" font-color="#374151">
             last_event = {{ last_event }} | count = {{ event_count }} | typed = {{ typed }} | agree = {{ agree }} | flagged = {{ flagged }} | plain = {{ plain }} | plan = {{ plan }} | city = {{ city }} | submitted = {{ submitted }} | dialog = {{ dialog_open }} | tooltip = {{ show_tooltip }}
         </div>

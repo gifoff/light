@@ -82,6 +82,28 @@ impl super::base::Layout {
         out
     }
 
+    /// Первый прокручиваемый узел по ключу `key` — сам узел или ближайший
+    /// прокручиваемый предок (корень не учитывается).
+    ///
+    /// Используется для доставки события прокрутки: колесо мыши и DevTools-
+    /// команда `wheel` адресуются узлу, а фактическим скроллером может быть
+    /// предок (например, контент внутри прокручиваемого контейнера).
+    pub fn first_scrollable(&self, key: &str) -> Option<&PlacedNode> {
+        let mut cur = key;
+        loop {
+            if let Some(node) = self.node(cur)
+                && ((node.overflow_x.scrollable() && node.max_scroll_x() > 0.5)
+                    || (node.overflow_y.scrollable() && node.max_scroll_y() > 0.5))
+            {
+                return Some(node);
+            }
+            match cur.rsplit_once('.') {
+                Some((parent, _)) if !parent.is_empty() => cur = parent,
+                _ => return None,
+            }
+        }
+    }
+
     /// Применяет сохранённые смещения прокрутки, сдвигает прокручиваемое
     /// содержимое и вычисляет `clip_rect` для потомков.
     ///

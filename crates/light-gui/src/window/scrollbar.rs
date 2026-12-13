@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use light_vdom::ScrollInfo;
 use light_vdom::layout::{Layout, PlacedNode, Point, Rect};
 
 #[allow(unused_imports)]
@@ -96,6 +97,23 @@ impl WindowState {
             changed
         };
         if changed {
+            // После смены смещения — событие прокрутки (0.23.0).
+            let max_x = node.max_scroll_x();
+            let max_y = node.max_scroll_y();
+            let offset = self
+                .scroll
+                .get(&hit.key)
+                .copied()
+                .unwrap_or(Point::new(0.0, 0.0));
+            self.deliver_scroll(
+                hit.key,
+                ScrollInfo {
+                    x: offset.x,
+                    y: offset.y,
+                    max_x,
+                    max_y,
+                },
+            );
             self.invalidate();
         }
     }
@@ -147,6 +165,23 @@ impl WindowState {
             changed
         };
         if changed {
+            // После смены смещения — событие прокрутки (0.23.0).
+            let max_x = node.max_scroll_x();
+            let max_y = node.max_scroll_y();
+            let offset = self
+                .scroll
+                .get(&drag.key)
+                .copied()
+                .unwrap_or(Point::new(0.0, 0.0));
+            self.deliver_scroll(
+                drag.key,
+                ScrollInfo {
+                    x: offset.x,
+                    y: offset.y,
+                    max_x,
+                    max_y,
+                },
+            );
             self.invalidate();
         }
     }

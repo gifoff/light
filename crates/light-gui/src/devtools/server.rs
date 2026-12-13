@@ -20,6 +20,12 @@
 //! * Клиент шлёт `MOUSEMOVE <key>\n` — сервер отправляет команду движения
 //!   курсора в UI-поток (координаты — центр узла из раскладки) и ждёт
 //!   результата: `ok:true\n` / `ok:false\n` / `timeout\n`.
+//! * Клиент шлёт `WHEEL <key> <dx> <dy>\n` — сервер отправляет команду
+//!   прокрутки колесом в UI-поток (узел с ключом `key` или ближайший
+//!   прокручиваемый предок; доставка `Event::Scroll` узлу и предкам) и ждёт
+//!   результата: `ok\n` / `unknown key\n` / `not scrollable\n` /
+//!   `timeout\n`. Пустой ключ — `missing key`, неверная дельта —
+//!   `invalid delta`.
 //! * Клиент шлёт `SET_STATE <field> <json>\n` — сервер отправляет команду
 //!   изменения реактивного поля в UI-поток (применяет значение к активному
 //!   окну) и ждёт результата: `ok:true\n`, если состояние применено,
@@ -360,6 +366,31 @@ fn dispatch_command(command: &str) -> String {
             super::send_command(super::DevToolsCommand::Key {
                 key: key.to_owned(),
                 keyname: keyname.to_owned(),
+                response_tx: tx,
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(_) => "timeout".to_owned(),
+            }
+        }
+        "WHEEL" => {
+            // `rest` = `<key> <dx> <dy>`.
+            let mut sp = rest.splitn(3, ' ');
+            let key = sp.next().unwrap_or("").trim();
+            let raw_dx = sp.next().unwrap_or("").trim();
+            let raw_dy = sp.next().unwrap_or("").trim();
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            let (dx, dy) = match (raw_dx.parse::<f32>(), raw_dy.parse::<f32>()) {
+                (Ok(dx), Ok(dy)) => (dx, dy),
+                _ => return "invalid delta".to_owned(),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::send_command(super::DevToolsCommand::Wheel {
+                key: key.to_owned(),
+                dx,
+                dy,
                 response_tx: tx,
             });
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {

@@ -51,6 +51,8 @@ pub enum DevtoolsCmd {
     MouseUp(MouseButtonArgs),
     /// Движение курсора над узлом (координаты — центр узла из раскладки).
     MouseMove(MoveArgs),
+    /// Симулировать прокрутку колесом мыши/трекпадом узла (Event::Scroll).
+    Wheel(WheelArgs),
     /// Управление session recorder: start / stop.
     Session(SessionArgs),
 }
@@ -184,6 +186,26 @@ pub struct MouseButtonArgs {
     /// Кнопка мыши.
     #[arg(long, value_enum, default_value_t = ButtonArg::Left)]
     button: ButtonArg,
+}
+
+#[derive(Args, Debug)]
+pub struct WheelArgs {
+    /// Порт DevTools (по умолчанию 9229).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Выдавать JSON как есть.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+    /// Ключ узла, которому отправляется Event::Scroll (или ближайшему
+    /// прокручиваемому предку).
+    #[arg(long, required = true)]
+    key: String,
+    /// Горизонтальная дельта в пикселях (по умолчанию 0).
+    #[arg(long, default_value_t = 0.0_f32)]
+    dx: f32,
+    /// Вертикальная дельта в пикселях (по умолчанию 0).
+    #[arg(long, default_value_t = 0.0_f32)]
+    dy: f32,
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
@@ -465,6 +487,18 @@ fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsReques
                 body: Some(m.key.clone()),
                 save_path: None,
                 json: m.json,
+            },
+        ),
+        DevtoolsCmd::Wheel(w) => (
+            w.port,
+            w.json,
+            DevtoolsRequest {
+                cmd: "wheel".into(),
+                // Протокол: `WHEEL <key> <dx> <dy>` — тело содержит ключ узла
+                // и дельты в пикселях (dx — горизонтально, dy — вертикально).
+                body: Some(format!("{} {} {}", w.key, w.dx, w.dy)),
+                save_path: None,
+                json: w.json,
             },
         ),
         DevtoolsCmd::Session(_) => unreachable!("handled earlier"),
