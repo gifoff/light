@@ -446,8 +446,8 @@ static SCROLL_COUNTER_ENTRY: light_fw::plugins::CustomElementFactory =
 /// 1. `parse_template("<scroll-counter />")` сохраняет экземпляр в реестр;
 ///    ключ узла в дереве обязан совпадать с ключом в реестре
 ///    (`finish_custom_render` задаёт `rendered.key`).
-/// 2. Эмулируем `WindowState::dispatch_custom_at`: точный поиск +
-///    `EventCtx::with_target` с ключом узла.
+/// 2. Конструируем `EventCtx::with_target` с ключом узла — то же, что делает
+///    `WindowState::dispatch_custom_at` после точного поиска экземпляра.
 /// 3. Плагин инкрементирует счётчик, запрашивает перерисовку и получает
 ///    в `ctx.target` тот же ключ, что и у узла в дереве.
 #[test]

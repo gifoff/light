@@ -16,6 +16,7 @@
 extern crate light_fw_core as light_fw;
 
 use light_fw::prelude::*;
+use light_fw::vdom::ScrollInfo;
 
 /// Компонент с обработчиками всех 9 событий таблицы (см. `docs/guide.md`).
 /// Поля: `mouse`/`key` — строки для проверки, `clicked`/`agree`/`seen` — bool.
@@ -29,6 +30,7 @@ struct RuntimeEventsApp {
     agree: bool,
     plan: String,
     seen: bool,
+    scroll_y: f32,
 }
 
 impl RuntimeEventsApp {
@@ -90,6 +92,11 @@ impl RuntimeEventsApp {
     /// фиксирует, какое значение модели видит обработчик в runtime-режиме.
     fn on_agree_seen(&self) {
         self.set_seen(self.agree());
+    }
+
+    /// `@scroll` у «scroll pane»: сохраняет `y` из `ScrollInfo`.
+    fn on_scroll(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
     }
 }
 
@@ -287,4 +294,41 @@ fn checkbox_click_with_handler_sees_new_model_value() {
     assert!(app.dispatch("on_agree_seen", Event::Click));
     assert!(app.agree(), "v-model переключил флаг");
     assert!(app.seen(), "@click видит новое значение v-model");
+}
+
+/// ТЗ 0.23.0: `Scroll` доставляется обработчику по имени (как `@click`): узел
+/// с `@scroll="on_scroll"` имеет runtime-ключ `"on_scroll"`, и обработчик
+/// получает `ScrollInfo`.
+#[test]
+fn scroll_delivered_by_handler_name() {
+    let app = RuntimeEventsApp::new();
+    assert!(app.dispatch(
+        "on_scroll",
+        Event::Scroll(ScrollInfo {
+            x: 10.0,
+            y: 40.0,
+            max_x: 50.0,
+            max_y: 100.0,
+        })
+    ));
+    assert_eq!(
+        app.scroll_y(),
+        40.0,
+        "@scroll вызван с payload `ScrollInfo`"
+    );
+}
+
+/// ТЗ 0.23.0: узел с `@scroll` получает runtime-ключ — имя обработчика
+/// (`@scroll` в списке ключевых событий после `@keyup`), атрибут
+/// `data-event-scroll` сохранён.
+#[test]
+fn scroll_node_key_is_handler_name() {
+    let app = RuntimeEventsApp::new();
+    let tree = app.render();
+    let node = tree.get("on_scroll").expect("узел со scroll-обработчиком");
+    assert_eq!(
+        node.attr("data-event-scroll"),
+        Some("on_scroll"),
+        "атрибут data-event-scroll обязан сохраниться"
+    );
 }

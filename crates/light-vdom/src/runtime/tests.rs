@@ -1258,4 +1258,27 @@ mod scroll_tests {
             "сложный @scroll-обработчик без явного key обязан откатывать на static"
         );
     }
+
+    /// Приоритет ключа: если у узла есть и `@click`, и `@scroll` — ключом
+    /// становится обработчик `@click` (`@scroll` в списке приоритетов
+    /// последним), а `data-event-scroll` сохраняется: доставка по имени
+    /// работает для обоих обработчиков независимо.
+    #[test]
+    fn scroll_key_priority_below_click() {
+        let root = parse_template(
+            r#"<div direction="vertical"><div @click="on_click" @scroll="on_scroll">content</div></div>"#,
+            &Null,
+        )
+        .expect("простые @click/@scroll не должны откатывать на static");
+        let node = &root.children[0].children[0];
+        assert_eq!(
+            node.key, "on_click",
+            "@click выигрывает у @scroll в приоритете ключа"
+        );
+        assert_eq!(
+            node.attr("data-event-scroll"),
+            Some("on_scroll"),
+            "data-event-scroll обязан сохраниться"
+        );
+    }
 }
