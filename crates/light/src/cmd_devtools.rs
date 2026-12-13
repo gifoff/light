@@ -200,10 +200,10 @@ pub struct WheelArgs {
     /// прокручиваемому предку).
     #[arg(long, required = true)]
     key: String,
-    /// Горизонтальная дельта в пикселях (по умолчанию 0).
+    /// Горизонтальная дельта в пикселях (по умолчанию 0); положительная — вправо.
     #[arg(long, default_value_t = 0.0_f32)]
     dx: f32,
-    /// Вертикальная дельта в пикселях (по умолчанию 0).
+    /// Вертикальная дельта в пикселях (по умолчанию 0); положительная — вниз.
     #[arg(long, default_value_t = 0.0_f32)]
     dy: f32,
 }
@@ -495,7 +495,8 @@ fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsReques
             DevtoolsRequest {
                 cmd: "wheel".into(),
                 // Протокол: `WHEEL <key> <dx> <dy>` — тело содержит ключ узла
-                // и дельты в пикселях (dx — горизонтально, dy — вертикально).
+                // и дельты в пикселях (dx — горизонтально, dy — вертикально;
+                // положительные дельты скроллит вправо/вниз).
                 body: Some(format!("{} {} {}", w.key, w.dx, w.dy)),
                 save_path: None,
                 json: w.json,
@@ -613,6 +614,40 @@ mod tests {
                 },
                 _ => panic!("не Devtools"),
             }
+        }
+    }
+
+    /// ТЗ 0.23.0: `devtools wheel` — тело протокола `WHEEL <key> <dx> <dy>`;
+    /// положительные дельты скроллит вправо/вниз.
+    #[test]
+    fn wheel_request_body_contains_key_and_deltas() {
+        let cli = crate::Cli::try_parse_from([
+            "light",
+            "devtools",
+            "wheel",
+            "--key",
+            "scroll-pane",
+            "--dx",
+            "80",
+            "--dy",
+            "240",
+        ])
+        .expect("wheel cli parse");
+        match cli.command {
+            crate::Command::Devtools(a) => match a.cmd {
+                DevtoolsCmd::Wheel(ref w) => {
+                    assert_eq!(w.key, "scroll-pane");
+                    assert_eq!(w.dx, 80.0);
+                    assert_eq!(w.dy, 240.0);
+                    let (port, json, req) = build_request(&a.cmd).expect("build_request");
+                    assert_eq!(port, DEFAULT_PORT);
+                    assert!(!json);
+                    assert_eq!(req.cmd, "wheel");
+                    assert_eq!(req.body.as_deref(), Some("scroll-pane 80 240"));
+                }
+                _ => panic!("не Wheel"),
+            },
+            _ => panic!("не Devtools"),
         }
     }
 }

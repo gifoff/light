@@ -474,11 +474,54 @@ fn write_response(stream: &mut TcpStream, text: &str) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::dispatch_command;
+    use crate::devtools::{DevToolsCommand, drain_commands};
 
     /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
     /// команды в UI-поток (завершение асинхронно).
     #[test]
     fn dispatch_shutdown_returns_ok() {
         assert_eq!(dispatch_command("SHUTDOWN"), "ok");
+    }
+
+    /// Очередь команд DevTools — глобальный мьютекс-канал: тесты, которые
+    /// читают её через `drain_commands`, должны выполняться по очереди.
+    static WHEEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// ТЗ 0.23.0: `WHEEL <key> <dx> <dy>` — сервер кладёт команду в очередь
+    /// UI-потока с ключом и дельтами; без запущенного приложения отвечает
+    /// `timeout`.
+    #[test]
+    fn dispatch_wheel_queues_command_with_key_and_deltas() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        // Без приложения канал возврата не закрывается — сервер ждёт 1 с.
+        assert_eq!(dispatch_command("WHEEL scroll-pane 80 240"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1, "должен быть ровно один Wheel-команд");
+        match &cmds[0] {
+            DevToolsCommand::Wheel { key, dx, dy, .. } => {
+                assert_eq!(key, "scroll-pane");
+                assert_eq!(*dx, 80.0);
+                assert_eq!(*dy, 240.0);
+            }
+            other => panic!("ожидалась Wheel-команда, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.23.0: `WHEEL` — проверка формата до отправки команды: без ключа
+    /// и при некорректных дельтах команда не уходит в очередь.
+    #[test]
+    fn dispatch_wheel_validates_args() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        assert_eq!(dispatch_command("WHEEL"), "missing key");
+        assert_eq!(dispatch_command("WHEEL scroll-pane"), "invalid delta");
+        assert_eq!(
+            dispatch_command("WHEEL scroll-pane abc def"),
+            "invalid delta"
+        );
+        assert!(
+            drain_commands().is_empty(),
+            "невалидные дельты не отправляются"
+        );
     }
 }
