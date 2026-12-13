@@ -34,7 +34,7 @@ impl WindowState {
                 // Кастомный элемент плагина: сначала пробуем доставить событие
                 // по ключу узла (Этап 5 — on_event). Если плагин обработал —
                 // доставка дальше не нужна.
-                if self.dispatch_custom_at(key, &DomEvent::Click) {
+                if self.dispatch_custom_for(key, &DomEvent::Click) {
                     return;
                 }
                 self.dispatch_checked(key, DomEvent::Click);

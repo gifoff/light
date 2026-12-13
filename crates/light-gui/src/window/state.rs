@@ -155,18 +155,14 @@ impl WindowState {
         self.component.dispatch(key, event)
     }
 
-    /// Доставляет событие кастомному элементу с ключом `key` (Plugin API,
-    /// Этап 5). Ищет экземпляр **точно** по ключу узла в `custom_instances`,
-    /// вызывает у него `on_event` (с `ctx.target = key`) и возвращает `true`,
-    /// если экземпляр найден (плагин может остановить доставку дальше).
+    /// Доставляет событие кастомному элементу (Plugin API, Этап 5).
     ///
-    /// Возвращает `false`, если под `key` нет кастомного элемента — тогда
-    /// вызывающий код продолжает обычную доставку в [`Self::dispatch`].
-    ///
-    /// Точный поиск (в отличие от подъёма по предкам): событие сначала
-    /// обрабатывает сам узел, и только затем — предки; кастомный элемент не
-    /// перехватывает события своих некастомных потомков.
-    pub(super) fn dispatch_custom_at(&mut self, key: &str, event: &DomEvent) -> bool {
+    /// Ищет экземпляр **точно** по ключу `key` в `custom_instances` и вызывает у
+    /// него `on_event` с `ctx.target = target` — ключом узла, который на самом
+    /// деле получил событие (может быть глубже, чем сам кастомный элемент).
+    /// Возвращает `true`, если экземпляр найден (плагин может остановить доставку
+    /// дальше); `false` — если под `key` нет кастомного элемента.
+    pub(super) fn dispatch_custom_at(&mut self, key: &str, target: &str, event: &DomEvent) -> bool {
         // Забираем экземпляр из карты, чтобы `on_event` мог мутировать
         // его без конфликта заимствований с самой картой.
         let Some(mut inst) = self.custom_instances.remove(key) else {
@@ -179,7 +175,7 @@ impl WindowState {
         let redraw: &dyn Fn() = &|| {
             flag.set(true);
         };
-        let mut ctx = light_vdom::plugins::EventCtx::with_target(redraw, key.to_owned());
+        let mut ctx = light_vdom::plugins::EventCtx::with_target(redraw, target.to_owned());
         inst.on_event(event, &mut ctx);
         // Возвращаем экземпляр на место.
         self.custom_instances.insert(key.to_owned(), inst);
@@ -192,6 +188,18 @@ impl WindowState {
         // останавливает дальнейшую доставку (по ТЗ: «если плагин
         // обработал/остановил propagation — не доставлять дальше»).
         true
+    }
+
+    /// Удобная обёртка для вызовов DevTools/interaction, где целевой узел
+    /// известен и совпадает с ключом экземпляра: `target = key`.
+    pub(super) fn dispatch_custom_for(&mut self, key: &str, event: &DomEvent) -> bool {
+        self.dispatch_custom_at(key, key, event)
+    }
+
+    /// Ближайший кастомный экземпляр на пути от узла с ключом `key` к корню
+    /// (включая сам узел), найден по дереву раскладки.
+    fn nearest_custom_key(&self, layout: &Layout, key: &str) -> Option<&'static str> {
+        layout.nearest_ancestor(key, |node| self.custom_instances.contains_key(node.key))
     }
 
     /// Отключён ли узел с ключом `key` в текущем дереве.
@@ -288,10 +296,10 @@ impl WindowState {
 
     /// Доставляет событие узлам под курсором от глубокого к корню.
     ///
-    /// Если узел — кастомный элемент плагина, сначала пробует доставить
-    /// событие ближайшему родителю кастомному (Этап 5 — on_event): если плагин
-    /// обработал, доставка дальше не идёт. Иначе — обычная доставка в
-    /// [`Self::dispatch`].
+    /// Если под курсором находится кастомный элемент плагина, сначала доставляет
+    /// событие ближайшему кастомному предку (Этап 5 — on_event): плагин видит в
+    /// `ctx.target` самый глубокий узел hit-стека. Если плагин обработал, доставка
+    /// дальше не идёт. Иначе — обычная доставка в [`Self::dispatch`].
     pub(super) fn deliver(&mut self, event: DomEvent) -> bool {
         let Some(layout) = self.layout.as_ref() else {
             return false;
@@ -304,13 +312,16 @@ impl WindowState {
             .iter()
             .map(|n| n.key)
             .collect();
+        // Кастомный элемент: доставляем событие ближайшему кастомному предку
+        // (найдено по дереву раскладки). Целевой узел для плагина — самый
+        // глубокий узел hit-стека. Если плагин обработал — stop propagation.
+        if let Some(hit) = custom_hit(&keys, |k| self.custom_instances.contains_key(k))
+            && self.dispatch_custom_at(hit.instance, hit.target, &event)
+        {
+            return true;
+        }
         for key in keys {
             if self.node_disabled(key) {
-                return true;
-            }
-            // Кастомный элемент: пробуем on_event по ключу узла.
-            // Если плагин обработал — stop propagation (не ходить дальше).
-            if self.dispatch_custom_at(key, &event) {
                 return true;
             }
             if self.dispatch(key, event.clone()) {
@@ -329,15 +340,23 @@ impl WindowState {
     pub(super) fn deliver_scroll(&mut self, key: &str, info: ScrollInfo) {
         let event = DomEvent::Scroll(info);
         // Плагин уведомляется, но не перехватывает `@scroll` (в отличие от click).
-        let _ = self.dispatch_custom_at(key, &event);
+        // Целевой узел для плагина — прокручиваемый узел (`key`), а экземпляр
+        // ищется ближайшим кастомным предком по дереву раскладки.
+        if let Some(layout) = self.layout.as_ref()
+            && let Some(custom_key) = self.nearest_custom_key(layout, key)
+        {
+            let _ = self.dispatch_custom_at(custom_key, key, &event);
+        }
         // Сначала сам узел.
         if self.dispatch(key, event.clone()) {
             return;
         }
         // Затем предки (родители до корня, сам узел исключён).
-        for ancestor in Layout::ancestor_keys(key) {
-            if self.dispatch(&ancestor, event.clone()) {
-                return;
+        if let Some(layout) = self.layout.as_ref() {
+            for ancestor in layout.ancestor_keys(key) {
+                if self.dispatch(ancestor, event.clone()) {
+                    return;
+                }
             }
         }
     }
@@ -475,5 +494,59 @@ impl WindowState {
         self.dragging = true;
         self.invalidate();
         true
+    }
+}
+
+/// Результат доставки события кастому элементу: ключ экземпляра и целевой узел
+/// (который плагин видит как `ctx.target`).
+#[derive(Debug)]
+pub(super) struct CustomHit {
+    /// Ключ экземпляра в `custom_instances` (точный поиск).
+    pub(super) instance: &'static str,
+    /// Ключ узла, который получил событие (самый глубокий узел hit-стека).
+    pub(super) target: &'static str,
+}
+
+/// Ищет кастомный элемент среди ключей hit-стека (от самого глубокого).
+///
+/// Возвращает ближайший (самый глубокий) кастомный элемент: его ключ и
+/// целевой узел (самый глубокий узел hit-стека).
+pub(super) fn custom_hit(
+    keys: &[&'static str],
+    is_instance: impl Fn(&str) -> bool,
+) -> Option<CustomHit> {
+    let target = keys.first().copied().unwrap_or("");
+    let index = keys.iter().position(|key| is_instance(key))?;
+    Some(CustomHit {
+        instance: keys[index],
+        target,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::custom_hit;
+
+    /// ТЗ 0.23.0 (A-fix): плагин получает `ctx.target` = самый глубокий узел
+    /// hit-стека (не ключ экземпляра), а экземпляр — ближайший кастомный
+    /// предок среди hit-ключей.
+    #[test]
+    fn custom_hit_targets_deepest_hit_node() {
+        let keys = vec!["deep", "mid", "custom", "root"];
+        let hit = custom_hit(&keys, |k| k == "custom").expect("custom instance found");
+        // Экземпляр — ближайший кастомный предок (третий в стеке).
+        assert_eq!(hit.instance, "custom");
+        // Целевой узел — самый глубокий (первый в стеке), а не "custom".
+        assert_eq!(hit.target, "deep");
+    }
+
+    /// ТЗ 0.23.0 (A-fix): если кастомного экземпляра в hit-стеке нет —
+    /// доставки кастому элементу не происходит.
+    #[test]
+    fn custom_hit_none_when_no_instance() {
+        let keys = vec!["deep", "mid", "root"];
+        assert!(custom_hit(&keys, |k| k == "custom").is_none());
+        // Пустой hit-стек — тоже `None`.
+        assert!(custom_hit(&[], |k| k == "custom").is_none());
     }
 }

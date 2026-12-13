@@ -2,8 +2,8 @@
 mod tests {
     use crate::layout::base::Rect;
     use crate::layout::coalesce_regions;
-    use crate::layout::{Layout, TextMetrics};
-    use crate::vdom::{ButtonType, Edges, NodeKind, Position, Size, Style, VElement};
+    use crate::layout::{Layout, PlacedNode, TextMetrics};
+    use crate::vdom::{ButtonType, Edges, NodeKind, Overflow, Position, Size, Style, VElement};
 
     struct StubMetrics;
 
@@ -165,5 +165,87 @@ mod tests {
     #[test]
     fn drops_empty_regions() {
         assert!(coalesce_regions(vec![Rect::new(0.0, 0.0, 0.0, 10.0)]).is_empty());
+    }
+
+    /// Раскладка для тестов `ancestor_keys`/`nearest_ancestor`/`first_scrollable`:
+    /// корень с двумя колонками — «row-1.0» (с текстом) и «scroll-pane» (скролл-
+    /// контейнер с вложенной колонкой, чей контент (8 строк) выше его высоты —
+    /// вертикальное переполнение).
+    fn scroll_fixture() -> VElement {
+        let row = vcol("row-1.0", vec![vtext("row-1.0.0", "Ряд")]);
+        // 8 строк текста: 8*16 + 7*6 (SPACING) = 170px > высоты контейнера (100).
+        let lines = vec![
+            vtext("inner.0", "Линия"),
+            vtext("inner.1", "Линия"),
+            vtext("inner.2", "Линия"),
+            vtext("inner.3", "Линия"),
+            vtext("inner.4", "Линия"),
+            vtext("inner.5", "Линия"),
+            vtext("inner.6", "Линия"),
+            vtext("inner.7", "Линия"),
+        ];
+        let inner = vcol("inner", lines);
+        let mut pane = vcol("scroll-pane", vec![inner]);
+        pane.style = Style {
+            width: Size::Px(200.0),
+            height: Size::Px(100.0),
+            overflow_y: Overflow::Auto,
+            ..Style::default()
+        };
+        VElement::container("", NodeKind::Window, vec![row, pane])
+    }
+
+    /// ТЗ 0.23.0: `ancestor_keys` идёт по дереву раскладки, а не по строковому
+    /// виду ключей. Прямой ребёнок корня не имеет предков, даже если его ключ —
+    /// «префикс» другого ключа (`row-1.0` vs `row-1`).
+    #[test]
+    fn ancestor_keys_walk_tree_not_string_prefix() {
+        let layout = Layout::build(&scroll_fixture(), (480.0, 320.0), &StubMetrics);
+        // Прямой ребёнок корня: нет предков (строковая реализация ошибочно
+        // вернула бы "row-1" по префиксу ключа).
+        assert_eq!(layout.ancestor_keys("row-1.0"), Vec::<&'static str>::new());
+        // Вложенный текст: единственный предок "row-1.0".
+        assert_eq!(layout.ancestor_keys("row-1.0.0"), vec!["row-1.0"]);
+        // Две вложенности: предки от ближайшего к корню.
+        assert_eq!(
+            layout.ancestor_keys("inner.0"),
+            vec!["inner", "scroll-pane"]
+        );
+        // Неизвестный ключ: пусто.
+        assert_eq!(layout.ancestor_keys("missing"), Vec::<&'static str>::new());
+    }
+
+    /// ТЗ 0.23.0: `nearest_ancestor` находит ближайший узел, для которого
+    /// предикат истинен, идя от самого узла к корню.
+    #[test]
+    fn nearest_ancestor_returns_closest_scrollable() {
+        let layout = Layout::build(&scroll_fixture(), (480.0, 320.0), &StubMetrics);
+        let is_scrollable = |n: &PlacedNode| {
+            (n.overflow_x.scrollable() && n.max_scroll_x() > 0.5)
+                || (n.overflow_y.scrollable() && n.max_scroll_y() > 0.5)
+        };
+        // Ближайший прокручиваемый предок текста — контейнер "scroll-pane".
+        assert_eq!(
+            layout.nearest_ancestor("inner.0", is_scrollable),
+            Some("scroll-pane")
+        );
+        // У текста из "row-1.0" нет прокручиваемых предков.
+        assert_eq!(layout.nearest_ancestor("row-1.0.0", is_scrollable), None);
+        // Неизвестный ключ — None.
+        assert_eq!(layout.nearest_ancestor("missing", is_scrollable), None);
+    }
+
+    /// ТЗ 0.23.0: `first_scrollable` возвращает сам узел или ближайший
+    /// прокручиваемый предок (корень не учитывается).
+    #[test]
+    fn first_scrollable_resolves_to_container() {
+        let layout = Layout::build(&scroll_fixture(), (480.0, 320.0), &StubMetrics);
+        // Прокручиваемый предок текста — сам контейнер.
+        assert_eq!(
+            layout.first_scrollable("inner.0").map(|n| n.key),
+            Some("scroll-pane")
+        );
+        // У "row-1.0" нет прокручиваемых предков.
+        assert!(layout.first_scrollable("row-1.0").is_none());
     }
 }

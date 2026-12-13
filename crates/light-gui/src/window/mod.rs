@@ -28,6 +28,7 @@ mod render_loop;
 mod scrollbar;
 mod state;
 mod text;
+mod wheel;
 mod windows;
 
 // 0.20.0 (Этап 5): `run` заменён на `run_with_backend` — бэкенд передаётся

@@ -63,23 +63,71 @@ impl super::base::Layout {
         self.nodes.iter().find(|node| node.key == key)
     }
 
+    /// Ключ узла по его позиции в плоском списке (`None`, если ключа нет).
+    fn node_index(&self, key: &str) -> Option<usize> {
+        self.nodes.iter().position(|node| node.key == key)
+    }
+
+    /// Родитель каждого узла в плоском списке (`None` у корня).
+    ///
+    /// Строится по индексам `children`: каждый узел имеет ровно одного родителя,
+    /// корень — ни одного.
+    fn parent_map(&self) -> Vec<Option<usize>> {
+        let mut parent = vec![None; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            for &child in &node.children {
+                parent[child] = Some(index);
+            }
+        }
+        parent
+    }
+
     /// Ключи предков узла: родители до корня (сам узел и корень исключены).
     ///
-    /// Работает с обеими конвенциями ключей: runtime (`""` → `.0` → `.0.1`) и
-    /// static (`"0"` → `"0.1"` → `"0.1.2"`). Пример: `"0.1.2"` →
-    /// `["0.1", "0"]`, `".0.1"` → `[".0"]`, `"0"` → `[]`.
-    pub fn ancestor_keys(key: &str) -> Vec<String> {
+    /// Идём по дереву раскладки (индексы `children`), а не по строковому виду
+    /// ключей: ключи детей не обязаны быть префиксами ключей родителей (например,
+    /// у кастомного элемента `row-1` потомок `row-1.0`). Работает с обеими
+    /// конвенциями ключей: runtime (`""` → `.0` → `.0.1`) и static (`""` → `"0"`
+    /// → `"0.1"`). Пример: `"0.1.2"` → `["0.1", "0"]`, `".0.1"` → `[".0"]`,
+    /// `"0"` → `[]`, `"missing"` → `[]`.
+    pub fn ancestor_keys(&self, key: &str) -> Vec<&'static str> {
+        let Some(start) = self.node_index(key) else {
+            return Vec::new();
+        };
+        let parent = self.parent_map();
+        // Корень — единственный узел без родителя (`nodes[0]` после
+        // `reorder_by_z`); его не включаем.
+        let root = parent.iter().position(|p| p.is_none()).unwrap_or(0);
         let mut out = Vec::new();
-        let mut cur = key;
-        while let Some((parent, _)) = cur.rsplit_once('.') {
-            // Корень runtime — пустая строка, его не включаем.
-            if parent.is_empty() {
+        let mut cur = start;
+        while let Some(p) = parent[cur] {
+            if p == root {
                 break;
             }
-            out.push(parent.to_owned());
-            cur = parent;
+            out.push(self.nodes[p].key);
+            cur = p;
         }
         out
+    }
+
+    /// Ближайший узел на пути от узла с ключом `key` к корню (включая сам узел
+    /// и корень), для которого `pred` вернул `true`.
+    ///
+    /// Идём снизу вверх: сначала сам узел, затем родители до корня.
+    pub fn nearest_ancestor(
+        &self,
+        key: &str,
+        pred: impl Fn(&PlacedNode) -> bool,
+    ) -> Option<&'static str> {
+        let start = self.node_index(key)?;
+        let parent = self.parent_map();
+        let mut cur = start;
+        loop {
+            if pred(&self.nodes[cur]) {
+                return Some(self.nodes[cur].key);
+            }
+            cur = parent[cur]?;
+        }
     }
 
     /// Первый прокручиваемый узел по ключу `key` — сам узел или ближайший
@@ -89,19 +137,11 @@ impl super::base::Layout {
     /// команда `wheel` адресуются узлу, а фактическим скроллером может быть
     /// предок (например, контент внутри прокручиваемого контейнера).
     pub fn first_scrollable(&self, key: &str) -> Option<&PlacedNode> {
-        let mut cur = key;
-        loop {
-            if let Some(node) = self.node(cur)
-                && ((node.overflow_x.scrollable() && node.max_scroll_x() > 0.5)
-                    || (node.overflow_y.scrollable() && node.max_scroll_y() > 0.5))
-            {
-                return Some(node);
-            }
-            match cur.rsplit_once('.') {
-                Some((parent, _)) if !parent.is_empty() => cur = parent,
-                _ => return None,
-            }
-        }
+        self.nearest_ancestor(key, |node| {
+            (node.overflow_x.scrollable() && node.max_scroll_x() > 0.5)
+                || (node.overflow_y.scrollable() && node.max_scroll_y() > 0.5)
+        })
+        .and_then(|key| self.node(key))
     }
 
     /// Применяет сохранённые смещения прокрутки, сдвигает прокручиваемое
