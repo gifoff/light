@@ -74,7 +74,7 @@ impl App {
                 // `component.dispatch`; прямой `component.dispatch` их обходил.
                 let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event);
+                    || window.dispatch_custom_nearest(&key, &event);
                 if handled {
                     window.invalidate();
                 }
@@ -471,7 +471,7 @@ impl App {
                 //    статических ветках `dispatch`.
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -497,7 +497,7 @@ impl App {
                 // `@mouseleave` в табл. handlers сгенерированного макроса).
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -507,7 +507,7 @@ impl App {
             crate::devtools::DevToolsCommand::Dblclick { key, response_tx } => {
                 // ТЗ PHASE5-01: двойной клик — та же цепочка доставки, что у
                 // `MoveEnter`/`MoveLeave`: `dispatch` → `dispatch_vmodel` →
-                // `dispatch_custom_for` → `invoke_handler`.
+                // `dispatch_custom_nearest` → `invoke_handler`.
                 let Some(window) = self.devtools_window_mut() else {
                     let _ = response_tx.send(false);
                     return;
@@ -515,7 +515,7 @@ impl App {
                 let event = DomEvent::Dblclick;
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -536,7 +536,7 @@ impl App {
                 let event = DomEvent::Mousedown(button);
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -557,7 +557,7 @@ impl App {
                 let event = DomEvent::Mouseup(button);
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -581,7 +581,7 @@ impl App {
                 let event = DomEvent::Mousemove { x, y };
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_for(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();

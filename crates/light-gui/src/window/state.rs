@@ -196,6 +196,24 @@ impl WindowState {
         self.dispatch_custom_at(key, key, event)
     }
 
+    /// Доставка события кастому элементу по ближайшему кастомному предку узла
+    /// `key` в дереве раскладки (включая сам узел).
+    ///
+    /// Ключ экземпляра — ближайший предок из [`custom_instances`], а целевой
+    /// узел для плагина — сам `key`. В отличие от [`Self::dispatch_custom_for`]
+    /// подходит, когда событие адресовано потомку кастомного элемента: плагин
+    /// получает его как при клике по самому элементу. Используется DevTools.
+    #[cfg(all(feature = "devtools", feature = "async-runtime"))]
+    pub(super) fn dispatch_custom_nearest(&mut self, key: &str, event: &DomEvent) -> bool {
+        let Some(layout) = self.layout.as_ref() else {
+            return false;
+        };
+        let Some(instance) = self.nearest_custom_key(layout, key) else {
+            return false;
+        };
+        self.dispatch_custom_at(instance, key, event)
+    }
+
     /// Ближайший кастомный экземпляр на пути от узла с ключом `key` к корню
     /// (включая сам узел), найден по дереву раскладки.
     fn nearest_custom_key(&self, layout: &Layout, key: &str) -> Option<&'static str> {
