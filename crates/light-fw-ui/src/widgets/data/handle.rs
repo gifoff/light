@@ -151,6 +151,11 @@ impl TableHandle {
         handle
     }
 
+    /// Ключ handle (`source` атрибута).
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Количество строк.
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
@@ -247,10 +252,14 @@ impl TableHandle {
         *self.page.borrow()
     }
 
-    /// Устанавливает номер страницы (режим `pages`) и вызывает колбэк
-    /// `on_page` (no-op, если колбэк не задан).
+    /// Устанавливает номер страницы (режим `pages`) и сдвигает смещение
+    /// прокрутки к началу страницы (`page * page_size * row_height`); вызывает
+    /// колбэк `on_page` (no-op, если колбэк не задан).
     pub fn set_page(&self, page: usize) {
         *self.page.borrow_mut() = page;
+        let config = self.config();
+        *self.scroll_offset.borrow_mut() =
+            page as f32 * config.page_size as f32 * config.row_height;
         if let Some(callback) = self.on_page.borrow().as_ref() {
             (callback)(page);
         }
@@ -559,6 +568,24 @@ mod tests {
         assert_eq!(handle.current_page(), 0);
         handle.prev_page();
         assert_eq!(handle.current_page(), 0, "не уходит ниже первой страницы");
+    }
+
+    /// `set_page` сдвигает смещение прокрутки к началу страницы.
+    #[test]
+    fn set_page_moves_scroll_offset_to_page_start() {
+        let handle = TableHandle::new(
+            "t-page-offset",
+            (0..100).map(|_| TextRow::new("r", vec!["x".to_string()])),
+        );
+        handle.set_config(TableConfig {
+            page_size: 20,
+            ..TableConfig::default()
+        });
+        handle.set_page(1);
+        // 1 * 20 строк * 32px = 640px.
+        assert_eq!(handle.scroll_offset(), 640.0);
+        handle.set_page(0);
+        assert_eq!(handle.scroll_offset(), 0.0);
     }
 
     /// `should_load_more`: `true` только в режиме `infinite` и у дна.

@@ -26,6 +26,9 @@ pub mod tooltip;
 #[cfg(feature = "widget-progress")]
 pub mod progress_bar;
 
+#[cfg(feature = "widget-table")]
+pub mod table;
+
 // Публичные реэкспорты: демо-приложения пишут
 // `use light_fw_ui::{show_toast, ToastContainer, Tooltip, ActiveToast, Dialog};`.
 pub use dialog::Dialog;
@@ -34,3 +37,6 @@ pub use tooltip::Tooltip;
 
 #[cfg(feature = "widget-progress")]
 pub use progress_bar::ProgressBar;
+
+#[cfg(feature = "widget-table")]
+pub use table::Table;

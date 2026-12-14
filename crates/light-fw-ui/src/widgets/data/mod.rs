@@ -18,5 +18,5 @@ pub mod registry;
 
 mod handle;
 
-pub use handle::{ListHandle, SortDirection, TableHandle};
+pub use handle::{ListHandle, SortDirection, TableConfig, TableHandle, TableMode};
 pub use model::{ListItem, Row, TextItem, TextRow};
