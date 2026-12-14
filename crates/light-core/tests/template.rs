@@ -601,12 +601,18 @@ fn explicit_key_addresses_non_click_events() {
 #[proxy]
 struct ScrollApp {
     scroll_y: f32,
+    clicked: bool,
 }
 
 impl ScrollApp {
     /// `@scroll` у панели: получает `ScrollInfo` и сохраняет `y`.
     fn on_scroll(&self, info: ScrollInfo) {
         self.set_scroll_y(info.y);
+    }
+
+    /// `@click` у панели: фиксирует клик (проверка изоляции от `@scroll`).
+    fn on_click(&self) {
+        self.set_clicked(true);
     }
 }
 
@@ -665,6 +671,29 @@ fn scroll_dispatch_ignored_without_handler() {
         "узел без @scroll не обрабатывает scroll"
     );
     assert_eq!(app.scroll_y(), 0.0, "обработчик не вызван");
+}
+
+/// ТЗ 0.23.0: `Scroll` не вызывает `@click`-обработчик — на одном узле оба
+/// обработчика, но событие scroll доставляется только `@scroll`.
+#[test]
+fn scroll_does_not_invoke_click_handler() {
+    let app = ScrollApp::new();
+    let info = ScrollInfo {
+        x: 10.0,
+        y: 40.0,
+        max_x: 50.0,
+        max_y: 100.0,
+    };
+    assert!(
+        app.dispatch("pane", Event::Scroll(info)),
+        "@scroll обработан"
+    );
+    assert_eq!(
+        app.scroll_y(),
+        40.0,
+        "обработчик получил payload `ScrollInfo`"
+    );
+    assert!(!app.clicked(), "Scroll не должен вызывать @click");
 }
 
 /// Дочерний компонент модального окна из `templates/modal_child.html`.

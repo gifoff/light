@@ -98,6 +98,12 @@ impl RuntimeEventsApp {
     fn on_scroll(&self, info: ScrollInfo) {
         self.set_scroll_y(info.y);
     }
+
+    /// `@scroll` на узле, чей ключ — имя @keyup-обработчика (`on_keyup`):
+    /// сохраняет `y` из `ScrollInfo`.
+    fn on_scroll_keyup(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
+    }
 }
 
 /// `<div>` без `key` и с `@dblclick="on_dbl"` получает runtime-ключ
@@ -331,4 +337,66 @@ fn scroll_node_key_is_handler_name() {
         Some("on_scroll"),
         "атрибут data-event-scroll обязан сохраниться"
     );
+}
+
+/// ТЗ 0.23.0: один узел несёт `@keyup` и `@scroll` — ключ узла = имя
+/// @keyup-обработчика (приоритет выше `@scroll`), но оба обработчика
+/// доставляются независимо по своим `data-event-*` атрибутам.
+#[test]
+fn keyup_and_scroll_share_node_priority() {
+    let app = RuntimeEventsApp::new();
+    let tree = app.render();
+    // Ключ узла — имя @keyup-обработчика (выше @scroll в приоритете).
+    assert!(
+        tree.get("on_keyup").is_some(),
+        "ключ — имя @keyup-обработчика"
+    );
+    assert!(
+        tree.get("on_scroll_keyup").is_none(),
+        "@scroll не выигрывает у @keyup в приоритете ключа"
+    );
+
+    // Keyup доставляется `on_keyup` (через `data-event-keyup`).
+    assert!(app.dispatch(
+        "on_keyup",
+        Event::Keyup(KeyInfo::new("Enter", false, false, false))
+    ));
+    assert_eq!(app.key(), "up:Enter");
+
+    // Scroll доставляется `on_scroll_keyup` на том же узле (через
+    // `data-event-scroll`), хотя ключ узла — имя @keyup-обработчика.
+    assert!(app.dispatch(
+        "on_keyup",
+        Event::Scroll(ScrollInfo {
+            x: 5.0,
+            y: 25.0,
+            max_x: 10.0,
+            max_y: 50.0,
+        })
+    ));
+    assert_eq!(
+        app.scroll_y(),
+        25.0,
+        "@scroll вызван на узле с ключом @keyup"
+    );
+}
+
+/// ТЗ 0.23.0: `Scroll` не вызывает `@click`-обработчик — у `<button>` есть
+/// только `@click`, поэтому scroll не обработан, а `clicked` не меняется.
+#[test]
+fn scroll_does_not_invoke_click_handler() {
+    let app = RuntimeEventsApp::new();
+    assert!(
+        !app.dispatch(
+            "on_click",
+            Event::Scroll(ScrollInfo {
+                x: 10.0,
+                y: 40.0,
+                max_x: 50.0,
+                max_y: 100.0,
+            })
+        ),
+        "scroll на узле без @scroll не обработан"
+    );
+    assert!(!app.clicked(), "@click не вызван при доставке Scroll");
 }

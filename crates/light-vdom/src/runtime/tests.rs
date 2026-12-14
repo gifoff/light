@@ -1232,12 +1232,21 @@ mod scroll_tests {
     #[test]
     fn scroll_plain_handler_stays_runtime() {
         let root = parse_template(
-            r#"<div direction="vertical"><div @scroll="on_scroll">content</div></div>"#,
+            r#"<div direction="vertical"><div @keyup="on_keyup" @scroll="on_scroll">content</div></div>"#,
             &Null,
         )
-        .expect("простой @scroll-обработчик не должен откатывать на static");
+        .expect("простые @keyup/@scroll-обработчики не должны откатывать на static");
         let node = &root.children[0].children[0];
-        assert_eq!(node.key, "on_scroll", "ключ обязан быть именем обработчика");
+        // @keyup имеет приоритет над @scroll: ключ узла — имя @keyup-обработчика.
+        assert_eq!(
+            node.key, "on_keyup",
+            "ключ обязан быть именем @keyup-обработчика"
+        );
+        assert_eq!(
+            node.attr("data-event-keyup"),
+            Some("on_keyup"),
+            "атрибут data-event-keyup обязан сохраниться"
+        );
         assert_eq!(
             node.attr("data-event-scroll"),
             Some("on_scroll"),
