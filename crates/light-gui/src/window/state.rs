@@ -296,10 +296,11 @@ impl WindowState {
 
     /// Доставляет событие узлам под курсором от глубокого к корню.
     ///
-    /// Если под курсором находится кастомный элемент плагина, сначала доставляет
-    /// событие ближайшему кастомному предку (Этап 5 — on_event): плагин видит в
-    /// `ctx.target` самый глубокий узел hit-стека. Если плагин обработал, доставка
-    /// дальше не идёт. Иначе — обычная доставка в [`Self::dispatch`].
+    /// Кастомный элемент плагина получает событие на своём индексе в hit-стеке
+    /// (Этап 5 — on_event): более глубокие узлы доставляются до него обычным
+    /// [`Self::dispatch`], а предки — только если плагин не обработал. Плагин
+    /// видит в `ctx.target` самый глубокий узел hit-стека. Если плагин обработал,
+    /// доставка дальше не идёт.
     pub(super) fn deliver(&mut self, event: DomEvent) -> bool {
         let Some(layout) = self.layout.as_ref() else {
             return false;
@@ -312,17 +313,19 @@ impl WindowState {
             .iter()
             .map(|n| n.key)
             .collect();
-        // Кастомный элемент: доставляем событие ближайшему кастомному предку
-        // (найдено по дереву раскладки). Целевой узел для плагина — самый
-        // глубокий узел hit-стека. Если плагин обработал — stop propagation.
-        if let Some(hit) = custom_hit(&keys, |k| self.custom_instances.contains_key(k))
-            && self.dispatch_custom_at(hit.instance, hit.target, &event)
-        {
-            return true;
-        }
-        for key in keys {
+        // Кастомный элемент ищется один раз до цикла: экземпляр и целевой узел
+        // фиксированы, доставка — в индексе экземпляра среди обычных узлов.
+        // Целевой узел для плагина — самый глубокий узел hit-стека. Если плагин
+        // обработал — stop propagation.
+        let plan = custom_hit(&keys, |k| self.custom_instances.contains_key(k));
+        for (index, key) in keys.iter().enumerate() {
             if self.node_disabled(key) {
                 return true;
+            }
+            if let Some(hit) = plan.as_ref()
+                && hit.index == index
+            {
+                return self.dispatch_custom_at(hit.instance, hit.target, &event);
             }
             if self.dispatch(key, event.clone()) {
                 return true;
@@ -499,18 +502,20 @@ impl WindowState {
 
 /// Результат доставки события кастому элементу: ключ экземпляра и целевой узел
 /// (который плагин видит как `ctx.target`).
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct CustomHit {
     /// Ключ экземпляра в `custom_instances` (точный поиск).
     pub(super) instance: &'static str,
     /// Ключ узла, который получил событие (самый глубокий узел hit-стека).
     pub(super) target: &'static str,
+    /// Индекс экземпляра в hit-стеке (0 — самый глубокий узел).
+    pub(super) index: usize,
 }
 
 /// Ищет кастомный элемент среди ключей hit-стека (от самого глубокого).
 ///
-/// Возвращает ближайший (самый глубокий) кастомный элемент: его ключ и
-/// целевой узел (самый глубокий узел hit-стека).
+/// Возвращает ближайший (самый глубокий) кастомный элемент: его ключ,
+/// целевой узел (самый глубокий узел hit-стека) и индекс экземпляра в стеке.
 pub(super) fn custom_hit(
     keys: &[&'static str],
     is_instance: impl Fn(&str) -> bool,
@@ -520,6 +525,7 @@ pub(super) fn custom_hit(
     Some(CustomHit {
         instance: keys[index],
         target,
+        index,
     })
 }
 
@@ -538,6 +544,8 @@ mod tests {
         assert_eq!(hit.instance, "custom");
         // Целевой узел — самый глубокий (первый в стеке), а не "custom".
         assert_eq!(hit.target, "deep");
+        // Индекс экземпляра в hit-стеке (0 — самый глубокий узел).
+        assert_eq!(hit.index, 2);
     }
 
     /// ТЗ 0.23.0 (A-fix): если кастомного экземпляра в hit-стеке нет —
