@@ -18,6 +18,7 @@
 //! атрибутов, которых нет в `docs/guide.md`.
 
 pub(crate) mod common;
+pub mod data;
 pub mod dialog;
 pub mod toast;
 pub mod tooltip;
