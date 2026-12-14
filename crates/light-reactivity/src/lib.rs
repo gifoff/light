@@ -18,5 +18,6 @@ pub mod reactive;
 
 pub use collection::Collection;
 pub use reactive::{
-    Property, Proxy, ProxyState, Watcher, set_repaint_requester, watch, with_observer,
+    Property, Proxy, ProxyState, Watcher, request_repaint, set_repaint_requester, watch,
+    with_observer,
 };

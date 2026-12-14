@@ -89,6 +89,20 @@ pub fn set_repaint_requester(f: impl Fn() + 'static) {
     with_observer(|observer| observer.repaint_requester = Some(Rc::new(f)));
 }
 
+/// Запрашивает перерисовку: вызывает установленный обработчик
+/// [`set_repaint_requester`], если он зарегистрирован.
+///
+/// Обработчик вызывается **вне** блокировки обозревателя (как в
+/// [`trigger`]), поэтому безопасно вызывать из необрабатывающего контекста —
+/// например, из обработчика виджета, у которого данные хранятся в `RefCell`,
+/// а не в реактивном свойстве. Если обработчик не задан — no-op.
+pub fn request_repaint() {
+    let requester = with_observer(|observer| observer.repaint_requester.clone());
+    if let Some(requester) = requester {
+        requester();
+    }
+}
+
 pub(crate) fn register_property() -> PropertyId {
     with_observer(|observer| {
         observer.next_property += 1;
