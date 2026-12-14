@@ -70,7 +70,7 @@ Component::render() → VElement (новое дерево)
 Дерево зависимостей E2E-тестом подтверждено чистым (см. `docs/guide.md`, раздел
 «API/CLI без GUI»).
 
-События приходят из `winit`, преобразуются в `vdom::Event` и передаются компоненту. В `runtime-templates` ключ узла с обработчиком — имя первого обработчика (`@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup`); имя каждого не-click обработчика хранится в `data-event-<event>`, доставка идёт через `Component::invoke_handler` (у `@click` — через `dispatch_by_name`). Сложные обработчики (`save('x')`, `Dom::…`) без литерального `key` откатывают шаблон на статическое дерево.
+События приходят из `winit`, преобразуются в `vdom::Event` и передаются компоненту. В `runtime-templates` ключ узла с обработчиком — имя первого обработчика (`@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup` → `@scroll`); имя каждого не-click обработчика хранится в `data-event-<event>`, доставка идёт через `Component::invoke_handler` (у `@click` — через `dispatch_by_name`). Сложные обработчики (`save('x')`, `Dom::…`) без литерального `key` откатывают шаблон на статическое дерево. Событие `Event::Scroll(ScrollInfo)` доставляется прокручиваемому контейнеру и его предкам; плагин получает его через `on_event` (`EventCtx::target` — ключ прокручиваемого узла), но не перехватывает пользовательский `@scroll`.
 
 ## CLI и Hot Reload
 

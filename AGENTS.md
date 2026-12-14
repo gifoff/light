@@ -358,6 +358,7 @@ light devtools mouse-up    --key <key> [--button left|right|middle]
 light devtools move        --key <key>   # @mouseenter
 light devtools move-leave  --key <key>   # @mouseleave
 light devtools mouse-move  --key <key>   # @mousemove
+light devtools wheel       --key <key> [--dx N] [--dy N]  # @scroll; +dy = вниз
 light devtools type  --key <key> "Hello"
 light devtools key   --key <key> Enter   # регистр не важен
 light devtools state                     # {window_token, vdom, state, layout}
@@ -367,10 +368,11 @@ light devtools session stop              # summary.md
 light dev --stop                         # остановить supervisor + приложение
 ```
 
-- **Ключи в runtime-режиме (0.22.0).** Если у элемента есть обработчик, ключ —
+- **Ключи в runtime-режиме (0.22.0; `@scroll` — 0.23.0).** Если у элемента есть
+  обработчик, ключ —
   **имя обработчика** по приоритету `@click` → `@dblclick` → `@mousedown` →
   `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` →
-  `@keyup` (литеральный `key="…"` выигрывает). Позиционные `.0.1` для
+  `@keyup` → `@scroll` (литеральный `key="…"` выигрывает). Позиционные `.0.1` для
   `click`/`move`/`type` в этом режиме **не работают** — берите ключ из `find`/`tree`.
 - **Сложный обработчик** (`save('x')`, `Dom::…`) без `key="..."` откатывает
   шаблон на static-дерево: обработчик работает, hot-reload разметки — нет.
