@@ -365,6 +365,11 @@ impl ListHandle {
         handle
     }
 
+    /// Ключ handle (`source` атрибута).
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Количество элементов.
     pub fn len(&self) -> usize {
         self.items.borrow().len()
