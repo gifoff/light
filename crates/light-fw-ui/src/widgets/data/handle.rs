@@ -87,10 +87,14 @@ impl Default for TableConfig {
 }
 
 /// Типы хранения колбэков (alias, чтобы не нарушать `clippy::type_complexity`).
-type OnRowClick = RefCell<Option<Box<dyn Fn(&str)>>>;
-type OnLoadMore = RefCell<Option<Box<dyn Fn(usize)>>>;
-type OnPage = RefCell<Option<Box<dyn Fn(usize)>>>;
-type OnSort = RefCell<Option<Box<dyn Fn(usize, SortDirection)>>>;
+///
+/// Колбэки хранятся в `Rc<dyn Fn>`: вызов идёт по клону `Rc`, поэтому заём
+/// `RefCell` освобождён до вызова — колбэк может переприсваивать сам себя
+/// (реэнтри).
+type OnRowClick = RefCell<Option<Rc<dyn Fn(&str)>>>;
+type OnLoadMore = RefCell<Option<Rc<dyn Fn(usize)>>>;
+type OnPage = RefCell<Option<Rc<dyn Fn(usize)>>>;
+type OnSort = RefCell<Option<Rc<dyn Fn(usize, SortDirection)>>>;
 
 /// Handle виджета `<table>`: владеет строками, смещением прокрутки, страницей
 /// (режим `pages`) и колбэками `on_row_click` / `on_load_more` / `on_page` /
@@ -228,38 +232,48 @@ impl TableHandle {
         *self.scroll_offset.borrow_mut() = offset;
     }
 
-    /// Устанавливает колбэк клика по строке.
+    /// Устанавливает колбэк клика по строке (заменяет предыдущий).
     pub fn set_on_row_click(&self, callback: impl Fn(&str) + 'static) {
-        *self.on_row_click.borrow_mut() = Some(Box::new(callback));
+        *self.on_row_click.borrow_mut() = Some(Rc::new(callback));
     }
 
-    /// Устанавливает колбэк бесконечной подгрузки.
+    /// Устанавливает колбэк бесконечной подгрузки (заменяет предыдущий).
     pub fn set_on_load_more(&self, callback: impl Fn(usize) + 'static) {
-        *self.on_load_more.borrow_mut() = Some(Box::new(callback));
+        *self.on_load_more.borrow_mut() = Some(Rc::new(callback));
     }
 
-    /// Устанавливает колбэк смены страницы.
+    /// Устанавливает колбэк смены страницы (заменяет предыдущий).
     pub fn set_on_page(&self, callback: impl Fn(usize) + 'static) {
-        *self.on_page.borrow_mut() = Some(Box::new(callback));
+        *self.on_page.borrow_mut() = Some(Rc::new(callback));
     }
 
-    /// Устанавливает колбэк сортировки.
+    /// Устанавливает колбэк сортировки (заменяет предыдущий).
     pub fn set_on_sort(&self, callback: impl Fn(usize, SortDirection) + 'static) {
-        *self.on_sort.borrow_mut() = Some(Box::new(callback));
+        *self.on_sort.borrow_mut() = Some(Rc::new(callback));
     }
 
     /// Вызывает колбэк клика по строке (no-op, если колбэк не задан).
+    ///
+    /// Колбэк вызывается по клону `Rc`: заём `RefCell` освобождён до вызова,
+    /// поэтому из колбэка безопасно переприсваивать `on_row_click`.
     pub fn click_row(&self, row_id: &str) {
-        if let Some(callback) = self.on_row_click.borrow().as_ref() {
+        // Явный `let`: заём `RefCell` должен освободиться до вызова колбэка.
+        let callback = self.on_row_click.borrow().clone();
+        if let Some(callback) = callback {
             (callback)(row_id);
         }
     }
 
     /// Вызывает колбэк бесконечной подгрузки с текущим количеством строк
     /// (no-op, если колбэк не задан).
+    ///
+    /// Колбэк вызывается по клону `Rc`: заём `RefCell` освобождён до вызова,
+    /// поэтому из колбэка безопасно переприсваивать `on_load_more`.
     pub fn load_more(&self) {
         let count = self.rows.borrow().len();
-        if let Some(callback) = self.on_load_more.borrow().as_ref() {
+        // Явный `let`: заём `RefCell` должен освободиться до вызова колбэка.
+        let callback = self.on_load_more.borrow().clone();
+        if let Some(callback) = callback {
             (callback)(count);
         }
     }
@@ -282,7 +296,9 @@ impl TableHandle {
         let page = page.min(total_pages.saturating_sub(1));
         *self.page.borrow_mut() = page;
         *self.scroll_offset.borrow_mut() = 0.0;
-        if let Some(callback) = self.on_page.borrow().as_ref() {
+        // Явный `let`: заём `RefCell` должен освободиться до вызова колбэка.
+        let callback = self.on_page.borrow().clone();
+        if let Some(callback) = callback {
             (callback)(page);
         }
         request_repaint();
@@ -341,7 +357,9 @@ impl TableHandle {
             _ => SortDirection::Ascending,
         };
         *self.last_sort.borrow_mut() = Some((column, direction));
-        if let Some(callback) = self.on_sort.borrow().as_ref() {
+        // Явный `let`: заём `RefCell` должен освободиться до вызова колбэка.
+        let callback = self.on_sort.borrow().clone();
+        if let Some(callback) = callback {
             (callback)(column, direction);
         }
     }
@@ -447,16 +465,21 @@ impl ListHandle {
         *self.scroll_offset.borrow_mut() = offset;
     }
 
-    /// Устанавливает колбэк бесконечной подгрузки.
+    /// Устанавливает колбэк бесконечной подгрузки (заменяет предыдущий).
     pub fn set_on_load_more(&self, callback: impl Fn(usize) + 'static) {
-        *self.on_load_more.borrow_mut() = Some(Box::new(callback));
+        *self.on_load_more.borrow_mut() = Some(Rc::new(callback));
     }
 
     /// Вызывает колбэк бесконечной подгрузки с текущим количеством элементов
     /// (no-op, если колбэк не задан).
+    ///
+    /// Колбэк вызывается по клону `Rc`: заём `RefCell` освобождён до вызова,
+    /// поэтому из колбэка безопасно переприсваивать `on_load_more`.
     pub fn load_more(&self) {
         let count = self.items.borrow().len();
-        if let Some(callback) = self.on_load_more.borrow().as_ref() {
+        // Явный `let`: заём `RefCell` должен освободиться до вызова колбэка.
+        let callback = self.on_load_more.borrow().clone();
+        if let Some(callback) = callback {
             (callback)(count);
         }
     }
@@ -651,6 +674,143 @@ mod tests {
         handle.set_rows((0..15).map(|_| TextRow::new("r", vec!["x".to_string()])));
         assert_eq!(handle.current_page(), 0, "страница клампится после set_rows");
         assert_eq!(handle.scroll_offset(), 0.0);
+    }
+
+    /// `set_page` запрашивает перерисовку (данные не реактивные).
+    #[test]
+    fn set_page_requests_repaint() {
+        let handle = TableHandle::new("t-repaint", three_rows());
+        let count = Rc::new(RefCell::new(0usize));
+        let c = count.clone();
+        light_fw_core::reactive::set_repaint_requester(move || *c.borrow_mut() += 1);
+        handle.set_page(0);
+        assert_eq!(*count.borrow(), 1, "set_page запрашивает перерисовку");
+    }
+
+    /// `set_rows` с читающим запросчиком перерисовки: заём `rows` должен
+    /// освободиться до `request_repaint`, иначе читатель паникует
+    /// `RefCell already borrowed`.
+    #[test]
+    fn set_rows_with_reading_requester() {
+        let handle = TableHandle::new("t-rows-reading", three_rows());
+        let handle_for_cb = handle.clone();
+        let count = Rc::new(RefCell::new(0usize));
+        let c = count.clone();
+        light_fw_core::reactive::set_repaint_requester(move || {
+            *c.borrow_mut() += 1;
+            // Чтение во время запроса перерисовки — безопасно только если
+            // заём released до вызова обработчика.
+            assert!(handle_for_cb.row_at(0).is_some(), "row_at доступен из обработчика");
+        });
+        handle.set_rows(three_rows());
+        assert_eq!(*count.borrow(), 1, "set_rows запрашивает перерисовку");
+    }
+
+    /// Рекурсивность: переприсваивание `on_row_click` из самого колбэка не
+    /// должно паниковать — колбэк вызывается по клону `Rc`, заём `RefCell`
+    /// освобождён до вызова.
+    #[test]
+    fn on_row_click_rebind_inside_callback() {
+        let handle = TableHandle::new("t-rebind-row", three_rows());
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        handle.set_on_row_click(move |_id| {
+            let calls_inner = calls_cb.clone();
+            handle_cb.set_on_row_click(move |_| {
+                *calls_inner.borrow_mut() += 1;
+            });
+        });
+        handle.click_row("r0");
+        assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
+        handle.click_row("r0");
+        assert_eq!(*calls.borrow(), 1, "после ребинда вызывается новый колбэк");
+    }
+
+    /// Рекурсивность: переприсваивание `on_load_more` из самого колбэка.
+    #[test]
+    fn on_load_more_rebind_inside_callback() {
+        let handle = TableHandle::new("t-rebind-load", three_rows());
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        handle.set_on_load_more(move |count| {
+            assert_eq!(count, 3);
+            let calls_inner = calls_cb.clone();
+            handle_cb.set_on_load_more(move |count| {
+                *calls_inner.borrow_mut() = count;
+            });
+        });
+        handle.load_more();
+        assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
+        handle.load_more();
+        assert_eq!(*calls.borrow(), 3, "после ребинда вызывается новый колбэк");
+    }
+
+    /// Рекурсивность: переприсваивание `on_page` из самого колбэка.
+    #[test]
+    fn on_page_rebind_inside_callback() {
+        let handle = TableHandle::new("t-rebind-page", three_rows());
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        // page_size 1 → 3 страницы, чтобы `set_page(1)` не клампился.
+        handle.set_config(TableConfig {
+            page_size: 1,
+            ..TableConfig::default()
+        });
+        handle.set_on_page(move |page| {
+            assert_eq!(page, 1);
+            let calls_inner = calls_cb.clone();
+            handle_cb.set_on_page(move |page| {
+                *calls_inner.borrow_mut() = page;
+            });
+        });
+        handle.set_page(1);
+        assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
+        handle.set_page(1);
+        assert_eq!(*calls.borrow(), 1, "после ребинда вызывается новый колбэк");
+    }
+
+    /// Рекурсивность: переприсваивание `on_sort` из самого колбэка.
+    #[test]
+    fn on_sort_rebind_inside_callback() {
+        let handle = TableHandle::new("t-rebind-sort", three_rows());
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        handle.set_on_sort(move |column, _direction| {
+            assert_eq!(column, 0);
+            let calls_inner = calls_cb.clone();
+            handle_cb.set_on_sort(move |column, _direction| {
+                *calls_inner.borrow_mut() = column;
+            });
+        });
+        handle.sort(0);
+        assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
+        handle.sort(1);
+        assert_eq!(*calls.borrow(), 1, "после ребинда вызывается новый колбэк");
+    }
+
+    /// Рекурсивность для `ListHandle`: переприсваивание `on_load_more` из
+    /// самого колбэка.
+    #[test]
+    fn list_load_more_rebind_inside_callback() {
+        let handle = ListHandle::new("l-rebind-load", vec![TextItem::new("i0", "a".to_string())]);
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        handle.set_on_load_more(move |count| {
+            assert_eq!(count, 1);
+            let calls_inner = calls_cb.clone();
+            handle_cb.set_on_load_more(move |count| {
+                *calls_inner.borrow_mut() = count;
+            });
+        });
+        handle.load_more();
+        assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
+        handle.load_more();
+        assert_eq!(*calls.borrow(), 1, "после ребинда вызывается новый колбэк");
     }
 
     /// `should_load_more`: `true` только в режиме `infinite` и у дна.
