@@ -341,6 +341,47 @@ mod tests {
         );
     }
 
+    /// D3 (list): после `set_items` смещение прокрутки клампится к новому
+    /// содержимому, а не сбрасывается — окно остаётся видимым.
+    #[test]
+    fn list_set_items_clamps_scroll_window() {
+        let handle = make_handle("l-test", 10_000);
+        // Прокрутка до конца полного списка: 10000 * 32 - 300 = 319700.
+        handle.set_scroll_offset(319_700.0);
+        // Сокращаем до 500 элементов (фильтрация).
+        let items: Vec<TextItem> = (0..500)
+            .map(|i| TextItem::new(format!("i{i:04}"), format!("item {i}")))
+            .collect();
+        handle.set_items(items);
+
+        let raw: Vec<(&'static str, String)> = vec![("source", "l-test".to_string())];
+        let t = List::new();
+        let root = t.render(&raw, &[]);
+        let scroller = scroller_of(&root);
+        // После клампинга: first_visible = 490, visible = 10, buffer = 3 →
+        // 487..500 → 13 элементов (без клампинга было бы 3).
+        assert_eq!(
+            item_count(scroller),
+            13,
+            "после set_items отрисовано 13 элементов, а не 3"
+        );
+        // Верхний спейсер = render_start * item_height = 487 * 32.
+        let top = scroller
+            .children
+            .iter()
+            .find(|c| c.key.contains("top"))
+            .expect("верхний спейсер найден");
+        assert_eq!(top.style.height, Size::Px(487.0_f32 * 32.0));
+        // Последний видимый элемент (i0499) присутствует в скроллере.
+        assert!(
+            scroller
+                .children
+                .iter()
+                .any(|c| c.key.contains("item-i0499")),
+            "i0499 должен быть виден после set_items + клампинга"
+        );
+    }
+
     /// Тег зарегистрирован в distributed-slice.
     #[test]
     fn list_registered_in_distributed_slice() {

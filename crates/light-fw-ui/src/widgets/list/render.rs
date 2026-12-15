@@ -61,6 +61,11 @@ fn scroller(handle: &ListHandle, config: &ListConfig, total: usize, offset: f32)
 
     let window = VirtualWindow::new(total, config.item_height, config.height, config.buffer);
 
+    // Клампим смещение к новому содержимому (например, после `set_items`):
+    // скролл сохраняется, но не уходит за конец списка (ROADMAP: «скролл
+    // клампится, а не сбрасывается в начало»).
+    let offset = offset.clamp(0.0, window.max_scroll());
+
     // Верхний спейсер (место под элементы выше первого отрисовываемого).
     let top = window.top_spacer_height(offset);
     if top > 0.0 {

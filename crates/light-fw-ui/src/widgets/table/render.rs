@@ -106,6 +106,11 @@ fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f3
 
     let window = VirtualWindow::new(total, config.row_height, config.height, config.buffer);
 
+    // Клампим смещение к новому содержимому (например, после фильтра):
+    // скролл сохраняется, но не уходит за конец списка (ROADMAP: «скролл
+    // клампится, а не сбрасывается в начало»).
+    let offset = offset.clamp(0.0, window.max_scroll());
+
     // Верхний спейсер (место под строки выше первой отрисовываемой).
     let top = window.top_spacer_height(offset);
     if top > 0.0 {
@@ -146,7 +151,8 @@ fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f3
 /// (`page * page_size..page * page_size + page_size`), без спейсеров —
 /// контент страницы прокручивается внутри скроллера.
 fn scroller_pages(handle: &TableHandle, config: &TableConfig, total: usize) -> VElement {
-    let total_pages = total.div_ceil(config.page_size);
+    // page_size >= 1 гарантируется `TableHandle::set_config`.
+    let total_pages = total.div_ceil(config.page_size.max(1));
     // Страница клампится на случай, если handle ещё не клампит её
     // (например, после изменения строк без `set_rows`).
     let page = handle.current_page().min(total_pages.saturating_sub(1));
@@ -209,7 +215,8 @@ fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32) -> VElement 
 /// ноль.
 fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
     let total = handle.len();
-    let total_pages = total.div_ceil(config.page_size);
+    // page_size >= 1 гарантируется `TableHandle::set_config`.
+    let total_pages = total.div_ceil(config.page_size.max(1));
     let page = handle.current_page().min(total_pages.saturating_sub(1));
     let label = if total_pages == 0 {
         "Стр. 0 из 0".to_string()

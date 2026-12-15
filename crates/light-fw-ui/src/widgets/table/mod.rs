@@ -205,7 +205,7 @@ mod tests {
     //! Unit-тесты Table: дефолты, виртуализация, пустое состояние, пагинация,
     //! парсинг атрибутов, обработка событий и регистрация.
 
-    use super::super::data::model::TextRow;
+    use super::super::data::model::{Row, TextRow};
     use super::*;
     use light_fw_core::plugins::lookup;
     use light_fw_core::vdom::{Overflow, ScrollInfo};
@@ -552,6 +552,105 @@ mod tests {
             *loaded.borrow(),
             usize::MAX,
             "вверху on_load_more не вызывается"
+        );
+    }
+
+    /// D2: `page_size = 0` не приводит к панике — инвариант `page_size >= 1`
+    /// обеспечивается в `set_config`, а в местах деления есть защитное
+    /// `.max(1)`.
+    #[test]
+    fn zero_page_size_is_safe() {
+        let handle = make_handle("t-test", 100);
+        let config = TableConfig {
+            mode: TableMode::Pages,
+            page_size: 0,
+            ..Default::default()
+        };
+        handle.set_config(config);
+        assert_eq!(
+            handle.config().page_size,
+            1,
+            "set_config клампит page_size в 1"
+        );
+        // Деление на ноль не должно произойти.
+        handle.set_page(1);
+        assert_eq!(handle.current_page(), 1);
+        handle.set_rows(
+            (0..10)
+                .map(|i| TextRow::new(format!("r{i:04}"), vec!["a".to_string()]))
+                .collect::<Vec<TextRow>>(),
+        );
+        // Рендер страниц и футера без паники.
+        let raw: Vec<(&'static str, String)> = vec![
+            ("source", "t-test".to_string()),
+            ("mode", "pages".to_string()),
+            ("page-size", "1".to_string()),
+        ];
+        let t = Table::new();
+        let root = t.render(&raw, &[]);
+        let footer = root
+            .children
+            .iter()
+            .find(|c| c.key.contains("footer"))
+            .expect("футер найден");
+        let label = footer
+            .children
+            .iter()
+            .find(|c| c.key.contains("label"))
+            .expect("футер-лэйбл найден");
+        // 10 строк, page_size=1 → 10 страниц, страница 1 → «Стр. 2 из 10».
+        assert_eq!(label.content(), Some("Стр. 2 из 10"));
+    }
+
+    /// D3: после `set_rows` (например, фильтра) смещение прокрутки клампится
+    /// к новому содержимому, а не сбрасывается — окно остаётся видимым.
+    #[test]
+    fn virtual_set_rows_clamps_scroll_window() {
+        // 10000 строк, как в examples/data-table (id r0001..r10000, city-XX).
+        let rows: Vec<TextRow> = (1..=10_000)
+            .map(|i| {
+                let id = format!("r{:04}", i);
+                let city = format!("city-{:02}", (i % 20) + 1);
+                TextRow::new(id, vec![format!("User {:04}", i), city, "1".to_string()])
+            })
+            .collect();
+        // Фильтр "city-07" → 500 строк (r0006, r0026, ..., r9996).
+        let filtered: Vec<TextRow> = rows
+            .iter()
+            .filter(|row| row.cells().iter().any(|c| c.contains("city-07")))
+            .cloned()
+            .collect();
+        assert_eq!(filtered.len(), 500);
+        let handle = TableHandle::new("t-clamp", rows);
+        // Прокрутка до конца полной таблицы: 10000 * 32 - 300 = 319700.
+        handle.set_scroll_offset(319_700.0);
+        handle.set_rows(filtered);
+
+        let raw: Vec<(&'static str, String)> = vec![("source", "t-clamp".to_string())];
+        let t = Table::new();
+        let root = t.render(&raw, &[]);
+        let scroller = scroller_of(&root);
+        // После клампинга: first_visible = 490, visible = 10, buffer = 3 →
+        // 487..500 → 13 строк (без клампинга было бы 3).
+        assert_eq!(
+            row_count(scroller),
+            13,
+            "после фильтра отрисовано 13 строк, а не 3"
+        );
+        // Верхний спейсер = render_start * row_height = 487 * 32.
+        let top = scroller
+            .children
+            .iter()
+            .find(|c| c.key.contains("top"))
+            .expect("верхний спейсер найден");
+        assert_eq!(top.style.height, Size::Px(487.0_f32 * 32.0));
+        // Последний видимый ряд (r9986) присутствует в скроллере.
+        assert!(
+            scroller
+                .children
+                .iter()
+                .any(|c| c.key.contains("row-r9986")),
+            "r9986 должна быть видна после фильтра + клампинга"
         );
     }
 

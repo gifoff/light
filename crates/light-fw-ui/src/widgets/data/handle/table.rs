@@ -190,7 +190,9 @@ impl TableHandle {
     fn clamp_page(&self) {
         let total = self.rows.borrow().len();
         let config = self.config();
-        let last = total.div_ceil(config.page_size).saturating_sub(1);
+        // page_size >= 1 гарантируется `set_config`; `.max(1)` — защита на
+        // случай, если конфиг получен напрямую.
+        let last = total.div_ceil(config.page_size.max(1)).saturating_sub(1);
         if self.current_page() > last {
             *self.page.borrow_mut() = last;
             *self.scroll_offset.borrow_mut() = 0.0;
@@ -280,7 +282,9 @@ impl TableHandle {
     pub fn set_page(&self, page: usize) {
         let total = self.rows.borrow().len();
         let config = self.config();
-        let total_pages = total.div_ceil(config.page_size);
+        // page_size >= 1 гарантируется `set_config`; `.max(1)` — защита на
+        // случай, если конфиг получен напрямую.
+        let total_pages = total.div_ceil(config.page_size.max(1));
         let page = page.min(total_pages.saturating_sub(1));
         *self.page.borrow_mut() = page;
         *self.scroll_offset.borrow_mut() = 0.0;
@@ -293,7 +297,12 @@ impl TableHandle {
     }
 
     /// Устанавливает конфигурацию виджета (вызывается виджетом при рендере).
+    ///
+    /// `page_size` клампится в `max(1)`: с нулевой страницей деление в
+    /// пагинации (`div_ceil`) упало бы в панику.
     pub fn set_config(&self, config: TableConfig) {
+        let mut config = config;
+        config.page_size = config.page_size.max(1);
         *self.config.borrow_mut() = config;
     }
 
@@ -307,8 +316,9 @@ impl TableHandle {
     pub fn next_page(&self) {
         let config = self.config();
         let total = self.rows.borrow().len();
-        // page_size гарантированно > 0: виджет клампит его к 1 при парсинге.
-        let total_pages = total.div_ceil(config.page_size);
+        // page_size >= 1 гарантируется `set_config`; `.max(1)` — защита на
+        // случай, если конфиг получен напрямую.
+        let total_pages = total.div_ceil(config.page_size.max(1));
         let new_page = (self.current_page() + 1).min(total_pages.saturating_sub(1));
         self.set_page(new_page);
     }
