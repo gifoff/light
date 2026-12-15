@@ -737,6 +737,44 @@ try {
             $ok = $r0001Visible -and ($footer -eq "Стр. 500 из 500")
             Record-Check "7.8" "prev: r0001 visible; next x499: 'Стр. 500 из 500'" $true ("r0001=" + $r0001Visible + "; clicks=" + $clicked + "; footer='" + $footer + "'") $ok
 
+            # --- 10.1. filter while scrolled to bottom: offset clamps to new content ---
+            # Таблица users (virtual) отрисована в 10000 строк и прокручена вниз
+            # (check 5, offset=319700). Фильтр city-07 уменьшает до 500 строк;
+            # смещение прокрутки (319700) должно клампиться до нового
+            # max_scroll (500*32-300=15700), чтобы последние строки оставались
+            # видимыми, а не уходили за конец списка.
+            $qkey = Get-Key "field-query"
+            $ok = $false
+            $detail = ""
+            if ($qkey) {
+                $raw = Invoke-Dt "type" @("--key", $qkey, "city-07") "type-city-07-2"
+                Start-Sleep -Milliseconds 500
+                $s = Get-State
+                $filtered = $s.filtered
+                $tree = Get-Tree
+                $r9986 = ($null -ne (Get-ByKey $tree "tbl:users:row-r9986"))
+                # Отрицательная проверка: первая строка (r0006) не отрисована —
+                # доказывает, что смещение клампилось в низ, а не сбросилось в 0.
+                $r0006 = ($null -ne (Get-ByKey $tree "tbl:users:row-r0006"))
+                $rawLayout = Invoke-Dt "layout" @() "layout"
+                $layout = $null
+                if ($rawLayout) { try { $layout = ConvertFrom-Json $rawLayout } catch { } }
+                $scroller = Get-ByKey $layout "tbl:users:scroller"
+                $row9986 = Get-ByKey $layout "tbl:users:row-r9986"
+                $rowInScroller = $false
+                if ($null -ne $scroller -and $null -ne $row9986) {
+                    $rowInScroller = ($row9986.y -ge $scroller.y) -and (([double]$row9986.y + 32) -le ($scroller.y + $scroller.h))
+                }
+                $detail = "filtered=" + $filtered + "; r9986=" + $r9986 + "; r0006_in_tree=" + $r0006 + "; r9986_in_scroller=" + $rowInScroller
+                $ok = ($filtered -eq 500) -and $r9986 -and (-not $r0006) -and $rowInScroller
+            } else {
+                $detail = "field-query key not found"
+            }
+            Record-Check "10.1" "filter while scrolled: filtered=500, r9986 in scroller, r0006 not in tree" $true $detail $ok
+
+            # --- 10.2. screenshot after filter while scrolled ---
+            Shot "05-filter-after-scroll" "virtual table after city-07 filter while scrolled to bottom (last rows visible)"
+
             # --- 8. scroll events (from @scroll on virtual table wrapper) ---
             $s = Get-State
             Check-Ge "8.1" "scroll_events>=1" 1 $s.scroll_events
