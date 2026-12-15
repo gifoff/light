@@ -270,6 +270,7 @@ light search light-fw --json       # JSON для скриптов
 | `light devtools mouse-down --key <key> [--button left\|right\|middle]` | Нажатие кнопки мыши (`@mousedown`) |
 | `light devtools mouse-up --key <key> [--button left\|right\|middle]` | Отпускание кнопки мыши (`@mouseup`) |
 | `light devtools mouse-move --key <key>` | Движение курсора над узлом (`@mousemove`, координаты — центр узла) |
+| `light devtools wheel --key <key> [--dx N] [--dy N]` | Прокрутка узла (или ближайшего прокручиваемого предка) → `Event::Scroll`; положительные дельты — вниз/вправо |
 | `light devtools type --key 0.0.1 "Hello"` | Ввод текста |
 | `light devtools key --key 0.0.1 Enter` | Клавиша (Enter/Tab/Escape) |
 | `light devtools shot --path shots` | Скриншот → PNG (без `--path` — base64 на stdout) |
