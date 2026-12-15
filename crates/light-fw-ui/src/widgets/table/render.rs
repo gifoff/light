@@ -227,8 +227,12 @@ fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
     footer.children.push(label_el);
 
     let disabled = total_pages <= 1;
-    footer.children.push(button(handle, "prev", "Предыдущая", disabled));
-    footer.children.push(button(handle, "next", "Следующая", disabled));
+    footer
+        .children
+        .push(button(handle, "prev", "Предыдущая", disabled));
+    footer
+        .children
+        .push(button(handle, "next", "Следующая", disabled));
 
     footer
 }

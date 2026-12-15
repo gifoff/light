@@ -329,20 +329,30 @@ mod tests {
         let scroller = scroller_of(&root);
         assert_eq!(row_count(scroller), 20, "только строки текущей страницы");
         // В режиме `pages` спейсеров нет.
-        assert!(scroller
-            .children
-            .iter()
-            .all(|c| !c.key.contains("top") && !c.key.contains("bottom")));
+        assert!(
+            scroller
+                .children
+                .iter()
+                .all(|c| !c.key.contains("top") && !c.key.contains("bottom"))
+        );
         // Все строки первой страницы присутствуют.
         for i in 0..20 {
             let expected = format!("row-r{i:04}");
             assert!(
-                scroller.children.iter().any(|c| c.key.contains(expected.as_str())),
+                scroller
+                    .children
+                    .iter()
+                    .any(|c| c.key.contains(expected.as_str())),
                 "строка r{i:04} должна быть видна"
             );
         }
         // Строки следующей страницы отсутствуют.
-        assert!(scroller.children.iter().all(|c| !c.key.contains("row-r0020")));
+        assert!(
+            scroller
+                .children
+                .iter()
+                .all(|c| !c.key.contains("row-r0020"))
+        );
     }
 
     /// Режим `pages`: ключ скроллера содержит номер страницы
@@ -363,8 +373,18 @@ mod tests {
         let root = t.render(&raw, &[]);
         let scroller = scroller_of(&root);
         assert_eq!(scroller.key, "tbl:t-test:scroller-p-1");
-        assert!(scroller.children.iter().any(|c| c.key.contains("row-r0020")));
-        assert!(scroller.children.iter().all(|c| !c.key.contains("row-r0019")));
+        assert!(
+            scroller
+                .children
+                .iter()
+                .any(|c| c.key.contains("row-r0020"))
+        );
+        assert!(
+            scroller
+                .children
+                .iter()
+                .all(|c| !c.key.contains("row-r0019"))
+        );
     }
 
     /// Режим `pages`: без строк — футер «Стр. 0 из 0» и кнопки заблокированы
