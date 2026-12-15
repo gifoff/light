@@ -23,15 +23,15 @@ use super::model::{ListItem, Row};
 use super::registry;
 use light_fw_core::reactive::request_repaint;
 
-/// Стирает тип значения в `Box<dyn Row>` (coercion не работает с обобщённым
+/// Стирает тип значения в `Rc<dyn Row>` (coercion не работает с обобщённым
 /// итератором, поэтому через функцию с явным типом возврата).
-fn box_row<T: Row>(row: T) -> Box<dyn Row> {
-    Box::new(row)
+fn rc_row<T: Row>(row: T) -> Rc<dyn Row> {
+    Rc::new(row)
 }
 
-/// Стирает тип значения в `Box<dyn ListItem>`.
-fn box_item<T: ListItem>(item: T) -> Box<dyn ListItem> {
-    Box::new(item)
+/// Стирает тип значения в `Rc<dyn ListItem>`.
+fn rc_item<T: ListItem>(item: T) -> Rc<dyn ListItem> {
+    Rc::new(item)
 }
 
 /// Направление сортировки.
@@ -108,8 +108,8 @@ type OnSort = RefCell<Option<Rc<dyn Fn(usize, SortDirection)>>>;
 pub struct TableHandle {
     /// Ключ handle (`source` атрибута).
     source: String,
-    /// Строки (обобщённый вид).
-    rows: RefCell<Vec<Box<dyn Row>>>,
+    /// Строки (обобщённый вид, общая ссылка).
+    rows: RefCell<Vec<Rc<dyn Row>>>,
     /// Текущее смещение прокрутки (пиксели); виджет записывает его при
     /// `Event::Scroll`. Клампится виджетом при рендере.
     scroll_offset: RefCell<f32>,
@@ -141,7 +141,7 @@ impl TableHandle {
     {
         let handle = Rc::new(Self {
             source: source.into(),
-            rows: RefCell::new(rows.into_iter().map(box_row).collect()),
+            rows: RefCell::new(rows.into_iter().map(rc_row).collect()),
             scroll_offset: RefCell::new(0.0),
             on_row_click: RefCell::new(None),
             on_load_more: RefCell::new(None),
@@ -170,8 +170,8 @@ impl TableHandle {
         self.rows.borrow().is_empty()
     }
 
-    /// Строка по индексу (копия в обобщённом виде) или `None` за границей.
-    pub fn row_at(&self, index: usize) -> Option<Box<dyn Row>> {
+    /// Строка по индексу (общая ссылка `Rc`) или `None` за границей.
+    pub fn row_at(&self, index: usize) -> Option<Rc<dyn Row>> {
         self.rows.borrow().get(index).cloned()
     }
 
@@ -187,7 +187,7 @@ impl TableHandle {
         I: IntoIterator<Item = T>,
         T: Row,
     {
-        let rows: Vec<Box<dyn Row>> = rows.into_iter().map(box_row).collect();
+        let rows: Vec<Rc<dyn Row>> = rows.into_iter().map(rc_row).collect();
         {
             let mut borrowed = self.rows.borrow_mut();
             borrowed.clear();
@@ -217,7 +217,7 @@ impl TableHandle {
         I: IntoIterator<Item = T>,
         T: Row,
     {
-        let rows: Vec<Box<dyn Row>> = rows.into_iter().map(box_row).collect();
+        let rows: Vec<Rc<dyn Row>> = rows.into_iter().map(rc_row).collect();
         self.rows.borrow_mut().extend(rows);
         request_repaint();
     }
@@ -376,8 +376,8 @@ impl TableHandle {
 pub struct ListHandle {
     /// Ключ handle (`source` атрибута).
     source: String,
-    /// Элементы (обобщённый вид).
-    items: RefCell<Vec<Box<dyn ListItem>>>,
+    /// Элементы (обобщённый вид, общая ссылка).
+    items: RefCell<Vec<Rc<dyn ListItem>>>,
     /// Текущее смещение прокрутки (пиксели); виджет записывает его при
     /// `Event::Scroll`. Клампится виджетом при рендере.
     scroll_offset: RefCell<f32>,
@@ -398,7 +398,7 @@ impl ListHandle {
     {
         let handle = Rc::new(Self {
             source: source.into(),
-            items: RefCell::new(items.into_iter().map(box_item).collect()),
+            items: RefCell::new(items.into_iter().map(rc_item).collect()),
             scroll_offset: RefCell::new(0.0),
             on_load_more: RefCell::new(None),
         });
@@ -421,8 +421,8 @@ impl ListHandle {
         self.items.borrow().is_empty()
     }
 
-    /// Элемент по индексу (копия в обобщённом виде) или `None` за границей.
-    pub fn item_at(&self, index: usize) -> Option<Box<dyn ListItem>> {
+    /// Элемент по индексу (общая ссылка `Rc`) или `None` за границей.
+    pub fn item_at(&self, index: usize) -> Option<Rc<dyn ListItem>> {
         self.items.borrow().get(index).cloned()
     }
 
@@ -435,7 +435,7 @@ impl ListHandle {
         I: IntoIterator<Item = T>,
         T: ListItem,
     {
-        let items: Vec<Box<dyn ListItem>> = items.into_iter().map(box_item).collect();
+        let items: Vec<Rc<dyn ListItem>> = items.into_iter().map(rc_item).collect();
         let mut borrowed = self.items.borrow_mut();
         borrowed.clear();
         borrowed.extend(items);
@@ -450,7 +450,7 @@ impl ListHandle {
         I: IntoIterator<Item = T>,
         T: ListItem,
     {
-        let items: Vec<Box<dyn ListItem>> = items.into_iter().map(box_item).collect();
+        let items: Vec<Rc<dyn ListItem>> = items.into_iter().map(rc_item).collect();
         self.items.borrow_mut().extend(items);
         request_repaint();
     }
@@ -487,7 +487,7 @@ impl ListHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::{TextItem, TextRow};
+    use super::super::model::{ListItem, Row, TextItem, TextRow};
     use super::*;
 
     /// Создаёт handle с 3 строками.
@@ -811,6 +811,33 @@ mod tests {
         assert_eq!(*calls.borrow(), 0, "до ребинда вызывается старый колбэк");
         handle.load_more();
         assert_eq!(*calls.borrow(), 1, "после ребинда вызывается новый колбэк");
+    }
+
+    /// `row_at` возвращает общую `Rc<dyn Row>`: повторное чтение даёт тот же
+    /// экземпляр (копирование не требуется).
+    #[test]
+    fn row_at_returns_shared_rc() {
+        let handle = TableHandle::new("t-row-rc", three_rows());
+        let first: Rc<dyn Row> = handle.row_at(0).expect("строка 0 существует");
+        let second: Rc<dyn Row> = handle.row_at(0).expect("строка 0 существует");
+        assert_eq!(first.row_id(), "r0");
+        assert!(
+            std::ptr::eq(&*first as *const dyn Row, &*second as *const dyn Row),
+            "row_at возвращает общую ссылку на один экземпляр"
+        );
+    }
+
+    /// `item_at` возвращает общую `Rc<dyn ListItem>` (см. `row_at_returns_shared_rc`).
+    #[test]
+    fn item_at_returns_shared_rc() {
+        let handle = ListHandle::new("l-item-rc", vec![TextItem::new("i0", "a".to_string())]);
+        let first: Rc<dyn ListItem> = handle.item_at(0).expect("элемент 0 существует");
+        let second: Rc<dyn ListItem> = handle.item_at(0).expect("элемент 0 существует");
+        assert_eq!(first.item_id(), "i0");
+        assert!(
+            std::ptr::eq(&*first as *const dyn ListItem, &*second as *const dyn ListItem),
+            "item_at возвращает общую ссылку на один экземпляр"
+        );
     }
 
     /// `should_load_more`: `true` только в режиме `infinite` и у дна.

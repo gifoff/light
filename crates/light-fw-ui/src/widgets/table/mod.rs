@@ -324,7 +324,7 @@ mod tests {
             ("mode", "pages".to_string()),
             ("page-size", "20".to_string()),
         ];
-        let mut t = Table::new();
+        let t = Table::new();
         let root = t.render(&raw, &[]);
         let scroller = scroller_of(&root);
         assert_eq!(row_count(scroller), 20, "только строки текущей страницы");
@@ -356,7 +356,7 @@ mod tests {
             ("mode", "pages".to_string()),
             ("page-size", "20".to_string()),
         ];
-        let mut t = Table::new();
+        let t = Table::new();
         let root = t.render(&raw, &[]);
         assert_eq!(scroller_of(&root).key, "tbl:t-test:scroller-p-0");
         handle.set_page(1);
@@ -377,7 +377,7 @@ mod tests {
             ("source", "t-test".to_string()),
             ("mode", "pages".to_string()),
         ];
-        let mut t = Table::new();
+        let t = Table::new();
         let root = t.render(&raw, &[]);
         let footer = root
             .children
