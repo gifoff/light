@@ -85,15 +85,21 @@ impl ListHandle {
     /// клампит его к новому содержимому при рендере.
     ///
     /// Вызывает [`request_repaint`] — данные не реактивные.
+    ///
+    /// Заём `RefCell` освобождается **до** вызова [`request_repaint`]:
+    /// обработчик запроса перерисовки может читать handle (например,
+    /// `len()`), поэтому заём не должен удерживаться.
     pub fn set_items<I, T>(&self, items: I)
     where
         I: IntoIterator<Item = T>,
         T: ListItem,
     {
         let items: Vec<Rc<dyn ListItem>> = items.into_iter().map(rc_item).collect();
-        let mut borrowed = self.items.borrow_mut();
-        borrowed.clear();
-        borrowed.extend(items);
+        {
+            let mut borrowed = self.items.borrow_mut();
+            borrowed.clear();
+            borrowed.extend(items);
+        }
         request_repaint();
     }
 
@@ -159,6 +165,25 @@ mod tests {
         handle.load_more();
         assert_eq!(handle.len(), 3);
         assert_eq!(handle.item_at(0).unwrap().item_id(), "n0");
+    }
+
+    /// D1: `set_items` не должен держать заём `RefCell` при вызове
+    /// [`request_repaint`] — обработчик запроса перерисовки может читать
+    /// handle (`len()`); иначе `borrow()` упало бы в панику.
+    #[test]
+    fn list_set_items_with_reading_requester() {
+        let handle = ListHandle::new("l-repaint", vec![TextItem::new("i0", "a".to_string())]);
+        let handle_cb = handle.clone();
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_cb = calls.clone();
+        light_fw_core::reactive::set_repaint_requester(move || {
+            let _ = handle_cb.len();
+            *calls_cb.borrow_mut() += 1;
+        });
+        handle.set_items(vec![TextItem::new("i1", "b".to_string())]);
+        assert_eq!(*calls.borrow(), 1, "requester вызван один раз");
+        assert_eq!(handle.len(), 1);
+        assert_eq!(handle.item_at(0).unwrap().item_id(), "i1");
     }
 
     /// Рекурсивность для `ListHandle`: переприсваивание `on_load_more` из
