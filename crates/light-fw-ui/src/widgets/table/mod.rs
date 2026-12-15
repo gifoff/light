@@ -313,6 +313,97 @@ mod tests {
         assert!(footer.children.iter().any(|c| c.key.contains(":prev")));
     }
 
+    /// Режим `pages`: отрисовываются только строки текущей страницы, без
+    /// спейсеров (смещение локально для страницы).
+    #[test]
+    fn pages_mode_renders_only_current_page_rows() {
+        // Сильная ссылка держит handle в реестре (реестр хранит только `Weak`).
+        let _handle = make_handle("t-test", 100);
+        let raw: Vec<(&'static str, String)> = vec![
+            ("source", "t-test".to_string()),
+            ("mode", "pages".to_string()),
+            ("page-size", "20".to_string()),
+        ];
+        let mut t = Table::new();
+        let root = t.render(&raw, &[]);
+        let scroller = scroller_of(&root);
+        assert_eq!(row_count(scroller), 20, "только строки текущей страницы");
+        // В режиме `pages` спейсеров нет.
+        assert!(scroller
+            .children
+            .iter()
+            .all(|c| !c.key.contains("top") && !c.key.contains("bottom")));
+        // Все строки первой страницы присутствуют.
+        for i in 0..20 {
+            let expected = format!("row-r{i:04}");
+            assert!(
+                scroller.children.iter().any(|c| c.key.contains(expected.as_str())),
+                "строка r{i:04} должна быть видна"
+            );
+        }
+        // Строки следующей страницы отсутствуют.
+        assert!(scroller.children.iter().all(|c| !c.key.contains("row-r0020")));
+    }
+
+    /// Режим `pages`: ключ скроллера содержит номер страницы
+    /// (`scroller-p-<page>`), и после `set_page` отрисовываются строки
+    /// новой страницы.
+    #[test]
+    fn pages_mode_scroller_key_includes_page() {
+        let handle = make_handle("t-test", 100);
+        let raw: Vec<(&'static str, String)> = vec![
+            ("source", "t-test".to_string()),
+            ("mode", "pages".to_string()),
+            ("page-size", "20".to_string()),
+        ];
+        let mut t = Table::new();
+        let root = t.render(&raw, &[]);
+        assert_eq!(scroller_of(&root).key, "tbl:t-test:scroller-p-0");
+        handle.set_page(1);
+        let root = t.render(&raw, &[]);
+        let scroller = scroller_of(&root);
+        assert_eq!(scroller.key, "tbl:t-test:scroller-p-1");
+        assert!(scroller.children.iter().any(|c| c.key.contains("row-r0020")));
+        assert!(scroller.children.iter().all(|c| !c.key.contains("row-r0019")));
+    }
+
+    /// Режим `pages`: без строк — футер «Стр. 0 из 0» и кнопки заблокированы
+    /// (одна или нулевая страница).
+    #[test]
+    fn pages_mode_footer_empty() {
+        // Сильная ссылка держит handle в реестре (реестр хранит только `Weak`).
+        let _handle = make_handle("t-test", 0);
+        let raw: Vec<(&'static str, String)> = vec![
+            ("source", "t-test".to_string()),
+            ("mode", "pages".to_string()),
+        ];
+        let mut t = Table::new();
+        let root = t.render(&raw, &[]);
+        let footer = root
+            .children
+            .iter()
+            .find(|c| c.key.contains("footer"))
+            .expect("футер найден");
+        let label = footer
+            .children
+            .iter()
+            .find(|c| c.key.contains("label"))
+            .expect("футер-лэйбл найден");
+        assert_eq!(label.content(), Some("Стр. 0 из 0"));
+        let buttons: Vec<_> = footer
+            .children
+            .iter()
+            .filter(|c| c.key.contains(":next") || c.key.contains(":prev"))
+            .collect();
+        assert_eq!(buttons.len(), 2, "две кнопки в футере");
+        for button in &buttons {
+            assert!(
+                matches!(button.kind, NodeKind::Button { disabled: true, .. }),
+                "кнопки заблокированы, когда страница одна"
+            );
+        }
+    }
+
     /// Атрибут `columns` строит заголовок с нужным числом клеток.
     #[test]
     fn columns_header() {

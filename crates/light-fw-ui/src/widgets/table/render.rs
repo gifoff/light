@@ -14,7 +14,9 @@
 //! ```
 //!
 //! Ключи (используются для доставки событий в `on_event`):
-//! - скроллер — `tbl:<source>:scroller`;
+//! - скроллер — `tbl:<source>:scroller` (режимы `virtual`/`infinite`);
+//!   в режиме `pages` — `tbl:<source>:scroller-p-<page>` (номер страницы
+//!   — часть идентичности узла);
 //! - строка — `tbl:<source>:row-<id>`;
 //! - клетка — `tbl:<source>:row-<id>:c<i>`;
 //! - кнопки футера — `tbl:<source>:prev` / `tbl:<source>:next`.
@@ -80,6 +82,11 @@ fn header(handle: &TableHandle, columns: &[String]) -> VElement {
 ///
 /// При пустом списке вместо спейсеров и строк рисуется текст «Нет данных».
 fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f32) -> VElement {
+    // Режим `pages`: отрисовываются только строки текущей страницы, без
+    // спейсеров (смещение локально для страницы, см. `TableHandle::set_page`).
+    if config.mode == TableMode::Pages {
+        return scroller_pages(handle, config, total);
+    }
     let key = intern_key(&format!("tbl:{}:scroller", handle.source()));
     let mut scroller = VElement::container(key, NodeKind::Column, Vec::new());
     scroller.style.width = Size::Percent(100.0);
@@ -135,6 +142,44 @@ fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f3
     scroller
 }
 
+/// Скроллер в режиме `pages`: строки текущей страницы
+/// (`page * page_size..page * page_size + page_size`), без спейсеров —
+/// контент страницы прокручивается внутри скроллера.
+fn scroller_pages(handle: &TableHandle, config: &TableConfig, total: usize) -> VElement {
+    let total_pages = total.div_ceil(config.page_size);
+    // Страница клампится на случай, если handle ещё не клампит её
+    // (например, после изменения строк без `set_rows`).
+    let page = handle.current_page().min(total_pages.saturating_sub(1));
+    let key = intern_key(&format!("tbl:{}:scroller-p-{page}", handle.source()));
+    let mut scroller = VElement::container(key, NodeKind::Column, Vec::new());
+    scroller.style.width = Size::Percent(100.0);
+    scroller.style.height = Size::Px(config.height);
+    scroller.style.overflow_y = Overflow::Auto;
+
+    if total == 0 {
+        let empty = VElement::leaf(
+            intern_key(&format!("tbl:{}:empty", handle.source())),
+            NodeKind::Text {
+                content: "Нет данных".to_string(),
+            },
+        );
+        scroller.children.push(empty);
+        return scroller;
+    }
+
+    let start = page * config.page_size;
+    let end = (start + config.page_size).min(total);
+    for index in start..end {
+        if let Some(row) = handle.row_at(index) {
+            scroller
+                .children
+                .push(render_row(handle, row.as_ref(), config.row_height));
+        }
+    }
+
+    scroller
+}
+
 /// Одна строка таблицы: `Row` с клетками-`Text`.
 ///
 /// Высота строки жёстко `row_height` (инвариант виртуализации: спейсеры +
@@ -159,11 +204,18 @@ fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32) -> VElement 
 }
 
 /// Футер пагинации: «Стр. X из Y» + кнопки «Предыдущая» / «Следующая».
+///
+/// Без строк — «Стр. 0 из 0»; кнопки заблокированы, если страниц одна или
+/// ноль.
 fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
     let total = handle.len();
     let total_pages = total.div_ceil(config.page_size);
-    let page = handle.current_page();
-    let label = format!("Стр. {} из {}", page + 1, total_pages);
+    let page = handle.current_page().min(total_pages.saturating_sub(1));
+    let label = if total_pages == 0 {
+        "Стр. 0 из 0".to_string()
+    } else {
+        format!("Стр. {} из {}", page + 1, total_pages)
+    };
 
     let key = intern_key(&format!("tbl:{}:footer", handle.source()));
     let mut footer = VElement::container(key, NodeKind::Row, Vec::new());
@@ -174,14 +226,15 @@ fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
     );
     footer.children.push(label_el);
 
-    footer.children.push(button(handle, "prev", "Предыдущая"));
-    footer.children.push(button(handle, "next", "Следующая"));
+    let disabled = total_pages <= 1;
+    footer.children.push(button(handle, "prev", "Предыдущая", disabled));
+    footer.children.push(button(handle, "next", "Следующая", disabled));
 
     footer
 }
 
 /// Кнопка футера: `Button`-контейнер с одной `Text`-подписью.
-fn button(handle: &TableHandle, name: &str, label: &str) -> VElement {
+fn button(handle: &TableHandle, name: &str, label: &str, disabled: bool) -> VElement {
     let key = intern_key(&format!("tbl:{}:{}", handle.source(), name));
     let text = VElement::leaf(
         intern_key(&format!("tbl:{}:{}:label", handle.source(), name)),
@@ -192,7 +245,7 @@ fn button(handle: &TableHandle, name: &str, label: &str) -> VElement {
     VElement::container(
         key,
         NodeKind::Button {
-            disabled: false,
+            disabled,
             button_type: ButtonType::Button,
         },
         vec![text],

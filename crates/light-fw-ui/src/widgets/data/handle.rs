@@ -171,9 +171,11 @@ impl TableHandle {
         self.rows.borrow().get(index).cloned()
     }
 
-    /// Заменяет все строки. Смещение прокрутки сохраняется; виджет клампит
-    /// его к новому содержимому при рендере (по ТЗ: при смене фильтра
-    /// скролл клампится, а не сбрасывается).
+    /// Заменяет все строки. Страница клампится к новому количеству строк
+    /// (если текущая страница больше нет — ставится последняя, смещение
+    /// сбрасывается); смещение прокрутки сохраняется, виджет клампит его к
+    /// новому содержимому при рендере (по ТЗ: при смене фильтра скролл
+    /// клампится, а не сбрасывается).
     ///
     /// Вызывает [`request_repaint`] — данные не реактивные.
     pub fn set_rows<I, T>(&self, rows: I)
@@ -182,10 +184,25 @@ impl TableHandle {
         T: Row,
     {
         let rows: Vec<Box<dyn Row>> = rows.into_iter().map(box_row).collect();
-        let mut borrowed = self.rows.borrow_mut();
-        borrowed.clear();
-        borrowed.extend(rows);
+        {
+            let mut borrowed = self.rows.borrow_mut();
+            borrowed.clear();
+            borrowed.extend(rows);
+        }
+        self.clamp_page();
         request_repaint();
+    }
+
+    /// Клампит страницу в последнюю после изменения количества строк; при
+    /// клампите сбрасывает смещение прокрутки (оно локально для страницы).
+    fn clamp_page(&self) {
+        let total = self.rows.borrow().len();
+        let config = self.config();
+        let last = total.div_ceil(config.page_size).saturating_sub(1);
+        if self.current_page() > last {
+            *self.page.borrow_mut() = last;
+            *self.scroll_offset.borrow_mut() = 0.0;
+        }
     }
 
     /// Добавляет строки (режим `infinite`).
@@ -252,17 +269,23 @@ impl TableHandle {
         *self.page.borrow()
     }
 
-    /// Устанавливает номер страницы (режим `pages`) и сдвигает смещение
-    /// прокрутки к началу страницы (`page * page_size * row_height`); вызывает
-    /// колбэк `on_page` (no-op, если колбэк не задан).
+    /// Устанавливает номер страницы (режим `pages`) и сбрасывает смещение
+    /// прокрутки в нуль: смещение локально для страницы (при смене страницы
+    /// скроллер рисуется с начала страницы). Страница клампится в последнюю.
+    ///
+    /// Вызывает колбэк `on_page` (no-op, если колбэк не задан) и
+    /// [`request_repaint`] — данные не реактивные.
     pub fn set_page(&self, page: usize) {
-        *self.page.borrow_mut() = page;
+        let total = self.rows.borrow().len();
         let config = self.config();
-        *self.scroll_offset.borrow_mut() =
-            page as f32 * config.page_size as f32 * config.row_height;
+        let total_pages = total.div_ceil(config.page_size);
+        let page = page.min(total_pages.saturating_sub(1));
+        *self.page.borrow_mut() = page;
+        *self.scroll_offset.borrow_mut() = 0.0;
         if let Some(callback) = self.on_page.borrow().as_ref() {
             (callback)(page);
         }
+        request_repaint();
     }
 
     /// Устанавливает конфигурацию виджета (вызывается виджетом при рендере).
@@ -575,9 +598,10 @@ mod tests {
         assert_eq!(handle.current_page(), 0, "не уходит ниже первой страницы");
     }
 
-    /// `set_page` сдвигает смещение прокрутки к началу страницы.
+    /// `set_page` сдвигает смещение прокрутки в нуль: смещение локально для
+    /// страницы (при смене страницы скроллер рисуется с начала страницы).
     #[test]
-    fn set_page_moves_scroll_offset_to_page_start() {
+    fn set_page_moves_offset_to_zero_within_page() {
         let handle = TableHandle::new(
             "t-page-offset",
             (0..100).map(|_| TextRow::new("r", vec!["x".to_string()])),
@@ -587,9 +611,45 @@ mod tests {
             ..TableConfig::default()
         });
         handle.set_page(1);
-        // 1 * 20 строк * 32px = 640px.
-        assert_eq!(handle.scroll_offset(), 640.0);
+        // Смещение локально для страницы: после смены страницы оно всегда 0.
+        assert_eq!(handle.scroll_offset(), 0.0);
         handle.set_page(0);
+        assert_eq!(handle.scroll_offset(), 0.0);
+    }
+
+    /// `set_page` клампит в последнюю страницу (не уходит за неё).
+    #[test]
+    fn set_page_clamps_to_last_page() {
+        let handle = TableHandle::new(
+            "t-page-clamp",
+            (0..10).map(|_| TextRow::new("r", vec!["x".to_string()])),
+        );
+        handle.set_config(TableConfig {
+            page_size: 4,
+            ..TableConfig::default()
+        });
+        // 10 строк / page_size 4 = 3 страницы (0, 1, 2).
+        handle.set_page(999);
+        assert_eq!(handle.current_page(), 2, "страница клампится в последнюю");
+        assert_eq!(handle.scroll_offset(), 0.0);
+    }
+
+    /// `set_rows`: при сокращении строк страница клампится, смещение сбрасывается.
+    #[test]
+    fn set_rows_clamps_page() {
+        let handle = TableHandle::new(
+            "t-rows-page",
+            (0..100).map(|_| TextRow::new("r", vec!["x".to_string()])),
+        );
+        handle.set_config(TableConfig {
+            page_size: 20,
+            ..TableConfig::default()
+        });
+        handle.set_page(4);
+        assert_eq!(handle.current_page(), 4);
+        // 15 строк → 1 страница → страница клампится в 0, смещение сбрасывается.
+        handle.set_rows((0..15).map(|_| TextRow::new("r", vec!["x".to_string()])));
+        assert_eq!(handle.current_page(), 0, "страница клампится после set_rows");
         assert_eq!(handle.scroll_offset(), 0.0);
     }
 
@@ -632,6 +692,11 @@ mod tests {
         handle.set_on_load_more(move |count| *loaded_cb.borrow_mut() = count);
         handle.set_on_page(move |p| *page_cb.borrow_mut() = p);
         handle.set_on_sort(move |c, d| *sorted_cb.borrow_mut() = Some((c, d)));
+        // page_size 1 → 3 страницы, чтобы `set_page(2)` не клампился.
+        handle.set_config(TableConfig {
+            page_size: 1,
+            ..TableConfig::default()
+        });
         handle.click_row("r0003");
         handle.load_more();
         handle.set_page(2);
