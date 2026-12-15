@@ -30,3 +30,6 @@ pub use widgets::{ActiveToast, Dialog, ToastContainer, ToastManager, Tooltip, sh
 
 #[cfg(feature = "widget-progress")]
 pub use widgets::ProgressBar;
+
+#[cfg(any(feature = "widget-table", feature = "widget-list"))]
+pub use widgets::data;

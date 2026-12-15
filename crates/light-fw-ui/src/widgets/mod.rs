@@ -18,6 +18,8 @@
 //! атрибутов, которых нет в `docs/guide.md`.
 
 pub(crate) mod common;
+
+#[cfg(any(feature = "widget-table", feature = "widget-list"))]
 pub mod data;
 pub mod dialog;
 pub mod toast;

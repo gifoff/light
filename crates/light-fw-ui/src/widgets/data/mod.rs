@@ -18,5 +18,14 @@ pub mod registry;
 
 mod handle;
 
-pub use handle::{ListHandle, SortDirection, TableConfig, TableHandle, TableMode};
-pub use model::{ListItem, Row, TextItem, TextRow};
+#[cfg(feature = "widget-table")]
+pub use handle::{SortDirection, TableConfig, TableHandle, TableMode};
+
+#[cfg(feature = "widget-list")]
+pub use handle::ListHandle;
+
+#[cfg(feature = "widget-table")]
+pub use model::{Row, TextRow};
+
+#[cfg(feature = "widget-list")]
+pub use model::{ListItem, TextItem};

@@ -21,11 +21,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub mod list;
+#[cfg(feature = "widget-table")]
 pub mod table;
 
-pub use list::ListHandle;
+#[cfg(feature = "widget-list")]
+pub mod list;
+
+#[cfg(feature = "widget-table")]
 pub use table::{SortDirection, TableConfig, TableHandle, TableMode};
+
+#[cfg(feature = "widget-list")]
+pub use list::ListHandle;
 
 /// Тип общего колбэка (используется и в `TableHandle`, и в `ListHandle`):
 /// колбэк хранится в `Rc<dyn Fn>`: вызов идёт по клону `Rc`, поэтому заём

@@ -13,19 +13,27 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use super::handle::{ListHandle, TableHandle};
+#[cfg(feature = "widget-table")]
+use super::handle::TableHandle;
+
+#[cfg(feature = "widget-list")]
+use super::handle::ListHandle;
 
 thread_local! {
+    #[cfg(feature = "widget-table")]
     static TABLES: RefCell<HashMap<String, Weak<TableHandle>>> = RefCell::new(HashMap::new());
+    #[cfg(feature = "widget-list")]
     static LISTS: RefCell<HashMap<String, Weak<ListHandle>>> = RefCell::new(HashMap::new());
 }
 
 /// Регистрирует table handle по `source` (вызывается из [`TableHandle::new`]).
+#[cfg(feature = "widget-table")]
 pub(crate) fn register_table(source: &str, handle: Weak<TableHandle>) {
     TABLES.with(|maps| maps.borrow_mut().insert(source.to_owned(), handle));
 }
 
 /// Регистрирует list handle по `source` (вызывается из [`ListHandle::new`]).
+#[cfg(feature = "widget-list")]
 pub(crate) fn register_list(source: &str, handle: Weak<ListHandle>) {
     LISTS.with(|maps| maps.borrow_mut().insert(source.to_owned(), handle));
 }
@@ -34,6 +42,7 @@ pub(crate) fn register_list(source: &str, handle: Weak<ListHandle>) {
 ///
 /// Возвращает `None`, если handle не зарегистрирован или уже освобождён
 /// (сильная `Rc` упущена приложением).
+#[cfg(feature = "widget-table")]
 pub fn table(source: &str) -> Option<Rc<TableHandle>> {
     TABLES.with(|maps| {
         maps.borrow()
@@ -46,6 +55,7 @@ pub fn table(source: &str) -> Option<Rc<TableHandle>> {
 ///
 /// Возвращает `None`, если handle не зарегистрирован или уже освобождён
 /// (сильная `Rc` упущена приложением).
+#[cfg(feature = "widget-list")]
 pub fn list(source: &str) -> Option<Rc<ListHandle>> {
     LISTS.with(|maps| {
         maps.borrow()
@@ -56,11 +66,16 @@ pub fn list(source: &str) -> Option<Rc<ListHandle>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::{TextItem, TextRow};
+    #[cfg(all(feature = "widget-table", feature = "widget-list"))]
+    use super::super::model::TextItem;
+    #[cfg(feature = "widget-table")]
+    use super::super::model::TextRow;
+    #[cfg(feature = "widget-table")]
     use super::*;
 
     /// Handle находится в реестре; после освобождения сильной ссылки — нет.
     #[test]
+    #[cfg(feature = "widget-table")]
     fn registry_weak_semantics() {
         let handle = TableHandle::new("t-weak", vec![TextRow::new("r0", vec!["a".to_string()])]);
         assert!(table("t-weak").is_some());
@@ -73,6 +88,7 @@ mod tests {
 
     /// Таблицы и списки хранятся в отдельных реестрах.
     #[test]
+    #[cfg(all(feature = "widget-table", feature = "widget-list"))]
     fn registry_separate_tables_and_lists() {
         let table_handle =
             TableHandle::new("t-both", vec![TextRow::new("r0", vec!["a".to_string()])]);
