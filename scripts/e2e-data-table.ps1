@@ -151,6 +151,33 @@ function Invoke-Dt {
     return $raw
 }
 
+# Click-Many: отправляет N команд `CLICK <key>` по одному TCP-соединению к
+# DevTools (сервер обрабатывает команды последовательно, одна строка-ответ
+# на команду: ok:true / ok:false / timeout). Вместо N запусков
+# `light devtools click` — быстрее и не засоряет logs/ файлами.
+# Возвращает количество полученных ответов.
+function Click-Many {
+    param([string]$Key, [int]$Times)
+    $client = [System.Net.Sockets.TcpClient]::new()
+    $client.Connect("127.0.0.1", $script:LightPort)
+    $stream = $client.GetStream()
+    $writer = [System.IO.StreamWriter]::new($stream)
+    $reader = [System.IO.StreamReader]::new($stream)
+    $responses = 0
+    for ($i = 0; $i -lt $Times; $i++) {
+        $writer.WriteLine("CLICK " + $Key)
+        $writer.Flush()
+        $resp = $reader.ReadLine()
+        if ($null -eq $resp) {
+            throw "devtools: соединение закрыто на клике #$i"
+        }
+        $responses++
+    }
+    $writer.Dispose()
+    $client.Dispose()
+    return $responses
+}
+
 # Get-State: возвращает объект .state (корень снимка содержит
 # window_token/vdom/state/layout — не .state). Маркер — поле `filtered`,
 # которое есть только в этом приложении.
@@ -674,6 +701,41 @@ try {
             # вычисляем в переменную и оборачиваем в скобки.
             $hasR0001 = $texts -contains "r0001"
             Check "7.4" "users2 does not contain row-r0001" $true (-not $hasR0001)
+
+            # --- 7.5. page 2: row r0021 is inside the scroller viewport ---
+            $rawLayout = Invoke-Dt "layout" @() "layout"
+            $layout = $null
+            if ($rawLayout) { try { $layout = ConvertFrom-Json $rawLayout } catch { } }
+            $row = Get-ByKey $layout "tbl:users2:row-r0021"
+            if ($null -ne $row) {
+                $ok = ($row.y -ge 472) -and (([double]$row.y + 32) -le 772)
+                $detail = "y=" + $row.y
+            } else {
+                $ok = $false
+                $detail = "node not found in layout"
+            }
+            Record-Check "7.5" "row r0021 in scroller (y >= 472, y+32 <= 772)" $true $detail $ok
+
+            # --- 7.6. scroller key carries the page number ---
+            $scrollerKey = Get-ByKey $tree "tbl:users2:scroller-p-1"
+            Check "7.6" "scroller key tbl:users2:scroller-p-1 in tree" $true ($null -ne $scrollerKey)
+
+            # --- 7.7. screenshot of page 2 (rows visible) ---
+            Shot "04-pages-2" "pages mode, page 2 (r0021..r0040 visible in scroller)"
+
+            # --- 7.8. prev -> r0001 visible; next x499 -> last page ---
+            $raw = Invoke-Dt "click" @("--key", "tbl:users2:prev") "click-users2-prev"
+            Start-Sleep -Milliseconds 500
+            $tree = Get-Tree
+            $texts = Get-TextValues $tree
+            $r0001Visible = $texts -contains "r0001"
+            $clicked = Click-Many "tbl:users2:next" 499
+            Start-Sleep -Milliseconds 500
+            $tree = Get-Tree
+            $label = Get-ByKey $tree "tbl:users2:label"
+            $footer = $label.text
+            $ok = $r0001Visible -and ($footer -eq "Стр. 500 из 500")
+            Record-Check "7.8" "prev: r0001 visible; next x499: 'Стр. 500 из 500'" $true ("r0001=" + $r0001Visible + "; clicks=" + $clicked + "; footer='" + $footer + "'") $ok
 
             # --- 8. scroll events (from @scroll on virtual table wrapper) ---
             $s = Get-State
