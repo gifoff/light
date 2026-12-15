@@ -13,6 +13,7 @@ use std::fmt::Debug;
 /// Строка таблицы.
 ///
 /// Объектно-безопасный: хранится в виде `Rc<dyn Row>`.
+#[cfg(feature = "widget-table")]
 pub trait Row: Debug + 'static {
     /// Идентификатор строки (используется для ключа VDOM и колбэков).
     fn row_id(&self) -> &str;
@@ -24,6 +25,7 @@ pub trait Row: Debug + 'static {
 /// Элемент списка.
 ///
 /// Объектно-безопасный: хранится в виде `Rc<dyn ListItem>`.
+#[cfg(feature = "widget-list")]
 pub trait ListItem: Debug + 'static {
     /// Идентификатор элемента (используется для ключа VDOM и колбэков).
     fn item_id(&self) -> &str;
@@ -34,6 +36,7 @@ pub trait ListItem: Debug + 'static {
 
 /// Простая текстовая строка таблицы (удобный конкретный тип для примеров и
 /// тестов).
+#[cfg(feature = "widget-table")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextRow {
     /// Идентификатор строки.
@@ -42,6 +45,7 @@ pub struct TextRow {
     pub cells: Vec<String>,
 }
 
+#[cfg(feature = "widget-table")]
 impl TextRow {
     /// Создаёт строку с id и клетками.
     pub fn new(id: impl Into<String>, cells: impl Into<Vec<String>>) -> Self {
@@ -52,6 +56,7 @@ impl TextRow {
     }
 }
 
+#[cfg(feature = "widget-table")]
 impl Row for TextRow {
     fn row_id(&self) -> &str {
         &self.id
@@ -64,6 +69,7 @@ impl Row for TextRow {
 
 /// Простой текстовый элемент списка (удобный конкретный тип для примеров и
 /// тестов).
+#[cfg(feature = "widget-list")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextItem {
     /// Идентификатор элемента.
@@ -72,6 +78,7 @@ pub struct TextItem {
     pub text: String,
 }
 
+#[cfg(feature = "widget-list")]
 impl TextItem {
     /// Создаёт элемент с id и текстом.
     pub fn new(id: impl Into<String>, text: impl Into<String>) -> Self {
@@ -82,6 +89,7 @@ impl TextItem {
     }
 }
 
+#[cfg(feature = "widget-list")]
 impl ListItem for TextItem {
     fn item_id(&self) -> &str {
         &self.id
