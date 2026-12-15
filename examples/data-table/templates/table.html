@@ -1,0 +1,35 @@
+<window title="Data Table" width="1200" height="1200" resizable="false" background="#F8FAFC">
+    <titlebar background="#1F2937" height="36" padding-left="12" align-items="center">
+        <div font-color="#F9FAFB" font-size="15">Data Table — E2E (0.23.0)</div>
+    </titlebar>
+
+    <div direction="vertical" padding="12">
+
+        <!-- Поиск: v-model + watch фильтруют таблицу users -->
+        <div direction="horizontal" align-items="center" margin-bottom="8">
+            <text v-model="query" placeholder="Поиск (например: city-07)" aria-label="field-query" width="260" margin="6" />
+            <span aria-label="filtered-count" font-size="13" font-color="#374151">filtered = {{ filtered }}</span>
+        </div>
+
+        <!-- Виртуальная таблица (10000 строк). Обёртка с @scroll: колесо над
+             внутренним скроллером доставляет Event::Scroll предкам. -->
+        <div direction="vertical" margin-bottom="8" aria-label="virtual-wrap" @scroll="on_scroll">
+            <table source="users" mode="virtual" columns="id,name,city,amount" row-height="32" height="300" buffer="3" />
+        </div>
+
+        <!-- Таблица по страницам (page-size 20) -->
+        <div direction="vertical" margin-bottom="8" aria-label="pages-wrap">
+            <table source="users2" mode="pages" columns="id,name,city,amount" row-height="32" height="300" buffer="3" page-size="20" />
+        </div>
+
+        <!-- Бесконечный список (начальные 50 элементов) -->
+        <div direction="vertical" margin-bottom="8" aria-label="list-wrap">
+            <list source="feed" item-height="32" height="300" buffer="3" />
+        </div>
+
+        <!-- Статус-бар: значения, которые проверяет DevTools -->
+        <div aria-label="status-bar" font-size="13" font-color="#374151">
+            selected = {{ selected }} | clicks = {{ clicks }} | page = {{ page }} | list_loaded = {{ list_loaded }} | scroll_events = {{ scroll_events }}
+        </div>
+    </div>
+</window>
