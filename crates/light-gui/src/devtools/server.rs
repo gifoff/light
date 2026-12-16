@@ -478,9 +478,17 @@ mod tests {
 
     /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
     /// команды в UI-поток (завершение асинхронно).
+    ///
+    /// `send_command(Shutdown)` кладёт команду в глобальную `COMMAND_QUEUE`;
+    /// без drain она мусорит очередь для WHEEL-тестов, которые проверяют
+    /// точное содержимое между двумя `drain_commands` (гонка: 1-с окно
+    /// `recv_timeout`). Забираем лок и дренируем очередь.
     #[test]
     fn dispatch_shutdown_returns_ok() {
-        assert_eq!(dispatch_command("SHUTDOWN"), "ok");
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        let response = dispatch_command("SHUTDOWN");
+        drain_commands();
+        assert_eq!(response, "ok");
     }
 
     /// Очередь команд DevTools — глобальный мьютекс-канал: тесты, которые
