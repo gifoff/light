@@ -209,8 +209,11 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
    в `light-fw-ui`): заголовок, виртуализированный скроллер, пады сверху/снизу,
    пустое состояние, футер пагинации. Поиск — внешний `<text v-model>` +
    `:filter` (локально мгновенно, серверно — `watch` + `set_rows`).
+   Б-UI (выполнено): 12-колонковая сетка `column-spans`, слоты
+   `slot="header"`/`slot="footer"`, `pagination="header|footer|none"`,
+   встроенная тема.
 4. **Пример и E2E**: `examples/data-table` (10 000 строк, фильтр, клик по
-   строке, infinite-список), `scripts/e2e-data-table.ps1` (12 проверок),
+   строке, infinite-список), `scripts/e2e-data-table.ps1` (44 проверки),
    регресс `e2e-widgets` 73/73.
 5. **Метрики**: FPS / frame / click / diff / layout в DevTools snapshot и
    панель Web UI; новых TCP-команд нет.
