@@ -312,6 +312,15 @@ function Get-ByKey {
     return $null
 }
 
+# Is-InSubtree: есть ли в поддереве узла с ключом ParentKey узел с ключом
+# ChildKey (включая сам ParentKey).
+function Is-InSubtree {
+    param([object]$Tree, [string]$ParentKey, [string]$ChildKey)
+    $parent = Get-ByKey $Tree $ParentKey
+    if ($null -eq $parent) { return $false }
+    return ($null -ne (Get-ByKey $parent $ChildKey))
+}
+
 # Shot: делает скриншот в $out/<Name>.png и проверяет размер > 10 КБ.
 function Shot {
     param([string]$Name, [string]$Description = "")
@@ -665,6 +674,99 @@ try {
                 Record-Check "3.2" "first row=r0001" "tbl:users:row-r0001" $null $false
             }
 
+            # --- 11. B-UI-4: grid, slots and pagination placement ---
+            # Блок исполняется до скролла (check 5), поэтому row-r0001
+            # отрисована и лежит наверху скроллера.
+            $rawLayout = Invoke-Dt "layout" @() "layout"
+            $layout = $null
+            if ($rawLayout) { try { $layout = ConvertFrom-Json $rawLayout } catch { } }
+
+            # --- 11.1. grid: header cells and row-r0001 cells align by x and w ---
+            $ok = $true
+            $detail = ""
+            if ($null -eq $layout) {
+                $ok = $false
+                $detail = "layout not found"
+            } else {
+                for ($i = 0; $i -lt 4; $i++) {
+                    $hc = Get-ByKey $layout "tbl:users:header:c$i"
+                    $rc = Get-ByKey $layout "tbl:users:row-r0001:c$i"
+                    if ($null -eq $hc -or $null -eq $rc) {
+                        $ok = $false
+                        $detail = "cell c$i not found in layout"
+                        break
+                    }
+                    $dx = [math]::Abs([double]$hc.x - [double]$rc.x)
+                    $dw = [math]::Abs([double]$hc.w - [double]$rc.w)
+                    if ($dx -gt 0.5 -or $dw -gt 0.5) {
+                        $ok = $false
+                        $detail = "c$i" + ": dx=" + $dx + " dw=" + $dw
+                        break
+                    }
+                }
+                if ($ok) {
+                    $detail = "c0..c3 aligned (dx<=0.5, dw<=0.5)"
+                }
+            }
+            Record-Check "11.1" "grid: header/row-r0001 c0..c3 x+w match (±0.5)" $true $detail $ok
+
+            # --- 11.2. grid: w(c1)/w(c0) == 2.0 (column-spans 2,4,4,2) ---
+            $ok = $false
+            $detail = ""
+            if ($null -ne $layout) {
+                $hc0 = Get-ByKey $layout "tbl:users:header:c0"
+                $hc1 = Get-ByKey $layout "tbl:users:header:c1"
+                if ($null -ne $hc0 -and $null -ne $hc1 -and [double]$hc0.w -gt 0) {
+                    $ratio = [double]$hc1.w / [double]$hc0.w
+                    $ok = ([math]::Abs($ratio - 2.0)) -le 0.02
+                    $detail = "w(c0)=" + $hc0.w + " w(c1)=" + $hc1.w + " ratio=" + $ratio
+                } else {
+                    $detail = "cells c0/c1 not found"
+                }
+            } else {
+                $detail = "layout not found"
+            }
+            Record-Check "11.2" "grid: w(c1)/w(c0) == 2.0 (±0.02)" $true $detail $ok
+
+            # --- 11.3. field-query (query input) inside tbl:users:header subtree ---
+            $qkey = Get-Key "field-query"
+            $ok = $false
+            $detail = ""
+            if ($qkey) {
+                $tree = Get-Tree
+                $ok = Is-InSubtree $tree "tbl:users:header" $qkey
+                $detail = "key=" + $qkey
+            } else {
+                $detail = "field-query not found"
+            }
+            Record-Check "11.3" "field-query in tbl:users:header subtree" $true $detail $ok
+
+            # --- 11.4. footer-note inside tbl:users2:footer subtree ---
+            $fnkey = Get-Key "footer-note"
+            $ok = $false
+            $detail = ""
+            if ($fnkey) {
+                $tree = Get-Tree
+                $ok = Is-InSubtree $tree "tbl:users2:footer" $fnkey
+                $detail = "key=" + $fnkey
+            } else {
+                $detail = "footer-note not found"
+            }
+            Record-Check "11.4" "footer-note in tbl:users2:footer subtree" $true $detail $ok
+
+            # --- 11.5. tbl:users2:label (pagination) inside tbl:users2:header subtree ---
+            $tree = Get-Tree
+            $ok = Is-InSubtree $tree "tbl:users2:header" "tbl:users2:label"
+            $detail = "pagination=header"
+            Record-Check "11.5" "tbl:users2:label in tbl:users2:header subtree" $true $detail $ok
+
+            # --- 11.6. tbl:users:body exists ---
+            $body = Get-ByKey $tree "tbl:users:body"
+            Check "11.6" "tbl:users:body exists" $true ($null -ne $body)
+
+            # --- 11.7. screenshot: header/footer slots with pagination in header ---
+            Shot "06-header-footer-slot" "header slot (query/filtered) + footer slot (footer-note) + pagination in header"
+
             # --- 4. click row r0003 -> selected=r0003, clicks=1 ---
             $raw = Invoke-Dt "click" @("--key", "tbl:users:row-r0003") "click-row-r0003"
             Start-Sleep -Milliseconds 300
@@ -703,18 +805,21 @@ try {
             Check "7.4" "users2 does not contain row-r0001" $true (-not $hasR0001)
 
             # --- 7.5. page 2: row r0021 is inside the scroller viewport ---
+            # Rectangles are taken dynamically from `tbl:users2:scroller-p-1`
+            # (the header height depends on the position of the pagination).
             $rawLayout = Invoke-Dt "layout" @() "layout"
             $layout = $null
             if ($rawLayout) { try { $layout = ConvertFrom-Json $rawLayout } catch { } }
             $row = Get-ByKey $layout "tbl:users2:row-r0021"
-            if ($null -ne $row) {
-                $ok = ($row.y -ge 472) -and (([double]$row.y + 32) -le 772)
-                $detail = "y=" + $row.y
+            $scroller = Get-ByKey $layout "tbl:users2:scroller-p-1"
+            if ($null -ne $row -and $null -ne $scroller) {
+                $ok = ($row.y -ge $scroller.y) -and (([double]$row.y + 32) -le ($scroller.y + $scroller.h))
+                $detail = "row y=" + $row.y + " scroller y=" + $scroller.y + " h=" + $scroller.h
             } else {
                 $ok = $false
-                $detail = "node not found in layout"
+                $detail = "row=" + ([string]$row) + " scroller=" + ([string]$scroller)
             }
-            Record-Check "7.5" "row r0021 in scroller (y >= 472, y+32 <= 772)" $true $detail $ok
+            Record-Check "7.5" "row r0021 in scroller-p-1 viewport" $true $detail $ok
 
             # --- 7.6. scroller key carries the page number ---
             $scrollerKey = Get-ByKey $tree "tbl:users2:scroller-p-1"

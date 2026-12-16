@@ -5,21 +5,22 @@
 
     <div direction="vertical" padding="12">
 
-        <!-- Поиск: v-model + watch фильтруют таблицу users -->
-        <div direction="horizontal" align-items="center" margin-bottom="8">
-            <text v-model="query" placeholder="Поиск (например: city-07)" aria-label="field-query" width="260" margin="6" />
-            <span aria-label="filtered-count" font-size="13" font-color="#374151">filtered = {{ filtered }}</span>
-        </div>
-
-        <!-- Виртуальная таблица (10000 строк). Обёртка с @scroll: колесо над
-             внутренним скроллером доставляет Event::Scroll предкам. -->
+        <!-- Виртуальная таблица (10000 строк). Поле поиска в header-слоте:
+             v-model + watch фильтруют таблицу users. Обёртка с @scroll:
+             колесо над внутренним скроллером доставляет Event::Scroll предкам. -->
         <div direction="vertical" margin-bottom="8" aria-label="virtual-wrap" @scroll="on_scroll">
-            <table source="users" mode="virtual" columns="id,name,city,amount" row-height="32" height="300" buffer="3" />
+            <table source="users" mode="virtual" columns="id,name,city,amount" column-spans="2,4,4,2" row-height="32" height="300" buffer="3">
+                <text slot="header" v-model="query" placeholder="Поиск (например: city-07)" aria-label="field-query" width="260" margin="6" />
+                <span slot="header" aria-label="filtered-count" font-size="13" font-color="#374151">filtered = {{ filtered }}</span>
+            </table>
         </div>
 
-        <!-- Таблица по страницам (page-size 20) -->
+        <!-- Таблица по страницам (page-size 20). Пагинация в header-слоте,
+             в footer-слоте — примечание. -->
         <div direction="vertical" margin-bottom="8" aria-label="pages-wrap">
-            <table source="users2" mode="pages" columns="id,name,city,amount" row-height="32" height="300" buffer="3" page-size="20" />
+            <table source="users2" mode="pages" columns="id,name,city,amount" column-spans="2,4,4,2" row-height="32" height="300" buffer="3" page-size="20" pagination="header">
+                <span slot="footer" aria-label="footer-note">footer-слот</span>
+            </table>
         </div>
 
         <!-- Бесконечный список (начальные 50 элементов) -->
