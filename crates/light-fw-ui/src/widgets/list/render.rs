@@ -18,7 +18,7 @@
 //! строка всегда даёт один и тот же указатель, поэтому ключи стабильны между
 //! рендерами (важно для diff и для адресации в DevTools).
 
-use light_fw_core::vdom::{NodeKind, Overflow, Size, VElement, intern_key};
+use light_fw_core::vdom::{Align, Edges, NodeKind, Overflow, Size, VElement, intern_key};
 
 use super::super::data::ListHandle;
 use super::super::data::math::VirtualWindow;
@@ -40,7 +40,8 @@ pub(super) fn build(handle: &ListHandle, config: &ListConfig) -> VElement {
 
 /// Скроллер: верхний спейсер + видимые элементы + нижний спейсер.
 ///
-/// При пустом списке вместо спейсеров и элементов рисуется текст «Нет данных».
+/// При пустом списке вместо спейсеров и элементов рисуется пустое состояние
+/// (см. `empty_state`).
 fn scroller(handle: &ListHandle, config: &ListConfig, total: usize, offset: f32) -> VElement {
     let key = intern_key(&format!("lst:{}:scroller", handle.source()));
     let mut scroller = VElement::container(key, NodeKind::Column, Vec::new());
@@ -49,13 +50,7 @@ fn scroller(handle: &ListHandle, config: &ListConfig, total: usize, offset: f32)
     scroller.style.overflow_y = Overflow::Auto;
 
     if total == 0 {
-        let empty = VElement::leaf(
-            intern_key(&format!("lst:{}:empty", handle.source())),
-            NodeKind::Text {
-                content: "Нет данных".to_string(),
-            },
-        );
-        scroller.children.push(empty);
+        scroller.children.push(empty_state(handle));
         return scroller;
     }
 
@@ -115,4 +110,26 @@ fn render_item(handle: &ListHandle, item: &dyn ListItem, item_height: f32) -> VE
     );
     item_el.style.height = Size::Px(item_height);
     item_el
+}
+
+/// Пустое состояние: `Column` `lst:<source>:empty` (ширина 100%, padding 16,
+/// по центру) с текстом `lst:<source>:empty:text` «Нет данных».
+fn empty_state(handle: &ListHandle) -> VElement {
+    let mut empty = VElement::container(
+        intern_key(&format!("lst:{}:empty", handle.source())),
+        NodeKind::Column,
+        Vec::new(),
+    );
+    empty.style.width = Size::Percent(100.0);
+    empty.style.padding = Edges::all(16.0);
+    empty.style.align_items = Align::Center;
+    let mut text = VElement::leaf(
+        intern_key(&format!("lst:{}:empty:text", handle.source())),
+        NodeKind::Text {
+            content: "Нет данных".to_string(),
+        },
+    );
+    text.style.font_color = Some(0x64748BFF);
+    empty.children.push(text);
+    empty
 }

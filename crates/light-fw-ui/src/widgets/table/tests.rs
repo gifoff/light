@@ -5,7 +5,7 @@ use super::super::data::model::{Row, TextRow};
 use super::*;
 use light_fw_core::layout::{Layout, TextMetrics};
 use light_fw_core::plugins::lookup;
-use light_fw_core::vdom::{Overflow, ScrollInfo};
+use light_fw_core::vdom::{Align, Edges, Overflow, ScrollInfo};
 
 /// Создаёт handle с `n` строками (id `r0000`.., 2 клетки).
 fn make_handle(source: &str, n: usize) -> Rc<TableHandle> {
@@ -32,9 +32,55 @@ fn render_with(rows: usize, attrs: &[(&'static str, &str)]) -> VElement {
     t.render(&raw, &[])
 }
 
-/// Собирает скроллер из корня (второй ребёнок: заголовок опущен).
+/// Рендерит `<table source="t-test">` с `rows` строками, атрибутами и
+/// детьми (слотами), возвращает корень.
+fn render_with_children(
+    rows: usize,
+    attrs: &[(&'static str, &str)],
+    children: &[VElement],
+) -> VElement {
+    // Сильная ссылка на handle должна жить во время render: реестр хранит
+    // только `Weak`.
+    let _handle = make_handle("t-test", rows);
+    let mut raw: Vec<(&'static str, String)> = vec![("source", "t-test".to_string())];
+    raw.extend(attrs.iter().map(|(k, v)| (*k, (*v).to_string())));
+    let t = Table::new();
+    t.render(&raw, children)
+}
+
+/// Строит ребёнка-слот: `Column`-контейнер с ключом, атрибутами и
+/// текстовым ребёнком (эмулирует `<div>`/`<span>` в шаблоне).
+fn make_slot_child(key: &str, attrs: &[(&'static str, &str)], text: &str) -> VElement {
+    let mut el = VElement::container(intern_key(key), NodeKind::Column, Vec::new());
+    for (name, value) in attrs {
+        el.attrs.push((intern_key(name), value.to_string()));
+    }
+    el.children.push(VElement::leaf(
+        intern_key(&format!("{key}:text")),
+        NodeKind::Text {
+            content: text.to_string(),
+        },
+    ));
+    el
+}
+
+/// Рекурсивно ищет узел по ключу в дереве.
+fn find_key<'a>(root: &'a VElement, key: &str) -> Option<&'a VElement> {
+    if root.key == key {
+        return Some(root);
+    }
+    root.children.iter().find_map(|c| find_key(c, key))
+}
+
+/// Собирает скроллер из `body`-колонки (body всегда рисуется, скроллер —
+/// её ребёнок).
 fn scroller_of(root: &VElement) -> &VElement {
-    root.children
+    let body = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":body"))
+        .expect("body-колонка найдена");
+    body.children
         .iter()
         .find(|c| c.key.contains("scroller"))
         .expect("скроллер найден")
@@ -82,13 +128,33 @@ fn virtual_mode_renders_subset() {
     assert!(scroller.children.iter().any(|c| c.key.contains("bottom")));
 }
 
-/// Пустой список: скроллер содержит «Нет данных».
+/// Пустой список: скроллер содержит `Column` `:empty` (ширина 100%,
+/// padding 16, по центру) с текстом `:empty:text` «Нет данных».
 #[test]
 fn empty_state() {
     let root = render_with(0, &[]);
     let scroller = scroller_of(&root);
     assert_eq!(scroller.children.len(), 1);
-    assert_eq!(scroller.children[0].content(), Some("Нет данных"));
+    let empty = &scroller.children[0];
+    assert!(empty.key.contains(":empty"));
+    assert_eq!(empty.style.width, Size::Percent(100.0));
+    assert_eq!(empty.style.padding, Edges::all(16.0));
+    assert_eq!(empty.style.align_items, Align::Center);
+    assert_eq!(empty.children.len(), 1);
+    assert_eq!(empty.children[0].content(), Some("Нет данных"));
+    assert_eq!(empty.children[0].style.font_color, Some(0x64748BFF));
+}
+
+/// Пустой список в режиме `pages`: то же пустое состояние в скроллере.
+#[test]
+fn empty_state_pages() {
+    let root = render_with(0, &[("mode", "pages")]);
+    let scroller = scroller_of(&root);
+    assert_eq!(scroller.children.len(), 1);
+    let empty = &scroller.children[0];
+    assert!(empty.key.contains(":empty"));
+    assert_eq!(empty.children.len(), 1);
+    assert_eq!(empty.children[0].content(), Some("Нет данных"));
 }
 
 /// Режим `pages`: рисуется футер с «Стр. 1 из N» и кнопками.
@@ -100,14 +166,20 @@ fn pages_mode_footer() {
         .iter()
         .find(|c| c.key.contains("footer"))
         .expect("футер найден");
-    let label = footer
+    // Пагинация — `Row` `:pagination` внутри футера; лэйбл и кнопки — в ней.
+    let pagination = footer
+        .children
+        .iter()
+        .find(|c| c.key.contains("pagination"))
+        .expect("строка пагинации найдена");
+    let label = pagination
         .children
         .iter()
         .find(|c| c.key.contains("label"))
         .expect("футер-лэйбл найден");
     assert_eq!(label.content(), Some("Стр. 1 из 5"));
-    assert!(footer.children.iter().any(|c| c.key.contains(":next")));
-    assert!(footer.children.iter().any(|c| c.key.contains(":prev")));
+    assert!(pagination.children.iter().any(|c| c.key.contains(":next")));
+    assert!(pagination.children.iter().any(|c| c.key.contains(":prev")));
 }
 
 /// Режим `pages`: отрисовываются только строки текущей страницы, без
@@ -201,13 +273,18 @@ fn pages_mode_footer_empty() {
         .iter()
         .find(|c| c.key.contains("footer"))
         .expect("футер найден");
-    let label = footer
+    let pagination = footer
+        .children
+        .iter()
+        .find(|c| c.key.contains("pagination"))
+        .expect("строка пагинации найдена");
+    let label = pagination
         .children
         .iter()
         .find(|c| c.key.contains("label"))
         .expect("футер-лэйбл найден");
     assert_eq!(label.content(), Some("Стр. 0 из 0"));
-    let buttons: Vec<_> = footer
+    let buttons: Vec<_> = pagination
         .children
         .iter()
         .filter(|c| c.key.contains(":next") || c.key.contains(":prev"))
@@ -397,7 +474,12 @@ fn zero_page_size_is_safe() {
         .iter()
         .find(|c| c.key.contains("footer"))
         .expect("футер найден");
-    let label = footer
+    let pagination = footer
+        .children
+        .iter()
+        .find(|c| c.key.contains("pagination"))
+        .expect("строка пагинации найдена");
+    let label = pagination
         .children
         .iter()
         .find(|c| c.key.contains("label"))
@@ -637,4 +719,183 @@ fn column_spans_default_equal_weights() {
     );
     let r0 = layout.rect_of("tbl:t-test:row-r0000:c0").unwrap();
     assert!((c0.x - r0.x).abs() <= 0.5 && (c0.w - r0.w).abs() <= 0.5);
+}
+
+/// B-UI-2: слоты — только прямые дети `<table>` с `slot="header"`/
+/// `slot="footer"`; неизвестные слоты и дети без слота не рендерятся.
+/// Дети слотов клонируются: ключи и атрибуты сохраняются.
+#[test]
+fn slots_header_footer() {
+    let header_slot = make_slot_child(
+        "slot-header",
+        &[("slot", "header"), ("aria-label", "slot-h")],
+        "header-slot",
+    );
+    let footer_slot = make_slot_child(
+        "slot-footer",
+        &[("slot", "footer"), ("aria-label", "slot-f")],
+        "footer-slot",
+    );
+    let no_slot = make_slot_child("no-slot", &[], "no-slot");
+    let unknown_slot = make_slot_child("unknown-slot", &[("slot", "body")], "unknown-slot");
+
+    let root = render_with_children(
+        1,
+        &[("columns", "id,name")],
+        &[header_slot, footer_slot, no_slot, unknown_slot],
+    );
+
+    // Заголовок: слотовые дети ДО header-row, ключи и атрибуты сохранены.
+    let header = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":header"))
+        .expect("заголовок найден");
+    assert_eq!(header.children.len(), 2, "слот-дети + header-row");
+    assert_eq!(header.children[0].key, "slot-header");
+    assert_eq!(header.children[0].attr("aria-label"), Some("slot-h"));
+    assert!(header.children[1].key.contains("header-row"));
+
+    // Футер (режим virtual — без пагинации): только слотовые дети.
+    let footer = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":footer"))
+        .expect("футер найден");
+    assert_eq!(footer.children.len(), 1);
+    assert_eq!(footer.children[0].key, "slot-footer");
+    assert_eq!(footer.children[0].attr("aria-label"), Some("slot-f"));
+
+    // Дети без слота и с неизвестным слотом не отрисованы.
+    assert!(find_key(&root, "no-slot").is_none());
+    assert!(find_key(&root, "unknown-slot").is_none());
+}
+
+/// B-UI-2: `pagination="header"` — строка пагинации внутри заголовка
+/// (после header-row), футера нет.
+#[test]
+fn pagination_header() {
+    let root = render_with(
+        100,
+        &[
+            ("mode", "pages"),
+            ("pagination", "header"),
+            ("columns", "id,name"),
+        ],
+    );
+    let header = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":header"))
+        .expect("заголовок найден");
+    // Порядок: header-row, затем пагинация.
+    assert!(header.children.iter().any(|c| c.key.contains("header-row")));
+    let pagination = header
+        .children
+        .iter()
+        .find(|c| c.key.contains("pagination"))
+        .expect("пагинация в заголовке найдена");
+    let label = pagination
+        .children
+        .iter()
+        .find(|c| c.key.contains("label"))
+        .expect("лэйбл найден");
+    assert_eq!(label.content(), Some("Стр. 1 из 5"));
+    assert!(root.children.iter().all(|c| !c.key.contains(":footer")));
+}
+
+/// B-UI-2: `pagination="none"` — строки пагинации нет вовсе, футера нет.
+#[test]
+fn pagination_none() {
+    let root = render_with(100, &[("mode", "pages"), ("pagination", "none")]);
+    assert!(root.children.iter().all(|c| !c.key.contains("pagination")));
+    assert!(root.children.iter().all(|c| !c.key.contains(":footer")));
+    // body всегда рисуется.
+    assert!(root.children.iter().any(|c| c.key.contains(":body")));
+}
+
+/// B-UI-2: неизвестное значение `pagination` — дефолт `footer`.
+#[test]
+fn pagination_unknown_defaults_to_footer() {
+    let root = render_with(100, &[("mode", "pages"), ("pagination", "bogus")]);
+    let footer = root
+        .children
+        .iter()
+        .find(|c| c.key.contains("footer"))
+        .expect("футер найден");
+    assert!(footer.children.iter().any(|c| c.key.contains("pagination")));
+}
+
+/// B-UI-2: видимость контейнеров: header — если columns, header-слот или
+/// пагинация в заголовке; footer — если footer-слот или пагинация в футере;
+/// body — всегда.
+#[test]
+fn container_visibility() {
+    // Без columns/слотов в режиме virtual: ни заголовка, ни футера; body есть.
+    let root = render_with(5, &[]);
+    assert!(root.children.iter().all(|c| !c.key.contains(":header")));
+    assert!(root.children.iter().all(|c| !c.key.contains(":footer")));
+    assert!(root.children.iter().any(|c| c.key.contains(":body")));
+
+    // Только header-слот: заголовок есть, header-row нет, футера нет.
+    let root = render_with_children(
+        5,
+        &[],
+        &[make_slot_child("slot-h", &[("slot", "header")], "h")],
+    );
+    let header = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":header"))
+        .expect("заголовок найден");
+    assert!(
+        header
+            .children
+            .iter()
+            .all(|c| !c.key.contains("header-row"))
+    );
+    assert!(root.children.iter().all(|c| !c.key.contains(":footer")));
+
+    // Только footer-слот: футер есть, пагинации нет, заголовка нет.
+    let root = render_with_children(
+        5,
+        &[],
+        &[make_slot_child("slot-f", &[("slot", "footer")], "f")],
+    );
+    let footer = root
+        .children
+        .iter()
+        .find(|c| c.key.contains(":footer"))
+        .expect("футер найден");
+    assert!(
+        footer
+            .children
+            .iter()
+            .all(|c| !c.key.contains("pagination"))
+    );
+    assert!(root.children.iter().all(|c| !c.key.contains(":header")));
+}
+
+/// B-UI-2: `on_event` игнорирует цели, которые не строки и не prev/next
+/// (например, дети слотов).
+#[test]
+fn on_event_ignores_slot_targets() {
+    let handle = make_handle("t-test", 5);
+    let clicked = Rc::new(RefCell::new(String::new()));
+    let cb = clicked.clone();
+    handle.set_on_row_click(move |id| cb.borrow_mut().push_str(id));
+    let raw: Vec<(&'static str, String)> = vec![("source", "t-test".to_string())];
+    let mut t = Table::new();
+    t.render(
+        &raw,
+        &[make_slot_child("slot-h", &[("slot", "header")], "h")],
+    );
+    let redraw = || {};
+    let mut ctx = EventCtx::with_target(&redraw, "slot-h");
+    t.on_event(&Event::Click, &mut ctx);
+    assert_eq!(
+        *clicked.borrow(),
+        "",
+        "клик по слотовому ребёнку не вызывает колбэк"
+    );
 }

@@ -187,7 +187,7 @@ mod tests {
     use super::super::data::model::TextItem;
     use super::*;
     use light_fw_core::plugins::lookup;
-    use light_fw_core::vdom::{Overflow, ScrollInfo};
+    use light_fw_core::vdom::{Align, Edges, Overflow, ScrollInfo};
 
     /// Создаёт handle с `n` элементами (id `i0000`.., текст `item <i>`).
     fn make_handle(source: &str, n: usize) -> Rc<ListHandle> {
@@ -261,13 +261,21 @@ mod tests {
         assert!(scroller.children.iter().any(|c| c.key.contains("bottom")));
     }
 
-    /// Пустой список: скроллер содержит «Нет данных».
+    /// Пустой список: скроллер содержит `Column` `:empty` (ширина 100%,
+    /// padding 16, по центру) с текстом `:empty:text` «Нет данных».
     #[test]
     fn empty_state() {
         let root = render_with(0, &[]);
         let scroller = scroller_of(&root);
         assert_eq!(scroller.children.len(), 1);
-        assert_eq!(scroller.children[0].content(), Some("Нет данных"));
+        let empty = &scroller.children[0];
+        assert!(empty.key.contains(":empty"));
+        assert_eq!(empty.style.width, Size::Percent(100.0));
+        assert_eq!(empty.style.padding, Edges::all(16.0));
+        assert_eq!(empty.style.align_items, Align::Center);
+        assert_eq!(empty.children.len(), 1);
+        assert_eq!(empty.children[0].content(), Some("Нет данных"));
+        assert_eq!(empty.children[0].style.font_color, Some(0x64748BFF));
     }
 
     /// Атрибуты размеров: `item-height`/`height`/`buffer`.

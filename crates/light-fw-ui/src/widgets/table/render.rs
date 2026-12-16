@@ -4,25 +4,36 @@
 //!
 //! ```text
 //! root (Column)
-//! ├─ header (Column) — если заданы `columns`
-//! │  └─ header-row (Row) — одна `Text`-клетка на каждый заголовок
-//! ├─ scroller (Column, overflow-y=auto, высота = `height`)
-//! │  ├─ top spacer (Column, высота = верхний спейсер)
-//! │  ├─ row (Row, высота = `row-height`)  × (render_start..render_end)
-//! │  │  └─ cell (Text)  × N
-//! │  └─ bottom spacer (Column, высота = нижний спейсер)
-//! └─ footer (Row) — если режим `pages`
+//! ├─ header (Column) — если заданы `columns`, есть header-слот или
+//! │  `pagination="header"` (режим `pages`)
+//! │  ├─ дети header-слота (`slot="header"`)
+//! │  ├─ header-row (Row) — одна `Text`-клетка на каждый заголовок
+//! │  └─ pagination (Row) — если `pages` и `pagination="header"`
+//! ├─ body (Column) — всегда
+//! │  └─ scroller (Column, overflow-y=auto, высота = `height`)
+//! │     ├─ top spacer (Column, высота = верхний спейсер)
+//! │     ├─ row (Row, высота = `row-height`)  × (render_start..render_end)
+//! │     │  └─ cell (Text)  × N
+//! │     └─ bottom spacer (Column, высота = нижний спейсер)
+//! └─ footer (Column) — если есть footer-слот или `pagination="footer"`
+//!    ├─ pagination (Row) — если `pages` и `pagination="footer"`
+//!    └─ дети footer-слота (`slot="footer"`)
 //! ```
 //!
 //! Ключи (используются для доставки событий в `on_event`):
 //! - заголовок — `tbl:<source>:header` (Column), заголовочная строка —
 //!   `tbl:<source>:header-row` (Row);
+//! - body — `tbl:<source>:body` (Column);
 //! - скроллер — `tbl:<source>:scroller` (режимы `virtual`/`infinite`);
 //!   в режиме `pages` — `tbl:<source>:scroller-p-<page>` (номер страницы
 //!   — часть идентичности узла);
 //! - строка — `tbl:<source>:row-<id>`;
 //! - клетка — `tbl:<source>:row-<id>:c<i>`;
-//! - кнопки футера — `tbl:<source>:prev` / `tbl:<source>:next`.
+//! - пагинация — `tbl:<source>:pagination` (Row), лэйбл —
+//!   `tbl:<source>:label`;
+//! - кнопки пагинации — `tbl:<source>:prev` / `tbl:<source>:next`;
+//! - пустое состояние — `tbl:<source>:empty` (Column) и
+//!   `tbl:<source>:empty:text` (Text).
 //!
 //! Клетки (и заголовок, и строки) выстраиваются по 12-колонковой сетке:
 //! ширина — 0, `flex-grow` — вес из атрибута `column-spans` (по умолчанию 1),
@@ -39,13 +50,24 @@ use light_fw_core::vdom::{
 use super::super::data::math::VirtualWindow;
 use super::super::data::model::Row;
 use super::super::data::{TableConfig, TableHandle, TableMode};
+use super::Pagination;
 
 /// Строит дерево `<table>` для handle с колонками `columns`.
 ///
 /// `columns` — заголовки колонок (из атрибута `columns`); если пусто —
 /// заголовок не рисуется. `spans` — веса колонок по 12-колонковой сетке (из
 /// атрибута `column-spans`, равные единицы при отсутствии/мусоре).
-pub(super) fn build(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VElement {
+/// `header_slot`/`footer_slot` — дети `<table>` с `slot="header"`/
+/// `slot="footer"`; `pagination` — позиция пагинации (атрибут
+/// `pagination`).
+pub(super) fn build(
+    handle: &TableHandle,
+    columns: &[String],
+    spans: &[f32],
+    header_slot: &[VElement],
+    footer_slot: &[VElement],
+    pagination: Pagination,
+) -> VElement {
     let config = handle.config();
     let total = handle.len();
     let offset = handle.scroll_offset();
@@ -54,19 +76,40 @@ pub(super) fn build(handle: &TableHandle, columns: &[String], spans: &[f32]) -> 
     let mut root = root;
     root.style.width = Size::Percent(100.0);
 
-    // Заголовок (если заданы колонки).
-    if !columns.is_empty() {
-        root.children.push(header(handle, columns, spans));
+    // Заголовок: если заданы колонки, есть header-слот или пагинация в
+    // заголовке.
+    let header_visible = !columns.is_empty()
+        || !header_slot.is_empty()
+        || (config.mode == TableMode::Pages && pagination == Pagination::Header);
+    if header_visible {
+        root.children.push(header(
+            handle,
+            columns,
+            spans,
+            header_slot,
+            &config,
+            pagination,
+        ));
     }
 
-    // Виртуализируемый скроллер (всегда рисуется; при пустом списке —
-    // пустое состояние внутри).
-    root.children
+    // Body: всегда рисуется; внутри — виртуализируемый скроллер (при пустом
+    // списке — пустое состояние внутри скроллера).
+    let mut body = VElement::container(
+        intern_key(&format!("tbl:{}:body", handle.source())),
+        NodeKind::Column,
+        Vec::new(),
+    );
+    body.style.width = Size::Percent(100.0);
+    body.children
         .push(scroller(handle, &config, total, offset, spans));
+    root.children.push(body);
 
-    // Футер пагинации (только в режиме `pages`).
-    if config.mode == TableMode::Pages {
-        root.children.push(footer(handle, &config));
+    // Футер: если есть footer-слот или пагинация в футере.
+    let footer_visible = !footer_slot.is_empty()
+        || (config.mode == TableMode::Pages && pagination == Pagination::Footer);
+    if footer_visible {
+        root.children
+            .push(footer(handle, &config, footer_slot, pagination));
     }
 
     root
@@ -76,13 +119,31 @@ pub(super) fn build(handle: &TableHandle, columns: &[String], spans: &[f32]) -> 
 /// (`header-row`, `Row`) — одна `Text`-клетка на каждый заголовок.
 ///
 /// `Column` нужен, чтобы ключ заголовка оставался контейнером: слоты и
-/// пагинация (если они перенесены в заголовок) добавляются в него, а сама
-/// строка получает отдельный ключ `tbl:<source>:header-row`.
-fn header(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VElement {
+/// пагинация (если она в заголовке) добавляются в него, а сама строка
+/// получает отдельный ключ `tbl:<source>:header-row`.
+fn header(
+    handle: &TableHandle,
+    columns: &[String],
+    spans: &[f32],
+    header_slot: &[VElement],
+    config: &TableConfig,
+    pagination: Pagination,
+) -> VElement {
     let key = intern_key(&format!("tbl:{}:header", handle.source()));
     let mut header_el = VElement::container(key, NodeKind::Column, Vec::new());
     header_el.style.width = Size::Percent(100.0);
-    header_el.children.push(header_row(handle, columns, spans));
+    // Дети header-слота — до заголовочной строки (ключи и атрибуты
+    // сохраняются при клонировании).
+    for child in header_slot {
+        header_el.children.push(child.clone());
+    }
+    if !columns.is_empty() {
+        header_el.children.push(header_row(handle, columns, spans));
+    }
+    // Пагинация в заголовке — после заголовочной строки.
+    if config.mode == TableMode::Pages && pagination == Pagination::Header {
+        header_el.children.push(pagination_row(handle, config));
+    }
     header_el
 }
 
@@ -126,7 +187,8 @@ fn apply_grid_style(cell: &mut VElement, spans: &[f32], index: usize, color: u32
 
 /// Скроллер: верхний спейсер + видимые строки + нижний спейсер.
 ///
-/// При пустом списке вместо спейсеров и строк рисуется текст «Нет данных».
+/// При пустом списке вместо спейсеров и строк рисуется пустое состояние
+/// (см. `empty_state`).
 fn scroller(
     handle: &TableHandle,
     config: &TableConfig,
@@ -146,13 +208,7 @@ fn scroller(
     scroller.style.overflow_y = Overflow::Auto;
 
     if total == 0 {
-        let empty = VElement::leaf(
-            intern_key(&format!("tbl:{}:empty", handle.source())),
-            NodeKind::Text {
-                content: "Нет данных".to_string(),
-            },
-        );
-        scroller.children.push(empty);
+        scroller.children.push(empty_state(handle));
         return scroller;
     }
 
@@ -220,13 +276,7 @@ fn scroller_pages(
     scroller.style.overflow_y = Overflow::Auto;
 
     if total == 0 {
-        let empty = VElement::leaf(
-            intern_key(&format!("tbl:{}:empty", handle.source())),
-            NodeKind::Text {
-                content: "Нет данных".to_string(),
-            },
-        );
-        scroller.children.push(empty);
+        scroller.children.push(empty_state(handle));
         return scroller;
     }
 
@@ -270,11 +320,34 @@ fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32, spans: &[f32
     row_el
 }
 
-/// Футер пагинации: «Стр. X из Y» + кнопки «Предыдущая» / «Следующая».
+/// Футер: `Column` (ключ `tbl:<source>:footer`).
+///
+/// Пагинация (если `pagination="footer"`) — до детей footer-слота; сами
+/// дети слота клонируются (ключи, атрибуты и обработчики сохраняются).
+fn footer(
+    handle: &TableHandle,
+    config: &TableConfig,
+    footer_slot: &[VElement],
+    pagination: Pagination,
+) -> VElement {
+    let key = intern_key(&format!("tbl:{}:footer", handle.source()));
+    let mut footer = VElement::container(key, NodeKind::Column, Vec::new());
+    footer.style.width = Size::Percent(100.0);
+    // Пагинация в футере — до детей слота.
+    if config.mode == TableMode::Pages && pagination == Pagination::Footer {
+        footer.children.push(pagination_row(handle, config));
+    }
+    for child in footer_slot {
+        footer.children.push(child.clone());
+    }
+    footer
+}
+
+/// Строка пагинации: «Стр. X из Y» + кнопки «Предыдущая» / «Следующая».
 ///
 /// Без строк — «Стр. 0 из 0»; кнопки заблокированы, если страниц одна или
 /// ноль.
-fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
+fn pagination_row(handle: &TableHandle, config: &TableConfig) -> VElement {
     let total = handle.len();
     // page_size >= 1 гарантируется `TableHandle::set_config`.
     let total_pages = total.div_ceil(config.page_size.max(1));
@@ -285,24 +358,44 @@ fn footer(handle: &TableHandle, config: &TableConfig) -> VElement {
         format!("Стр. {} из {}", page + 1, total_pages)
     };
 
-    let key = intern_key(&format!("tbl:{}:footer", handle.source()));
-    let mut footer = VElement::container(key, NodeKind::Row, Vec::new());
+    let key = intern_key(&format!("tbl:{}:pagination", handle.source()));
+    let mut row = VElement::container(key, NodeKind::Row, Vec::new());
 
     let label_el = VElement::leaf(
         intern_key(&format!("tbl:{}:label", handle.source())),
         NodeKind::Text { content: label },
     );
-    footer.children.push(label_el);
+    row.children.push(label_el);
 
     let disabled = total_pages <= 1;
-    footer
-        .children
+    row.children
         .push(button(handle, "prev", "Предыдущая", disabled));
-    footer
-        .children
+    row.children
         .push(button(handle, "next", "Следующая", disabled));
 
-    footer
+    row
+}
+
+/// Пустое состояние: `Column` `tbl:<source>:empty` (ширина 100%, padding 16,
+/// по центру) с текстом `tbl:<source>:empty:text` «Нет данных».
+fn empty_state(handle: &TableHandle) -> VElement {
+    let mut empty = VElement::container(
+        intern_key(&format!("tbl:{}:empty", handle.source())),
+        NodeKind::Column,
+        Vec::new(),
+    );
+    empty.style.width = Size::Percent(100.0);
+    empty.style.padding = Edges::all(16.0);
+    empty.style.align_items = Align::Center;
+    let mut text = VElement::leaf(
+        intern_key(&format!("tbl:{}:empty:text", handle.source())),
+        NodeKind::Text {
+            content: "Нет данных".to_string(),
+        },
+    );
+    text.style.font_color = Some(0x64748BFF);
+    empty.children.push(text);
+    empty
 }
 
 /// Кнопка футера: `Button`-контейнер с одной `Text`-подписью.

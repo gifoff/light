@@ -22,6 +22,7 @@
 //! | `page-size`  | строк на страницу (pages) | `20`                |
 //! | `columns`    | заголовки, через запятую  | (без заголовка)     |
 //! | `column-spans` | веса колонок по 12-колонковой сетке, через запятую | равные веса `1` |
+//! | `pagination` | позиция пагинации (pages) | `footer`            |
 //!
 //! Данные меняет приложение через методы handle (`set_rows` / `append_rows` /
 //! `set_page` / `sort`) — они вызывают колбэки и запрашивают перерисовку.
@@ -30,6 +31,11 @@
 //!   `infinite` вызывает `on_load_more` у дна;
 //! - `Click` → клик по строке (`on_row_click`) или навигация по страницам
 //!   (`on_page`) — по ключу целевого узла.
+//!
+//! Слоты: прямые дети `<table>` с `slot="header"`/`slot="footer"` добавляются
+//! в соответствующий контейнер (header-слот — до заголовочной строки,
+//! footer-слот — после пагинации); дети без слота и с неизвестным слотом не
+//! рендерятся.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -66,14 +72,23 @@ impl CustomElement for Table {
     }
 
     fn render(&self, attrs: &[(&'static str, String)], children: &[VElement]) -> VElement {
-        // children намеренно игнорируются: `<table>` строит поддерево по
-        // handle, найденному по `source` (см. doc модуля).
-        let _ = children;
+        // Слоты: только прямые дети `<table>` с `slot="header"`/`slot="footer"`.
+        // Дети без слота и с неизвестным слотом не рендерятся. Детей клонируем
+        // (ключи, атрибуты и обработчики сохраняются).
+        let (mut header_slot, mut footer_slot) = (Vec::new(), Vec::new());
+        for child in children {
+            match child.attr("slot") {
+                Some("header") => header_slot.push(child.clone()),
+                Some("footer") => footer_slot.push(child.clone()),
+                _ => {}
+            }
+        }
 
         // Дефолты виджета (применяются ВСЕГДА; явный атрибут перекрывает).
         let mut config = TableConfig::default();
         let mut columns: Vec<String> = Vec::new();
         let mut column_spans: Option<String> = None;
+        let mut pagination = Pagination::Footer;
         let mut source: Option<String> = None;
         for (name, val) in attrs {
             match *name {
@@ -91,6 +106,10 @@ impl CustomElement for Table {
                         .collect();
                 }
                 "column-spans" => column_spans = Some(val.clone()),
+                // Используется только в режиме `pages`; дефолт — `footer`.
+                // Не храним в конфиге: позиция пагинации нужна только при
+                // рендере (как `columns`/`column-spans`).
+                "pagination" => pagination = parse_pagination(val),
                 // Остальные атрибуты игнорируются.
                 _ => {}
             }
@@ -121,7 +140,14 @@ impl CustomElement for Table {
             // Конфигурация виджета записывается в handle: `on_event` читает её
             // через `handle.config()`.
             handle.set_config(config);
-            render::build(handle, &columns, &spans)
+            render::build(
+                handle,
+                &columns,
+                &spans,
+                &header_slot,
+                &footer_slot,
+                pagination,
+            )
         } else {
             // Нет handle (нет `source` или handle не зарегистрирован): рисуем
             // пустой контейнер, чтобы виджет не падал.
@@ -192,6 +218,26 @@ fn parse_mode(value: &str) -> TableMode {
         "pages" => TableMode::Pages,
         "infinite" => TableMode::Infinite,
         _ => TableMode::Virtual,
+    }
+}
+
+/// Позиция пагинации (атрибут `pagination`, режим `pages`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pagination {
+    /// В заголовке (`pagination="header"`).
+    Header,
+    /// В футере (`pagination="footer"`) — дефолт.
+    Footer,
+    /// Не рисуется (`pagination="none"`).
+    None,
+}
+
+/// Парсит `pagination` (`header`/`footer`/`none`); неизвестное → `footer`.
+fn parse_pagination(value: &str) -> Pagination {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "header" => Pagination::Header,
+        "none" => Pagination::None,
+        _ => Pagination::Footer,
     }
 }
 
