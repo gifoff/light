@@ -21,6 +21,7 @@
 //! | `buffer`     | буфер (строки)            | `3`                 |
 //! | `page-size`  | строк на страницу (pages) | `20`                |
 //! | `columns`    | заголовки, через запятую  | (без заголовка)     |
+//! | `column-spans` | веса колонок по 12-колонковой сетке, через запятую | равные веса `1` |
 //!
 //! Данные меняет приложение через методы handle (`set_rows` / `append_rows` /
 //! `set_page` / `sort`) — они вызывают колбэки и запрашивают перерисовку.
@@ -72,6 +73,7 @@ impl CustomElement for Table {
         // Дефолты виджета (применяются ВСЕГДА; явный атрибут перекрывает).
         let mut config = TableConfig::default();
         let mut columns: Vec<String> = Vec::new();
+        let mut column_spans: Option<String> = None;
         let mut source: Option<String> = None;
         for (name, val) in attrs {
             match *name {
@@ -88,10 +90,17 @@ impl CustomElement for Table {
                         .filter(|s| !s.is_empty())
                         .collect();
                 }
+                "column-spans" => column_spans = Some(val.clone()),
                 // Остальные атрибуты игнорируются.
                 _ => {}
             }
         }
+        // Веса колонок вычисляем после парсинга `columns`: порядок атрибутов
+        // в шаблоне может быть любым.
+        let spans = column_spans
+            .as_deref()
+            .map(|v| parse_column_spans(v, columns.len()))
+            .unwrap_or_else(|| vec![1.0; columns.len()]);
         // Защита от нулевых/отрицательных размеров (деление на ноль в
         // виртуализации).
         if config.row_height <= 0.0 {
@@ -112,7 +121,7 @@ impl CustomElement for Table {
             // Конфигурация виджета записывается в handle: `on_event` читает её
             // через `handle.config()`.
             handle.set_config(config);
-            render::build(handle, &columns)
+            render::build(handle, &columns, &spans)
         } else {
             // Нет handle (нет `source` или handle не зарегистрирован): рисуем
             // пустой контейнер, чтобы виджет не падал.
@@ -198,6 +207,27 @@ fn parse_f32(value: &str) -> Option<f32> {
 /// Парсит целое в `usize` (`"3"` → `Some(3)`).
 fn parse_usize(value: &str) -> Option<usize> {
     value.trim().parse::<usize>().ok()
+}
+
+/// Парсит `column-spans` (`"2,4,4,2"` — веса колонок по 12-колонковой сетке).
+///
+/// Требует ровно `column_count` положительных целых; при несовпадении
+/// количества, «мусоре» или нулях — равные веса `1` (сумма весов не обязана
+/// равняться 12 — веса нормализуются раскладкой).
+fn parse_column_spans(value: &str, column_count: usize) -> Vec<f32> {
+    if column_count == 0 {
+        return Vec::new();
+    }
+    let parts: Option<Vec<usize>> = value
+        .split(',')
+        .map(|p| p.trim().parse::<usize>().ok())
+        .collect();
+    match parts {
+        Some(parts) if parts.len() == column_count && parts.iter().all(|p| *p > 0) => {
+            parts.into_iter().map(|p| p as f32).collect()
+        }
+        _ => vec![1.0; column_count],
+    }
 }
 
 #[cfg(test)]

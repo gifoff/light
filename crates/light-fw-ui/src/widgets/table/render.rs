@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! root (Column)
-//! ├─ header (Row) — если заданы `columns`
+//! ├─ header (Column) — если заданы `columns`
+//! │  └─ header-row (Row) — одна `Text`-клетка на каждый заголовок
 //! ├─ scroller (Column, overflow-y=auto, высота = `height`)
 //! │  ├─ top spacer (Column, высота = верхний спейсер)
 //! │  ├─ row (Row, высота = `row-height`)  × (render_start..render_end)
@@ -14,6 +15,8 @@
 //! ```
 //!
 //! Ключи (используются для доставки событий в `on_event`):
+//! - заголовок — `tbl:<source>:header` (Column), заголовочная строка —
+//!   `tbl:<source>:header-row` (Row);
 //! - скроллер — `tbl:<source>:scroller` (режимы `virtual`/`infinite`);
 //!   в режиме `pages` — `tbl:<source>:scroller-p-<page>` (номер страницы
 //!   — часть идентичности узла);
@@ -21,11 +24,17 @@
 //! - клетка — `tbl:<source>:row-<id>:c<i>`;
 //! - кнопки футера — `tbl:<source>:prev` / `tbl:<source>:next`.
 //!
+//! Клетки (и заголовок, и строки) выстраиваются по 12-колонковой сетке:
+//! ширина — 0, `flex-grow` — вес из атрибута `column-spans` (по умолчанию 1),
+//! `flex-shrink` — 0.
+//!
 //! Динамические ключи интернируются через [`intern_key`]: одна и та же
 //! строка всегда даёт один и тот же указатель, поэтому ключи стабильны между
 //! рендерами (важно для diff и для адресации в DevTools).
 
-use light_fw_core::vdom::{ButtonType, NodeKind, Overflow, Size, VElement, intern_key};
+use light_fw_core::vdom::{
+    Align, ButtonType, Edges, NodeKind, Overflow, Size, VElement, WhiteSpace, intern_key,
+};
 
 use super::super::data::math::VirtualWindow;
 use super::super::data::model::Row;
@@ -34,8 +43,9 @@ use super::super::data::{TableConfig, TableHandle, TableMode};
 /// Строит дерево `<table>` для handle с колонками `columns`.
 ///
 /// `columns` — заголовки колонок (из атрибута `columns`); если пусто —
-/// заголовок не рисуется.
-pub(super) fn build(handle: &TableHandle, columns: &[String]) -> VElement {
+/// заголовок не рисуется. `spans` — веса колонок по 12-колонковой сетке (из
+/// атрибута `column-spans`, равные единицы при отсутствии/мусоре).
+pub(super) fn build(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VElement {
     let config = handle.config();
     let total = handle.len();
     let offset = handle.scroll_offset();
@@ -46,12 +56,13 @@ pub(super) fn build(handle: &TableHandle, columns: &[String]) -> VElement {
 
     // Заголовок (если заданы колонки).
     if !columns.is_empty() {
-        root.children.push(header(handle, columns));
+        root.children.push(header(handle, columns, spans));
     }
 
     // Виртуализируемый скроллер (всегда рисуется; при пустом списке —
     // пустое состояние внутри).
-    root.children.push(scroller(handle, &config, total, offset));
+    root.children
+        .push(scroller(handle, &config, total, offset, spans));
 
     // Футер пагинации (только в режиме `pages`).
     if config.mode == TableMode::Pages {
@@ -61,31 +72,72 @@ pub(super) fn build(handle: &TableHandle, columns: &[String]) -> VElement {
     root
 }
 
-/// Заголовочная строка: одна `Text`-клетка на каждый заголовок.
-fn header(handle: &TableHandle, columns: &[String]) -> VElement {
+/// Заголовок: `Column` (ключ `tbl:<source>:header`) с заголовочной строкой
+/// (`header-row`, `Row`) — одна `Text`-клетка на каждый заголовок.
+///
+/// `Column` нужен, чтобы ключ заголовка оставался контейнером: слоты и
+/// пагинация (если они перенесены в заголовок) добавляются в него, а сама
+/// строка получает отдельный ключ `tbl:<source>:header-row`.
+fn header(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VElement {
     let key = intern_key(&format!("tbl:{}:header", handle.source()));
+    let mut header_el = VElement::container(key, NodeKind::Column, Vec::new());
+    header_el.style.width = Size::Percent(100.0);
+    header_el.children.push(header_row(handle, columns, spans));
+    header_el
+}
+
+/// Заголовочная строка: одна `Text`-клетка на каждый заголовок.
+///
+/// Ширина 100%, высота 36px, `align-items: center`, фон `0xF1F5F9FF`;
+/// клетки — по сетке (см. `apply_grid_style`).
+fn header_row(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VElement {
+    let key = intern_key(&format!("tbl:{}:header-row", handle.source()));
     let mut row = VElement::container(key, NodeKind::Row, Vec::new());
+    row.style.width = Size::Percent(100.0);
+    row.style.height = Size::Px(36.0);
+    row.style.align_items = Align::Center;
+    row.style.background = Some(0xF1F5F9FF);
     for (i, label) in columns.iter().enumerate() {
         let key = intern_key(&format!("tbl:{}:header:c{}", handle.source(), i));
-        let cell = VElement::leaf(
+        let mut cell = VElement::leaf(
             key,
             NodeKind::Text {
                 content: label.clone(),
             },
         );
+        apply_grid_style(&mut cell, spans, i, 0x0F172AFF);
         row.children.push(cell);
     }
     row
 }
 
+/// Стили сетки для клетки таблицы (атрибут `column-spans`): `width: 0`,
+/// `flex-grow` — вес колонки, `flex-shrink: 0`, отступы 8px,
+/// `white-space: nowrap`, `font-size: 13px`.
+fn apply_grid_style(cell: &mut VElement, spans: &[f32], index: usize, color: u32) {
+    cell.style.width = Size::Px(0.0);
+    cell.style.flex_grow = spans.get(index).copied().unwrap_or(1.0);
+    cell.style.flex_shrink = 0.0;
+    cell.style.padding = Edges::all(8.0);
+    cell.style.white_space = Some(WhiteSpace::Nowrap);
+    cell.style.font_size = Some(13.0);
+    cell.style.font_color = Some(color);
+}
+
 /// Скроллер: верхний спейсер + видимые строки + нижний спейсер.
 ///
 /// При пустом списке вместо спейсеров и строк рисуется текст «Нет данных».
-fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f32) -> VElement {
+fn scroller(
+    handle: &TableHandle,
+    config: &TableConfig,
+    total: usize,
+    offset: f32,
+    spans: &[f32],
+) -> VElement {
     // Режим `pages`: отрисовываются только строки текущей страницы, без
     // спейсеров (смещение локально для страницы, см. `TableHandle::set_page`).
     if config.mode == TableMode::Pages {
-        return scroller_pages(handle, config, total);
+        return scroller_pages(handle, config, total, spans);
     }
     let key = intern_key(&format!("tbl:{}:scroller", handle.source()));
     let mut scroller = VElement::container(key, NodeKind::Column, Vec::new());
@@ -128,7 +180,7 @@ fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f3
         if let Some(row) = handle.row_at(index) {
             scroller
                 .children
-                .push(render_row(handle, row.as_ref(), config.row_height));
+                .push(render_row(handle, row.as_ref(), config.row_height, spans));
         }
     }
 
@@ -150,7 +202,12 @@ fn scroller(handle: &TableHandle, config: &TableConfig, total: usize, offset: f3
 /// Скроллер в режиме `pages`: строки текущей страницы
 /// (`page * page_size..page * page_size + page_size`), без спейсеров —
 /// контент страницы прокручивается внутри скроллера.
-fn scroller_pages(handle: &TableHandle, config: &TableConfig, total: usize) -> VElement {
+fn scroller_pages(
+    handle: &TableHandle,
+    config: &TableConfig,
+    total: usize,
+    spans: &[f32],
+) -> VElement {
     // page_size >= 1 гарантируется `TableHandle::set_config`.
     let total_pages = total.div_ceil(config.page_size.max(1));
     // Страница клампится на случай, если handle ещё не клампит её
@@ -179,7 +236,7 @@ fn scroller_pages(handle: &TableHandle, config: &TableConfig, total: usize) -> V
         if let Some(row) = handle.row_at(index) {
             scroller
                 .children
-                .push(render_row(handle, row.as_ref(), config.row_height));
+                .push(render_row(handle, row.as_ref(), config.row_height, spans));
         }
     }
 
@@ -189,21 +246,25 @@ fn scroller_pages(handle: &TableHandle, config: &TableConfig, total: usize) -> V
 /// Одна строка таблицы: `Row` с клетками-`Text`.
 ///
 /// Высота строки жёстко `row_height` (инвариант виртуализации: спейсеры +
-/// строки = полная высота содержимого).
-fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32) -> VElement {
+/// строки = полная высота содержимого). Клетки раскладываются по той же
+/// сетке, что и заголовок (см. `apply_grid_style`).
+fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32, spans: &[f32]) -> VElement {
     let id = row.row_id();
     let key = intern_key(&format!("tbl:{}:row-{}", handle.source(), id));
     let mut row_el = VElement::container(key, NodeKind::Row, Vec::new());
+    row_el.style.width = Size::Percent(100.0);
     row_el.style.height = Size::Px(row_height);
+    row_el.style.align_items = Align::Center;
     row_el.style.overflow_y = Overflow::Hidden;
     for (i, cell) in row.cells().iter().enumerate() {
         let cell_key = intern_key(&format!("tbl:{}:row-{}:c{}", handle.source(), id, i));
-        let cell_el = VElement::leaf(
+        let mut cell_el = VElement::leaf(
             cell_key,
             NodeKind::Text {
                 content: cell.clone(),
             },
         );
+        apply_grid_style(&mut cell_el, spans, i, 0x334155FF);
         row_el.children.push(cell_el);
     }
     row_el
