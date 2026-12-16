@@ -460,6 +460,9 @@ pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> bo
 /// экземпляром, а при отрисовке окна [`drain_custom_instances`] отдаёт их
 /// оконному бэкенду для доставки событий через [`CustomElement::on_event`].
 ///
+/// Дочерние узлы получают ключи `<key элемента>.<i>` — как в статическом
+/// пути (`gen_custom_element`), иначе дети разных кастомных элементов коллидируют.
+///
 /// Возвращает `None`, если тег не зарегистрирован (это обычный
 /// «неподдерживаемый тег» — откат к статическому дереву), если версия ядра
 /// несовместима с требованием плагина или если `:`-атрибут не резолвился (нет
@@ -520,7 +523,7 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
     ancestors.push(view);
     let children = build_children(
         &element.children,
-        ROOT_KEY,
+        key,
         &NodeKind::Column,
         component,
         stylesheet,

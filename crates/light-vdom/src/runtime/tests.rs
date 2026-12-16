@@ -905,6 +905,62 @@ mod custom_attr_interpolation_tests {
         assert!(found, "в дереве должен быть Custom-узел test-progress");
     }
 
+    /// Регресс-тест (0.23.0, B-UI-4): дети кастомного элемента получают ключи
+    /// от ключа самого элемента (`<key элемента>.<i>`), а не корневые
+    /// (`ROOT_KEY`). Иначе дети двух одинаковых кастомных элементов в одном
+    /// дереве коллидируют (оба `.0`) — в runtime-дереве это ломает адресацию
+    /// через DevTools (`TYPE`/`click` по ключу резолвится в чужой узел).
+    /// Совпадает со статическим путём (`gen_custom_element`: дети строятся от
+    /// `Some(key)` элемента).
+    #[test]
+    fn custom_element_children_keys_derived_from_element_key() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+
+        let comp = NumComp { val: 1.0 };
+        let html = r#"<div><attr-writer><span>x</span></attr-writer><attr-writer><span>y</span></attr-writer></div>"#;
+        let tree = parse_template(html, &comp).expect("template parses");
+
+        // Собираем (ключ родителя, ключ ребёнка-элемента) для каждого
+        // Custom("attr-writer"); пропускаем prepended Text-узел с ключом "".
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for node in collect_all(&tree) {
+            if let NodeKind::Custom(tag) = &node.kind
+                && *tag == "attr-writer"
+            {
+                for child in &node.children {
+                    if child.key.is_empty() {
+                        continue; // prepended Text (attrs)
+                    }
+                    pairs.push((node.key.to_string(), child.key.to_string()));
+                }
+            }
+        }
+        assert_eq!(
+            pairs.len(),
+            2,
+            "два attr-writer, каждый с одним ребёнком-элементом"
+        );
+        let (parent1, child1) = &pairs[0];
+        let (parent2, child2) = &pairs[1];
+        // Ключи детей различны — нет коллизии `.0`/`.0`.
+        assert_ne!(
+            child1, child2,
+            "ключи детей двух attr-writer должны различаться"
+        );
+        // Каждый ребёнок = <ключ родителя>.0.
+        assert_eq!(
+            child1,
+            &format!("{parent1}.0"),
+            "ключ ребёнка равен <ключ родителя>.0"
+        );
+        assert_eq!(
+            child2,
+            &format!("{parent2}.0"),
+            "ключ ребёнка равен <ключ родителя>.0"
+        );
+    }
+
     /// Компонент с числовым полем `val` и полем `empty`, значением которого
     /// может быть пустая строка. Используется для проверки резолвинга `:attr`
     /// в runtime.
