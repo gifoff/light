@@ -6,23 +6,28 @@
 //! root (Column)
 //! └─ scroller (Column, overflow-y=auto, высота = `height`)
 //!    ├─ top spacer (Column, высота = верхний спейсер)
-//!    ├─ item (Text, высота = `item-height`)  × (render_start..render_end)
+//!    ├─ item (Row, высота = `item-height`)  × (render_start..render_end)
+//!    │  └─ text (Text)
 //!    └─ bottom spacer (Column, высота = нижний спейсер)
 //! ```
 //!
 //! Ключи (используются для доставки событий в `on_event`):
 //! - скроллер — `lst:<source>:scroller`;
-//! - элемент — `lst:<source>:item-<id>`.
+//! - элемент — `lst:<source>:item-<id>`;
+//! - текст элемента — `lst:<source>:item-<id>:text`.
 //!
 //! Динамические ключи интернируются через [`intern_key`]: одна и та же
 //! строка всегда даёт один и тот же указатель, поэтому ключи стабильны между
 //! рендерами (важно для diff и для адресации в DevTools).
 
-use light_fw_core::vdom::{Align, Edges, NodeKind, Overflow, Size, VElement, intern_key};
+use light_fw_core::vdom::{
+    Align, Edges, NodeKind, Overflow, Size, VElement, WhiteSpace, intern_key,
+};
 
 use super::super::data::ListHandle;
 use super::super::data::math::VirtualWindow;
 use super::super::data::model::ListItem;
+use super::super::data::theme;
 use super::ListConfig;
 
 /// Строит дерево `<list>` для handle.
@@ -32,6 +37,9 @@ pub(super) fn build(handle: &ListHandle, config: &ListConfig) -> VElement {
 
     let mut root = VElement::container(intern_key(""), NodeKind::Column, Vec::new());
     root.style.width = Size::Percent(100.0);
+    root.style.background = Some(theme::ROW_BG);
+    root.style.border_size = 1.0;
+    root.style.border_color = Some(theme::BORDER);
 
     root.children.push(scroller(handle, config, total, offset));
 
@@ -73,12 +81,18 @@ fn scroller(handle: &ListHandle, config: &ListConfig, total: usize, offset: f32)
         scroller.children.push(spacer);
     }
 
-    // Видимые элементы (с буфером).
-    for index in window.render_start(offset)..window.render_end(offset) {
+    // Видимые элементы (с буфером). `render_index` — позиция в порядке
+    // отрисовки: по ней строится зебра (см. `render_item`).
+    let start = window.render_start(offset);
+    let end = window.render_end(offset);
+    for (render_index, index) in (start..end).enumerate() {
         if let Some(item) = handle.item_at(index) {
-            scroller
-                .children
-                .push(render_item(handle, item.as_ref(), config.item_height));
+            scroller.children.push(render_item(
+                handle,
+                item.as_ref(),
+                config.item_height,
+                render_index,
+            ));
         }
     }
 
@@ -97,18 +111,44 @@ fn scroller(handle: &ListHandle, config: &ListConfig, total: usize, offset: f32)
     scroller
 }
 
-/// Один элемент списка: `Text` с фиксированной высотой `item_height`
+/// Один элемент списка: `Row` с фиксированной высотой `item_height`
 /// (инвариант виртуализации: спейсеры + элементы = полная высота содержимого).
-fn render_item(handle: &ListHandle, item: &dyn ListItem, item_height: f32) -> VElement {
+///
+/// `render_index` — позиция элемента в порядке отрисовки: фон элемента
+/// зебрируется по ней (`ROW_BG` / `ROW_ALT_BG`).
+fn render_item(
+    handle: &ListHandle,
+    item: &dyn ListItem,
+    item_height: f32,
+    render_index: usize,
+) -> VElement {
     let id = item.item_id();
     let key = intern_key(&format!("lst:{}:item-{}", handle.source(), id));
-    let mut item_el = VElement::leaf(
-        key,
+    let mut item_el = VElement::container(key, NodeKind::Row, Vec::new());
+    item_el.style.width = Size::Percent(100.0);
+    item_el.style.height = Size::Px(item_height);
+    item_el.style.align_items = Align::Center;
+    item_el.style.padding = Edges {
+        top: 0.0,
+        right: 12.0,
+        bottom: 0.0,
+        left: 12.0,
+    };
+    item_el.style.background = if render_index.is_multiple_of(2) {
+        Some(theme::ROW_BG)
+    } else {
+        Some(theme::ROW_ALT_BG)
+    };
+    let mut text = VElement::leaf(
+        intern_key(&format!("lst:{}:item-{}:text", handle.source(), id)),
         NodeKind::Text {
             content: item.text().to_string(),
         },
     );
-    item_el.style.height = Size::Px(item_height);
+    text.style.font_size = Some(theme::FONT_SIZE);
+    text.style.font_color = Some(theme::TEXT_MUTED);
+    text.style.white_space = Some(WhiteSpace::Nowrap);
+    item_el.children.push(text);
     item_el
 }
 
@@ -129,7 +169,7 @@ fn empty_state(handle: &ListHandle) -> VElement {
             content: "Нет данных".to_string(),
         },
     );
-    text.style.font_color = Some(0x64748BFF);
+    text.style.font_color = Some(theme::TEXT_MUTED);
     empty.children.push(text);
     empty
 }

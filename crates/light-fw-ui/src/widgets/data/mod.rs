@@ -16,6 +16,8 @@ pub mod math;
 pub mod model;
 pub mod registry;
 
+pub(crate) mod theme;
+
 mod handle;
 
 #[cfg(feature = "widget-table")]

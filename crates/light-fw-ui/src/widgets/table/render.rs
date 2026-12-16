@@ -49,6 +49,7 @@ use light_fw_core::vdom::{
 
 use super::super::data::math::VirtualWindow;
 use super::super::data::model::Row;
+use super::super::data::theme;
 use super::super::data::{TableConfig, TableHandle, TableMode};
 use super::Pagination;
 
@@ -75,6 +76,9 @@ pub(super) fn build(
     let root = VElement::container(intern_key(""), NodeKind::Column, Vec::new());
     let mut root = root;
     root.style.width = Size::Percent(100.0);
+    root.style.background = Some(theme::ROW_BG);
+    root.style.border_size = 1.0;
+    root.style.border_color = Some(theme::BORDER);
 
     // Заголовок: если заданы колонки, есть header-слот или пагинация в
     // заголовке.
@@ -155,9 +159,9 @@ fn header_row(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VEleme
     let key = intern_key(&format!("tbl:{}:header-row", handle.source()));
     let mut row = VElement::container(key, NodeKind::Row, Vec::new());
     row.style.width = Size::Percent(100.0);
-    row.style.height = Size::Px(36.0);
+    row.style.height = Size::Px(theme::HEADER_HEIGHT);
     row.style.align_items = Align::Center;
-    row.style.background = Some(0xF1F5F9FF);
+    row.style.background = Some(theme::HEADER_BG);
     for (i, label) in columns.iter().enumerate() {
         let key = intern_key(&format!("tbl:{}:header:c{}", handle.source(), i));
         let mut cell = VElement::leaf(
@@ -166,7 +170,7 @@ fn header_row(handle: &TableHandle, columns: &[String], spans: &[f32]) -> VEleme
                 content: label.clone(),
             },
         );
-        apply_grid_style(&mut cell, spans, i, 0x0F172AFF);
+        apply_grid_style(&mut cell, spans, i, theme::TEXT);
         row.children.push(cell);
     }
     row
@@ -179,9 +183,9 @@ fn apply_grid_style(cell: &mut VElement, spans: &[f32], index: usize, color: u32
     cell.style.width = Size::Px(0.0);
     cell.style.flex_grow = spans.get(index).copied().unwrap_or(1.0);
     cell.style.flex_shrink = 0.0;
-    cell.style.padding = Edges::all(8.0);
+    cell.style.padding = Edges::all(theme::CELL_PAD);
     cell.style.white_space = Some(WhiteSpace::Nowrap);
-    cell.style.font_size = Some(13.0);
+    cell.style.font_size = Some(theme::FONT_SIZE);
     cell.style.font_color = Some(color);
 }
 
@@ -231,12 +235,19 @@ fn scroller(
         scroller.children.push(spacer);
     }
 
-    // Видимые строки (с буфером).
-    for index in window.render_start(offset)..window.render_end(offset) {
+    // Видимые строки (с буфером). `render_index` — позиция в порядке
+    // отрисовки: по ней строится зебра (см. `render_row`).
+    let start = window.render_start(offset);
+    let end = window.render_end(offset);
+    for (render_index, index) in (start..end).enumerate() {
         if let Some(row) = handle.row_at(index) {
-            scroller
-                .children
-                .push(render_row(handle, row.as_ref(), config.row_height, spans));
+            scroller.children.push(render_row(
+                handle,
+                row.as_ref(),
+                config.row_height,
+                spans,
+                render_index,
+            ));
         }
     }
 
@@ -282,11 +293,15 @@ fn scroller_pages(
 
     let start = page * config.page_size;
     let end = (start + config.page_size).min(total);
-    for index in start..end {
+    for (render_index, index) in (start..end).enumerate() {
         if let Some(row) = handle.row_at(index) {
-            scroller
-                .children
-                .push(render_row(handle, row.as_ref(), config.row_height, spans));
+            scroller.children.push(render_row(
+                handle,
+                row.as_ref(),
+                config.row_height,
+                spans,
+                render_index,
+            ));
         }
     }
 
@@ -298,7 +313,16 @@ fn scroller_pages(
 /// Высота строки жёстко `row_height` (инвариант виртуализации: спейсеры +
 /// строки = полная высота содержимого). Клетки раскладываются по той же
 /// сетке, что и заголовок (см. `apply_grid_style`).
-fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32, spans: &[f32]) -> VElement {
+///
+/// `render_index` — позиция строки в порядке отрисовки: фон строки зебрируется
+/// по ней (`ROW_BG` / `ROW_ALT_BG`).
+fn render_row(
+    handle: &TableHandle,
+    row: &dyn Row,
+    row_height: f32,
+    spans: &[f32],
+    render_index: usize,
+) -> VElement {
     let id = row.row_id();
     let key = intern_key(&format!("tbl:{}:row-{}", handle.source(), id));
     let mut row_el = VElement::container(key, NodeKind::Row, Vec::new());
@@ -306,6 +330,11 @@ fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32, spans: &[f32
     row_el.style.height = Size::Px(row_height);
     row_el.style.align_items = Align::Center;
     row_el.style.overflow_y = Overflow::Hidden;
+    row_el.style.background = if render_index.is_multiple_of(2) {
+        Some(theme::ROW_BG)
+    } else {
+        Some(theme::ROW_ALT_BG)
+    };
     for (i, cell) in row.cells().iter().enumerate() {
         let cell_key = intern_key(&format!("tbl:{}:row-{}:c{}", handle.source(), id, i));
         let mut cell_el = VElement::leaf(
@@ -314,7 +343,7 @@ fn render_row(handle: &TableHandle, row: &dyn Row, row_height: f32, spans: &[f32
                 content: cell.clone(),
             },
         );
-        apply_grid_style(&mut cell_el, spans, i, 0x334155FF);
+        apply_grid_style(&mut cell_el, spans, i, theme::TEXT_MUTED);
         row_el.children.push(cell_el);
     }
     row_el
@@ -333,6 +362,7 @@ fn footer(
     let key = intern_key(&format!("tbl:{}:footer", handle.source()));
     let mut footer = VElement::container(key, NodeKind::Column, Vec::new());
     footer.style.width = Size::Percent(100.0);
+    footer.style.background = Some(theme::FOOTER_BG);
     // Пагинация в футере — до детей слота.
     if config.mode == TableMode::Pages && pagination == Pagination::Footer {
         footer.children.push(pagination_row(handle, config));
@@ -360,11 +390,16 @@ fn pagination_row(handle: &TableHandle, config: &TableConfig) -> VElement {
 
     let key = intern_key(&format!("tbl:{}:pagination", handle.source()));
     let mut row = VElement::container(key, NodeKind::Row, Vec::new());
+    row.style.height = Size::Px(theme::HEADER_HEIGHT);
+    row.style.padding = Edges::all(theme::CELL_PAD);
+    row.style.align_items = Align::Center;
+    row.style.background = Some(theme::FOOTER_BG);
 
-    let label_el = VElement::leaf(
+    let mut label_el = VElement::leaf(
         intern_key(&format!("tbl:{}:label", handle.source())),
         NodeKind::Text { content: label },
     );
+    label_el.style.font_size = Some(theme::FONT_SIZE);
     row.children.push(label_el);
 
     let disabled = total_pages <= 1;
@@ -393,7 +428,7 @@ fn empty_state(handle: &TableHandle) -> VElement {
             content: "Нет данных".to_string(),
         },
     );
-    text.style.font_color = Some(0x64748BFF);
+    text.style.font_color = Some(theme::TEXT_MUTED);
     empty.children.push(text);
     empty
 }

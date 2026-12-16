@@ -185,9 +185,10 @@ mod tests {
     //! infinite-подгрузка и регистрация.
 
     use super::super::data::model::TextItem;
+    use super::super::data::theme;
     use super::*;
     use light_fw_core::plugins::lookup;
-    use light_fw_core::vdom::{Align, Edges, Overflow, ScrollInfo};
+    use light_fw_core::vdom::{Align, Edges, Overflow, ScrollInfo, WhiteSpace};
 
     /// Создаёт handle с `n` элементами (id `i0000`.., текст `item <i>`).
     fn make_handle(source: &str, n: usize) -> Rc<ListHandle> {
@@ -400,5 +401,59 @@ mod tests {
         assert_eq!(factory.crate_name, "light-fw-ui");
         assert_eq!(factory.provides, &["list"]);
         assert_eq!(factory.core_version_req, "^0.22");
+    }
+
+    /// B-UI-3: тема — корень: ширина 100%, фон ROW_BG, рамка 1px BORDER.
+    #[test]
+    fn list_root_theme() {
+        let root = render_with(5, &[]);
+        assert_eq!(root.style.width, Size::Percent(100.0));
+        assert_eq!(root.style.background, Some(theme::ROW_BG));
+        assert_eq!(root.style.border_size, 1.0);
+        assert_eq!(root.style.border_color, Some(theme::BORDER));
+    }
+
+    /// B-UI-3: тема — элемент: `Row`, высота item_height, отступы слева/справа
+    /// 12px, по центру, зебра по индексу рендера.
+    #[test]
+    fn list_item_theme() {
+        let root = render_with(5, &[]);
+        let scroller = scroller_of(&root);
+        let items: Vec<_> = scroller
+            .children
+            .iter()
+            .filter(|c| c.key.contains("item-"))
+            .collect();
+        assert_eq!(items.len(), 5);
+        let item = &items[0];
+        assert_eq!(item.style.height, Size::Px(32.0));
+        assert_eq!(
+            item.style.padding,
+            Edges {
+                top: 0.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 12.0,
+            }
+        );
+        assert_eq!(item.style.align_items, Align::Center);
+        assert_eq!(item.style.background, Some(theme::ROW_BG));
+        assert_eq!(items[1].style.background, Some(theme::ROW_ALT_BG));
+    }
+
+    /// B-UI-3: тема — текст элемента: FONT_SIZE, TEXT_MUTED, Nowrap.
+    #[test]
+    fn list_item_text_theme() {
+        let root = render_with(5, &[]);
+        let scroller = scroller_of(&root);
+        let item = scroller
+            .children
+            .iter()
+            .find(|c| c.key.contains("item-"))
+            .expect("элемент найден");
+        let text = &item.children[0];
+        assert_eq!(text.style.font_size, Some(theme::FONT_SIZE));
+        assert_eq!(text.style.font_color, Some(theme::TEXT_MUTED));
+        assert_eq!(text.style.white_space, Some(WhiteSpace::Nowrap));
     }
 }
