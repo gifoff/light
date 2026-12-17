@@ -40,12 +40,16 @@ impl WindowState {
                 // доставка дальше не нужна.
                 if self.dispatch_custom_for(key, &DomEvent::Click) {
                     #[cfg(feature = "devtools")]
-                    crate::devtools::metrics::record_click(click_start.elapsed().as_millis() as f64);
+                    crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                        click_start.elapsed(),
+                    ));
                     return;
                 }
                 self.dispatch_checked(key, DomEvent::Click);
                 #[cfg(feature = "devtools")]
-                crate::devtools::metrics::record_click(click_start.elapsed().as_millis() as f64);
+                crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                    click_start.elapsed(),
+                ));
                 // После клика гарантированно перерисовать кадр **синхронно**
                 // (в UI-потоке, где `&mut WindowState` доступен). `@click`-
                 // хендлер виджета (например `show_toast`) меняет состояние

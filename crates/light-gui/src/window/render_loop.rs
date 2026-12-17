@@ -173,7 +173,7 @@ impl WindowState {
         let mut layout = Layout::build(&tree, (self.width as f32, self.height as f32), &metrics);
         layout.apply_scroll_offsets(&self.scroll);
         #[cfg(feature = "devtools")]
-        let layout_ms = layout_start.elapsed().as_millis() as f64;
+        let layout_ms = crate::devtools::metrics::duration_ms(layout_start.elapsed());
         // Контейнеры, у которых больше нет прокрутки, сбрасываем: иначе при
         // следующем появлении большого контента он откроется уже прокрученным
         // в пустоту.
@@ -202,7 +202,7 @@ impl WindowState {
                     damaged.extend(scrollbar_strip_damage(old_layout, &layout, self.scale));
                     #[cfg(feature = "devtools")]
                     {
-                        diff_ms = Some(diff_start.elapsed().as_millis() as f64);
+                        diff_ms = Some(crate::devtools::metrics::duration_ms(diff_start.elapsed()));
                     }
                     damaged
                 }
@@ -239,7 +239,7 @@ impl WindowState {
         self.surface.present()?;
         #[cfg(feature = "devtools")]
         crate::devtools::metrics::record_frame(
-            frame_start.elapsed().as_millis() as f64,
+            crate::devtools::metrics::duration_ms(frame_start.elapsed()),
             layout_ms,
             diff_ms,
         );

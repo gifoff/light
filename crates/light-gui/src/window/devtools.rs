@@ -78,7 +78,9 @@ impl App {
                 let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
                     || window.dispatch_custom_nearest(&key, &event);
-                crate::devtools::metrics::record_click(click_start.elapsed().as_millis() as f64);
+                crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                    click_start.elapsed(),
+                ));
                 if handled {
                     window.invalidate();
                 }

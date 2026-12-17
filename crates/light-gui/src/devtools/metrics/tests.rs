@@ -119,3 +119,12 @@ fn empty_snapshot_equals_default() {
     let m = Metrics::new();
     assert_eq!(m.snapshot_at(base), DevToolsMetrics::default());
 }
+
+/// `duration_ms` сохраняет дробную часть: 0 мс → 0.0, 500 мкс → 0.5,
+/// 1500 мкс → 1.5 (округление до целых мс дало бы 0.0 / 1.0).
+#[test]
+fn duration_ms_keeps_fraction() {
+    assert_eq!(duration_ms(Duration::from_millis(0)), 0.0);
+    assert_eq!(duration_ms(Duration::from_micros(500)), 0.5);
+    assert_eq!(duration_ms(Duration::from_micros(1500)), 1.5);
+}

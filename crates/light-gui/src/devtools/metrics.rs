@@ -153,7 +153,7 @@ impl Metrics {
         }
         self.total_count += 1;
         if let Some(click_at) = self.pending_click_at.take() {
-            let to_frame = now.saturating_duration_since(click_at).as_millis() as f64;
+            let to_frame = duration_ms(now.saturating_duration_since(click_at));
             self.click_to_frame_ms.push(to_frame);
         }
     }
@@ -182,7 +182,7 @@ impl Metrics {
             .frame_times
             .iter()
             .last()
-            .map(|t| now.saturating_duration_since(*t).as_millis() as f64);
+            .map(|t| duration_ms(now.saturating_duration_since(*t)));
         DevToolsMetrics {
             fps,
             idle_ms,
@@ -203,6 +203,15 @@ fn metrics_slot() -> &'static Mutex<Metrics> {
     METRICS.get_or_init(|| Mutex::new(Metrics::new()))
 }
 
+/// `Duration` → миллисекунды как `f64` с дробной частью.
+///
+/// Округление до целых миллисекунд (`as_millis`) теряет длительности < 1 мс
+/// (diff, клики, layout на современных машинах — < 1 мс), поэтому используем
+/// `as_secs_f64() * 1000.0`.
+pub(crate) fn duration_ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
 /// Записывает отрисованный кадр (время = `Instant::now()`).
 ///
 /// Вызывается из UI-потока после `present()`.
@@ -211,12 +220,18 @@ pub(crate) fn record_frame(frame_ms: f64, layout_ms: f64, diff_ms: Option<f64>) 
     guard.record_frame_at(Instant::now(), frame_ms, layout_ms, diff_ms);
 }
 
-/// Записывает клик (время = `Instant::now()`).
+/// Записывает клик: время диспетчеризации — в `click_ms`, а `pending_click_at`
+/// — момент начала клика (`now - click_ms`), чтобы `click_to_frame_ms`
+/// измерялось от начала клика до `present()` следующего кадра.
 ///
 /// Вызывается из UI-потока после диспетчеризации клика.
 pub(crate) fn record_click(click_ms: f64) {
+    let now = Instant::now();
+    let start = now
+        .checked_sub(Duration::from_secs_f64(click_ms / 1000.0))
+        .unwrap_or(now);
     let mut guard = metrics_slot().lock().unwrap_or_else(|e| e.into_inner());
-    guard.record_click_at(Instant::now(), click_ms);
+    guard.record_click_at(start, click_ms);
 }
 
 /// Сбрасывает ожидающий клик (кадра после клика не было).
