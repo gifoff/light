@@ -216,7 +216,7 @@ DevTools TCP-порт (`127.0.0.1`, по умолчанию 9229; все при�
    строке, infinite-список), `scripts/e2e-data-table.ps1` (44 проверки),
    регресс `e2e-widgets` 73/73.
 5. **Метрики**: FPS / frame / click / diff / layout в DevTools snapshot и
-   панель Web UI; новых TCP-команд нет.
+   панель Web UI; новых TCP-команд нет. ✅
 
 **Не входит в 0.23.0** (перенесено в 0.24.0+): интерполяция-выражения
 `{{ }}`, runtime-`v-for`, `--pre` у `search`/`add`, настоящий semver в
