@@ -171,7 +171,10 @@ fn dispatch_command(command: &str) -> String {
     let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
 
     match name {
-        "SNAPSHOT" => super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned()),
+        "SNAPSHOT" => {
+            let raw = super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned());
+            super::snapshot_json_with_metrics(&raw, super::metrics::snapshot())
+        }
         "PING" => "PONG".to_owned(),
         "CLICK" => {
             let key = rest.trim();
@@ -531,5 +534,46 @@ mod tests {
             drain_commands().is_empty(),
             "невалидные дельты не отправляются"
         );
+    }
+
+    /// ТЗ 0.23.0 (Phase C): без запущенного приложения снимок пуст — сервер
+    /// отвечает `null`, metrics-passthrough не ломает ответ.
+    #[test]
+    fn dispatch_snapshot_without_window_returns_null() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        crate::devtools::snapshot::clear_latest_snapshot_for_test();
+        assert_eq!(dispatch_command("SNAPSHOT"), "null");
+    }
+
+    /// ТЗ 0.23.0 (Phase C): ответ на `SNAPSHOT` содержит метрики
+    /// производительности, подмешанные в сохранённый снимок.
+    #[test]
+    fn dispatch_snapshot_includes_metrics() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        crate::devtools::update_latest_snapshot(
+            r#"{"window_token":1,"vdom":{"tag":"div"},"state":{},"layout":null}"#.to_owned(),
+        );
+        let response = dispatch_command("SNAPSHOT");
+        let value: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["window_token"], 1);
+        assert!(
+            value["metrics"].is_object(),
+            "нет метрик в ответе: {response}"
+        );
+        for field in [
+            "fps",
+            "idle_ms",
+            "frame_ms",
+            "diff_ms",
+            "layout_ms",
+            "click_ms",
+            "click_to_frame_ms",
+            "count",
+        ] {
+            assert!(
+                value["metrics"].get(field).is_some(),
+                "не хватает метрики {field}: {response}"
+            );
+        }
     }
 }

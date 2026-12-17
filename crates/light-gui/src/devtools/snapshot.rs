@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(all(feature = "async-runtime", feature = "window"))]
 use winit::event_loop::EventLoopProxy;
 
-use super::DevToolsCommand;
+use super::{DevToolsCommand, DevToolsMetrics};
 use light_vdom::component::Component;
 
 /// Глобальное хранение последнего JSON-снимка: обновляется из UI-потока при
@@ -34,6 +34,16 @@ pub fn update_latest_snapshot(json: String) {
 pub(crate) fn read_latest_snapshot() -> Option<String> {
     let slot = latest_snapshot_slot();
     slot.lock().ok()?.clone()
+}
+
+/// Только для тестов: сбрасывает глобальный снимок, имитируя состояние «приложение
+/// ещё не отрисовало кадр».
+#[cfg(test)]
+pub(crate) fn clear_latest_snapshot_for_test() {
+    let slot = latest_snapshot_slot();
+    if let Ok(mut guard) = slot.lock() {
+        *guard = None;
+    }
 }
 
 // ─── Канал управления: TCP → UI ──────────────────────────────────────────────
@@ -117,6 +127,11 @@ pub struct DevToolsSnapshot {
     pub state: serde_json::Value,
     /// Данные раскладки, если они доступны; в текущей версии — `None`.
     pub layout: Option<serde_json::Value>,
+    /// Метрики производительности (FPS, frame, diff, layout, click) —
+    /// [`Option`]: при сериализации отсутствует, пока метрики не записаны;
+    /// при разборе старых снимков (0.22.x, без поля) — `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<DevToolsMetrics>,
 }
 
 /// Компонент, состояние которого можно инспектировать в DevTools.
@@ -154,14 +169,33 @@ pub fn inspect_field<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Val
 ///
 /// `token` — идентификатор окна, которому принадлежит снимок
 /// (используется в DevTools для адресации). Раскладка пока не включается
-/// (`layout = None`).
+/// (`layout = None`); метрики (`metrics = None`) подмешиваются в JSON
+/// при ответе на команду `SNAPSHOT` ([`snapshot_json_with_metrics`]).
 pub fn capture_snapshot(token: u32, component: &dyn Component) -> DevToolsSnapshot {
     DevToolsSnapshot {
         window_token: token,
         vdom: component.render().to_json(),
         state: component.inspect_state(),
         layout: None,
+        metrics: None,
     }
+}
+
+/// Подмешивает метрики производительности в JSON-снимок.
+///
+/// Разбирает `raw` в [`DevToolsSnapshot`], заполняет поле `metrics` и
+/// сериализует обратно. Если `raw` — `null`, невалидный JSON или serde не
+/// смог разобрать его (например, старый снимок без обязательных полей) —
+/// возвращает исходную строку как есть (passthrough), чтобы ответ сервера
+/// не ломался.
+#[doc(hidden)]
+pub(crate) fn snapshot_json_with_metrics(raw: &str, metrics: DevToolsMetrics) -> String {
+    let mut snapshot: DevToolsSnapshot = match serde_json::from_str(raw) {
+        Ok(snapshot) => snapshot,
+        Err(_) => return raw.to_owned(),
+    };
+    snapshot.metrics = Some(metrics);
+    serde_json::to_string(&snapshot).unwrap_or_else(|_| raw.to_owned())
 }
 
 /// Путь файла состояния относительно рабочей директории приложения.
@@ -245,3 +279,6 @@ pub fn encode_screenshot(buf: &[u8], width: u32, height: u32) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png_data);
     format!("base64:{b64}")
 }
+
+#[cfg(test)]
+mod tests;
