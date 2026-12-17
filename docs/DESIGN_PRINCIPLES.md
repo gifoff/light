@@ -139,7 +139,7 @@ help: включите её в зависимости, например `light-f
 
 ```toml
 [dependencies]
-light-fw = { version = "0.22", features = ["elements-basic", "elements-select"] }
+light-fw = { version = "0.23", features = ["elements-basic", "elements-select"] }
 ```
 
 Аналогично для `<checkbox>` (`elements-checkbox`), `<radio>` (`elements-radio`)

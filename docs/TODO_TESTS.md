@@ -1,5 +1,25 @@
 # Известные проблемы с тестами
 
+## 0.23.0 (2026-12-17): уроки релиза — bump-version, фикстуры версий, EOL
+
+- **`scripts/bump-version.{ps1,sh}`: список `known` обновлён до 18 крейтов**
+  (добавлены `light-fw-css`, `light-fw-ui`, `light-fw-icons`; фикс `cc6fd00`).
+  До фикса sanity-check проверял только 15 пакетов в `Cargo.lock` и молча
+  пропустил бы рассинхрон версий новых крейтов.
+- **Перед релизом проверять все `^0.22`/`0.22.0` в функциональных местах:**
+  semver 0.x означает, что `^0.22` несовместим с `0.23.0`. Обновляются
+  `core` в `[package.metadata.light]` (`light-element-form`,
+  `light-behavior-validation`, `light-fw-ui`, `light-fw-icons`),
+  `core_version_req` во всех фабриках `light-fw-ui`/`light-fw-icons`,
+  дефолт в `light-macros/src/component.rs`, `registry.toml`, фикстуры
+  `doctor/tests.rs`, `light/tests/fixtures/core-workspace`, `runtime/tests.rs`.
+- **`bump-version.ps1` пишет CRLF:** `WriteAllLines` использует
+  `Environment.NewLine`, поэтому после прогона на Windows нужно нормализовать
+  затронутые `Cargo.toml` в LF (`git ls-files --eol`, `.gitattributes`).
+- **E2E-набор 0.23.0:** обязательны `scripts/e2e-widgets.ps1` (73/73),
+  `scripts/e2e-data-table.ps1` (44/44) и `scripts/e2e-devtools-metrics.ps1`
+  (33/33); артефакты — в `verify/release-0.23.0/`.
+
 ## 0.22.0 (2026-12-12): уроки релиза — toolchain, unix-код, E2E cold start
 
 - **Toolchain зафиксирован.** До 0.22.0 CI использовал движущийся

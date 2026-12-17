@@ -44,7 +44,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-light-fw = "0.22"
+light-fw = "0.23"
 
 [features]
 dev-mode = ["light-fw/dev-mode"]

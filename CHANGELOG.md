@@ -2,7 +2,7 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.23.0] - 2026-12-17
 
 ### Added
 
@@ -94,6 +94,18 @@
 - `plugins::EventCtx` получил публичное поле `target: String` (ключ узла,
   получившего событие): конструирование структуры литералом требует нового
   поля, используйте `EventCtx::new`/`EventCtx::with_target`.
+
+### Ограничения
+
+- **Данные (`<table>`/`<list>`, v1):** ячейки таблиц и элементы списков — только
+  текст (`Vec<String>`); `source` уникален в пределах UI-потока (в multi-window —
+  разные id); при смене фильтра скролл клампится, а не сбрасывается в начало;
+  фичи `widget-table`/`widget-list` не входят в default-набор `light-fw-ui`.
+- **UI/CLI (с 0.22.0):** `select` нельзя переключить через DevTools;
+  `aria-label` на кастомных элементах теряется;
+  `<tooltip>`/`<dialog>`/`<progress>`/`<toast-container>` игнорируют
+  `pointer-events`; `<progress>` игнорирует `width`; невалидные `size`/`color`
+  у `<icon>` молча игнорируются.
 
 ## [0.22.0] - 2026-12-12
 

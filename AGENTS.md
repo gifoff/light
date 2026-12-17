@@ -255,7 +255,7 @@ hotfix).
 pre-existing/окружение»:
 
 ```bash
-gh run list --branch release/0.22.0 --limit 3
+gh run list --branch release/0.23.0 --limit 3
 gh run view <run-id>
 gh run view <run-id> --log-failed   # главная команда
 ```
@@ -355,7 +355,7 @@ master). CI `ci.yml` реагирует только на `master`, поэтом
   (`C:\Temp\light-plugin-e2e\<stage>\`). Отчёты `REPORT-*.md`, дампы логов и
   скрипты в корне, `crates/`, `docs/`, `examples/` — запрещены.
 
-## Ловушки, проверенные на практике (0.20–0.22)
+## Ловушки, проверенные на практике (0.20–0.23)
 
 1. **Стухший прок-макрос.** Cargo может переиспользовать старую экспансию
    `light-macros`: тест падает на исправленном коде или «зеленеет» на старом.
@@ -419,7 +419,7 @@ light devtools session stop              # summary.md
 light dev --stop                         # остановить supervisor + приложение
 ```
 
-- **Ключи в runtime-режиме (0.22.0; `@scroll` — 0.23.0).** Если у элемента есть
+- **Ключи в runtime-режиме (0.22.0; `@scroll` — с 0.23.0).** Если у элемента есть
   обработчик, ключ —
   **имя обработчика** по приоритету `@click` → `@dblclick` → `@mousedown` →
   `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` →
@@ -444,13 +444,20 @@ light dev --stop                         # остановить supervisor + п�
 - **Web UI** — `http://127.0.0.1:9228` (`--no-web`, `--web-port`), SSE каждые
   500 мс; без приложения — «Ожидание приложения…».
 
-### Известные ограничения 0.22.0
+### Известные ограничения 0.23.0
 
-`select` нельзя переключить через DevTools; `aria-label` на кастомных элементах
-теряется; `<tooltip>`/`<dialog>`/`<progress>`/`<toast-container>` игнорируют
-`pointer-events`; `<progress>` игнорирует `width`; невалидные `size`/`color` у
-`<icon>` молча игнорируются. Это ограничения, а не образец для новых фич —
-фиксируйте их в отчёте, не «чините молча» вне ТЗ.
+**Данные (`<table>`/`<list>`, v1):** ячейки таблиц и элементы списков — только
+текст (`Vec<String>`); `source` уникален в пределах UI-потока (в multi-window —
+разные id); при смене фильтра скролл клампится, а не сбрасывается в начало;
+`widget-table`/`widget-list` не входят в default-фичи `light-fw-ui`.
+
+**UI/CLI (с 0.22.0):** `select` нельзя переключить через DevTools; `aria-label`
+на кастомных элементах теряется; `<tooltip>`/`<dialog>`/`<progress>`/
+`<toast-container>` игнорируют `pointer-events`; `<progress>` игнорирует
+`width`; невалидные `size`/`color` у `<icon>` молча игнорируются.
+
+Это ограничения, а не образец для новых фич — фиксируйте их в отчёте, не
+«чините молча» вне ТЗ.
 
 ## Headless-проект (без GUI)
 

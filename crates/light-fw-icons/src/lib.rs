@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! light-fw-icons = "0.22"
+//! light-fw-icons = "0.23"
 //!
 //! [package.metadata.light.provides]
 //! elements = ["icon"]
@@ -118,7 +118,7 @@ impl CustomElement for Icon {
 #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
 static ICON_FACTORY: CustomElementFactory = CustomElementFactory {
     tag: TAG,
-    core_version_req: "^0.22",
+    core_version_req: "^0.23",
     crate_name: env!("CARGO_PKG_NAME"),
     provides: &[TAG],
     factory: || Box::new(Icon),

@@ -19,8 +19,9 @@
 | `light-fw` | Фасад **GUI-first**: реэкспортирует ядро, макросы и подключённые компоненты. Default-фичи: `elements-basic`, `window`, `softbuffer-backend`, `a11y-winit`. |
 | `light-fw-element-form` | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`, `<option>`. |
 | `light-fw-behavior-validation` | Компонент-поведение: `required`, `:validator`, `@validate`. |
+| `light-fw-ui` | Готовые виджеты (Plugin API): `<tooltip>`, `<toast-container>`, `<dialog>`, `<progress>`; `<table>`/`<list>` — за фичами `widget-table`/`widget-list` (0.23.0, не в default). |
 | `light-fw-icons` | Крейт-плагин: `<icon name="…" size="…" color="…" />` — 1001 монохромная иконка (0.22.0). Шрифт набора регистрируется в generic-хуке `EXTRA_FONTS` (`light-gui/window::font`); ядро об иконках не знает. |
-| `light` | Бинарник `light`: команды `build`, `dev`, `check`, `add`, `search`, `publish`. |
+| `light` | Бинарник `light`: CLI (`init`, `check`, `suggest`, `search`, `doctor`, `add`, `remove`, `lock`, `update`, `vendor`, `publish`, `build`, `dev`, `devtools`). |
 | `light-fw-cli-core` | Логика CLI без привязки к терминалу: анализ, план, применение, lock, hot-reload supervisor. |
 | `light-fw-devtools-web` | Internal: HTTP-сервер Web UI DevTools. Публикуется как зависимость `light`, не позиционируется как пользовательский компонент. |
 | `light-demo` | Демонстрационное приложение и примеры. |

@@ -420,5 +420,5 @@ fn table_registered_in_distributed_slice() {
     assert_eq!(factory.tag, "table");
     assert_eq!(factory.crate_name, "light-fw-ui");
     assert_eq!(factory.provides, &["table"]);
-    assert_eq!(factory.core_version_req, "^0.22");
+    assert_eq!(factory.core_version_req, "^0.23");
 }
