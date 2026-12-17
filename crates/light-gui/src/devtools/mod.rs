@@ -221,6 +221,30 @@ pub enum DevToolsCommand {
     Shutdown,
 }
 
+impl DevToolsCommand {
+    /// Нужен ли перерисовочный проход после команды.
+    ///
+    /// Read-only команды (`Tree`, `LayoutCmd`, `Find`, `SaveState`, `SaveAll`)
+    /// не меняют состояние ни одного окна, а `Shutdown` завершает event loop —
+    /// обе группы не требуют перерисовки. `Shot` сам вызывает `invalidate()` +
+    /// redraw; остальные команды делают это в своих обработчиках.
+    ///
+    /// Ключевой эффект: Web-UI поллер шлёт `TREE` каждые 500 мс; без этого
+    /// guard он держит приложение в постоянном redraw-цикле (≈2 fps в простое)
+    /// и искажает метрики Phase C.
+    pub(crate) fn needs_redraw(&self) -> bool {
+        !matches!(
+            self,
+            Self::Tree { .. }
+                | Self::LayoutCmd { .. }
+                | Self::Find { .. }
+                | Self::SaveState
+                | Self::SaveAll { .. }
+                | Self::Shutdown
+        )
+    }
+}
+
 /// Метрики производительности (FPS, frame, diff, layout, click),
 /// ТЗ 0.23.0 (Phase C).
 pub mod metrics;
