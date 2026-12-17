@@ -221,6 +221,9 @@ pub enum DevToolsCommand {
     Shutdown,
 }
 
+/// Метрики производительности (FPS, frame, diff, layout, click),
+/// ТЗ 0.23.0 (Phase C).
+pub mod metrics;
 /// Сериализация дерева и раскладки для DevTools.
 pub mod serialize;
 /// TCP-сервер для DevTools: отдаёт последний JSON-снимок по построчному
@@ -229,6 +232,7 @@ pub mod server;
 /// Снимок состояния: дерево, состояние и (опционально) раскладка.
 pub mod snapshot;
 
+pub use metrics::{DevToolsMetrics, DurationStats};
 pub use serialize::*;
 pub use snapshot::*;
 

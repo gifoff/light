@@ -136,6 +136,8 @@ impl WindowState {
 
 impl WindowState {
     pub(super) fn redraw(&mut self) -> crate::Result<()> {
+        #[cfg(feature = "devtools")]
+        let frame_start = Instant::now();
         let window = Arc::clone(&self.window);
         self.scale = window.scale_factor() as f32;
         let size = window.inner_size();
@@ -166,8 +168,12 @@ impl WindowState {
             inner: self.font.as_ref(),
             scale: self.scale,
         };
+        #[cfg(feature = "devtools")]
+        let layout_start = Instant::now();
         let mut layout = Layout::build(&tree, (self.width as f32, self.height as f32), &metrics);
         layout.apply_scroll_offsets(&self.scroll);
+        #[cfg(feature = "devtools")]
+        let layout_ms = layout_start.elapsed().as_millis() as f64;
         // Контейнеры, у которых больше нет прокрутки, сбрасываем: иначе при
         // следующем появлении большого контента он откроется уже прокрученным
         // в пустоту.
@@ -178,11 +184,15 @@ impl WindowState {
         // через on_event.
         self.custom_instances = light_vdom::runtime::drain_custom_instances();
         let full = self.full_redraw;
+        #[cfg(feature = "devtools")]
+        let mut diff_ms: Option<f64> = None;
         let mut damage = if full {
             vec![Rect::new(0.0, 0.0, self.width as f32, self.height as f32)]
         } else {
             match (self.tree.as_ref(), self.layout.as_ref()) {
                 (Some(old_tree), Some(old_layout)) => {
+                    #[cfg(feature = "devtools")]
+                    let diff_start = Instant::now();
                     let patch = diff(old_tree, &tree);
                     let mut damaged =
                         damage_regions(&snapshot_rects(old_layout), &layout, &patch.changed);
@@ -190,6 +200,10 @@ impl WindowState {
                     // раньше была полоса, чтобы не осталась «фантомная» после
                     // исчезновения прокрутки.
                     damaged.extend(scrollbar_strip_damage(old_layout, &layout, self.scale));
+                    #[cfg(feature = "devtools")]
+                    {
+                        diff_ms = Some(diff_start.elapsed().as_millis() as f64);
+                    }
                     damaged
                 }
                 _ => vec![Rect::new(0.0, 0.0, self.width as f32, self.height as f32)],
@@ -215,10 +229,20 @@ impl WindowState {
             self.push_accessibility();
         }
         if damage.is_empty() {
+            // Кадра нет: клик, который не вызвал изменения, не дойдёт до
+            // present(), поэтому ожидающий клик сбрасываем.
+            #[cfg(feature = "devtools")]
+            crate::devtools::metrics::clear_pending_click();
             return Ok(());
         }
         self.paint(&damage);
         self.surface.present()?;
+        #[cfg(feature = "devtools")]
+        crate::devtools::metrics::record_frame(
+            frame_start.elapsed().as_millis() as f64,
+            layout_ms,
+            diff_ms,
+        );
         Ok(())
     }
 

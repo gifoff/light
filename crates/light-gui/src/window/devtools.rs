@@ -5,6 +5,8 @@ use super::wheel::{WheelTargetError, resolve_wheel_target};
 use light_vdom::layout::{Layout, PlacedNode};
 #[allow(unused_imports)]
 use light_vdom::{Event as DomEvent, KeyInfo};
+#[cfg(all(feature = "devtools", feature = "async-runtime"))]
+use std::time::Instant;
 
 impl App {
     #[cfg(feature = "a11y-winit")]
@@ -72,9 +74,11 @@ impl App {
                 // проверка disabled + отправки формы (handle_submit) до диспетчеризации.
                 // `dispatch_checked` (WindowState) делает обе проверки и затем вызывает
                 // `component.dispatch`; прямой `component.dispatch` их обходил.
+                let click_start = Instant::now();
                 let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
                     || window.dispatch_custom_nearest(&key, &event);
+                crate::devtools::metrics::record_click(click_start.elapsed().as_millis() as f64);
                 if handled {
                     window.invalidate();
                 }
