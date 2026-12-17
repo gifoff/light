@@ -55,11 +55,12 @@ if [[ "$total" -eq 0 ]]; then
     exit 1
 fi
 
-# Sanity-check: все 15 workspace-крейтов в lock имеют новую версию.
+# Sanity-check: все 18 workspace-крейтов в lock имеют новую версию.
 for pkg in light light-demo light-fw light-fw-behavior-validation \
-           light-fw-cli-core light-fw-core light-fw-devtools-web \
-           light-fw-element-form light-fw-html light-fw-macros light-gui \
-           light-reactivity light-render-cpu light-render-gpu light-vdom; do
+           light-fw-cli-core light-fw-core light-fw-css light-fw-devtools-web \
+           light-fw-element-form light-fw-html light-fw-icons light-fw-macros \
+           light-fw-ui light-gui light-reactivity light-render-cpu \
+           light-render-gpu light-vdom; do
     grep -qzA1 "^name = \"$pkg\$" Cargo.lock >/dev/null 2>&1 || true
     if ! awk -v p="$pkg" -v v="$NEW" '
         /^name = "/ { p0=$0 }
@@ -72,4 +73,4 @@ done
 
 echo ""
 echo "Всего заменено: $total (версия $OLD -> $NEW)"
-echo "Санити-чек: все 15 workspace-крейтов в Cargo.lock имеют $NEW. OK"
+echo "Санити-чек: все 18 workspace-крейтов в Cargo.lock имеют $NEW. OK"

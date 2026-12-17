@@ -10,6 +10,7 @@ Light — декларативный реактивный GUI-фреймворк
 - [Шаблоны](#шаблоны)
 - [Текстовые узлы и наследование стиля](#текстовые-узлы-и-наследование-стиля)
 - [Стили элементов](#стили-элементов)
+- [Таблица и список](#таблица-и-список)
 - [Кнопки](#кнопки)
 - [Фон и прозрачность](#фон-и-прозрачность)
 - [Директивы](#директивы)
@@ -54,7 +55,7 @@ Light строится на нескольких принципах:
 
 ```toml
 [dependencies]
-light-fw = "0.22"
+light-fw = "0.23"
 
 [features]
 # Включает поддержку hot-reload и DevTools
@@ -163,7 +164,7 @@ Light собран по принципу «платите только за то
 интеграция доступности:
 
 ```toml
-light-fw = "0.22" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
+light-fw = "0.23" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
 ```
 
 Для показа через `wgpu` включите `wgpu-backend`. Если включены обе фичи,
@@ -182,7 +183,7 @@ light-fw = "0.22" # default = ["elements-basic", "window", "softbuffer-backend",
 | `light-render-cpu`          | Программная отрисовка через `softbuffer` (CPU-бэкенд). Вынесен из `light-gui` (0.20.0, этап 5)        | фича `softbuffer-backend` |
 | `light-render-gpu`          | Аппаратная отрисовка через `pixels` (wgpu/naga). Вынесен из `light-gui` (0.20.0, этап 5)             | фича `wgpu-backend` |
 | `light-fw`                  | Мета-крейт: реэкспортирует ядро, макросы и подключённые компоненты                                    | обычная зависимость |
-| `light-fw-ui`               | Готовые виджеты: `<tooltip>`, `<toast-container>`, `<dialog>`, `<progress>` (Plugin API)                | фичи крейта (`async-runtime`, `widget-progress`) + `use light_fw_ui as _;` |
+| `light-fw-ui`               | Готовые виджеты: `<tooltip>`, `<toast-container>`, `<dialog>`, `<progress>`, `<table>`, `<list>` (Plugin API) | фичи крейта (`async-runtime`, `widget-progress`, `widget-table`, `widget-list`) + `use light_fw_ui as _;` |
 | `light-fw-icons`             | Иконки: `<icon name="…" />` — 1001 монохромная иконка (Plugin API, 0.22.0)                              | обычная зависимость + `use light_fw_icons as _;` |
 | `light-fw-element-form`      | Компонент-элемент: `<checkbox>`, `<radio>`, `<select>`/`<option>`                                      | фича `elements-form` или прямая зависимость |
 | `light-fw-behavior-validation` | Компонент-поведение: `required`, `:validator`, `@validate`                                             | фича `validation` или прямая зависимость |
@@ -261,7 +262,7 @@ light-fw = "0.22" # default = ["elements-basic", "window", "softbuffer-backend",
 Минимальная сборка — только базовые элементы без окна:
 
 ```toml
-light-fw = { version = "0.22", default-features = false, features = ["elements-basic"] }
+light-fw = { version = "0.23", default-features = false, features = ["elements-basic"] }
 ```
 
 Если шаблон использует элемент, для которого фича не включена, компилятор сообщит об ошибке и подскажет, какую фичу добавить. Пользовательскую валидацию включает `validation`; ограничения размера — `min-max-size`.
@@ -349,7 +350,7 @@ light suggest # что стоит добавить
 
 ```
 🟢 Установлено:
-  - light-fw-element-form 0.22.0 (elements: select, checkbox, radio, option)
+  - light-fw-element-form 0.23.0 (elements: select, checkbox, radio, option)
 
 🟡 Доступно (установить):
   - datepicker → light-widget-datepicker ^0.18
@@ -358,7 +359,7 @@ light suggest # что стоит добавить
   - my-custom-tag
 
 🗑 Не используется (можно убрать из Cargo.toml):
-  - light-fw-behavior-validation 0.22.0
+  - light-fw-behavior-validation 0.23.0
 
 ⚠️ Конфликты:
   - datepicker: light-widget-datepicker, light-fw-datepicker
@@ -436,7 +437,7 @@ Light doctor
   ⚠ light.lock отсутствует (воспроизводимость не гарантирована)
 
 Компоненты (1):
-  ✓ light-fw-element-form 0.22.0 (совместим)
+  ✓ light-fw-element-form 0.23.0 (совместим)
 ```
 
 ### `light search <запрос>`
@@ -603,7 +604,7 @@ $ light add light-fw-datepicker --features calendar,timezone --yes
 Для `<image>` включите фичу `image-support`:
 
 ```toml
-light-fw = { version = "0.22", features = ["image-support"] }
+light-fw = { version = "0.23", features = ["image-support"] }
 ```
 
 ```html
@@ -637,7 +638,7 @@ fn load_avatar(path: &Path) -> light_fw::Result<ImageData> {
 диалог доступен с фичей `file-dialog`:
 
 ```toml
-light-fw = { version = "0.22", features = ["image-support", "file-dialog"] }
+light-fw = { version = "0.23", features = ["image-support", "file-dialog"] }
 ```
 
 ```rust
@@ -966,7 +967,7 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.22" }
+light-fw-ui = { version = "0.23" }
 ```
 
 В `main.rs` (обязательно, иначе линкер вырежет registration из `distributed_slice`):
@@ -1018,7 +1019,108 @@ elements = ["progress"]
 
 ### Ограничения
 
-- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.22", default-features = false, features = ["async-runtime"] }`.
+- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+
+## Таблица и список
+
+`<table>` — виртуализированная таблица (режимы `virtual`, `pages`, `infinite`); `<list>` — виртуализированный список. Виджеты крейта `light-fw-ui` (Plugin API), **не включены по умолчанию** (фичи `widget-table` / `widget-list`).
+
+### Подключение
+
+В `Cargo.toml`:
+
+```toml
+[dependencies]
+light-fw = "0.23"
+light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }
+```
+
+(Дефолт-фичи `light-fw-ui` — `async-runtime` и `widget-progress` — сохраняются; как их вырезать — см. «Ограничения».)
+
+В `main.rs` (обязательно, иначе линкер вырежет registration из `distributed_slice`):
+
+```rust
+use light_fw::prelude::*;
+use light_fw_ui as _;  // ← linkme gotcha: без этой строки <table>/<list> не зарегистрируются
+```
+
+Данные хранятся в `TableHandle` / `ListHandle` и привязываются к виджету по `source`:
+
+```rust
+use light_fw_ui::widgets::data::{TableHandle, ListHandle, TextRow, TextItem};
+
+let users = TableHandle::new("users", rows);   // rows: Vec<TextRow>
+let feed = ListHandle::new("feed", items);     // items: Vec<TextItem>
+```
+
+### Атрибуты `<table>`
+
+| Атрибут          | Тип                         | Дефолт              | Описание                                                        |
+| ---------------- | --------------------------- | ------------------- | --------------------------------------------------------------- |
+| `source`         | string                      | (без него — пустой) | Ключ `TableHandle` в реестре                                   |
+| `mode`           | `virtual`/`pages`/`infinite`| `virtual`           | Режим: виртуальный скроллер / пагинация / бесконечная подгрузка |
+| `row-height`     | px                          | `32`                | Высота строки                                                  |
+| `height`         | px                          | `300`               | Высота скроллера                                               |
+| `buffer`         | number                      | `3`                 | Буфер (строк)                                                  |
+| `page-size`      | number                      | `20`                | Строк на страницу (только `pages`)                             |
+| `columns`        | string                      | (без заголовка)     | Заголовки, через запятую                                       |
+| `column-spans`   | string                      | равные веса `1`     | Веса колонок по 12-колонковой сетке, через запятую            |
+| `pagination`     | `header`/`footer`/`none`    | `footer`            | Позиция строки пагинации (только `pages`; `none` — без строки)    |
+
+### Атрибуты `<list>`
+
+| Атрибут       | Тип     | Дефолт              | Описание                              |
+| ------------- | ------- | ------------------- | ------------------------------------- |
+| `source`      | string  | (без него — пустой) | Ключ `ListHandle` в реестре           |
+| `item-height` | px      | `32`                | Высота элемента                       |
+| `height`      | px      | `300`               | Высота скроллера                      |
+| `buffer`      | number  | `3`                 | Буфер (элементов)                     |
+
+### 12-колонковая сетка (`column-spans`)
+
+`column-spans="2,4,4,2"` задаёт веса колонок по 12-колонковой сетке (по конвенции сумма весов = 12). Каждая клетка получает `width: 0`, `flex-grow: <вес>`, `flex-shrink: 0`, поэтому колонка занимает долю ширины таблицы, пропорциональную её весу (`width_i ∝ weight_i / sum(weights)`). Без атрибута — равные веса (`1`). Заголовок и все строки используют одну и ту же сетку (ключи `tbl:<source>:header:c{i}` и `tbl:<source>:row-<id>:c{i}`), поэтому колонки всегда выровнены.
+
+### Слоты
+
+Прямые дети `<table>` с `slot="header"` / `slot="footer"` добавляются в соответствующий контейнер. Header-слот — до заголовочной строки; footer-слот — после пагинации. Дети без слота и с неизвестным слотом не рендерятся.
+
+Пример:
+
+```html
+<table source="users" mode="virtual" columns="id,name,city,amount" column-spans="2,4,4,2" row-height="32" height="300" buffer="3">
+    <text slot="header" v-model="query" placeholder="Поиск" aria-label="field-query" width="260" margin="6" />
+    <span slot="header" aria-label="filtered-count">filtered = {{ filtered }}</span>
+</table>
+```
+
+### Пагинация
+
+`pagination="header"` — строка пагинации внутри заголовка; `pagination="footer"` (дефолт) — внутри футера. `pagination="none"` — пагинация отсутствует.
+
+### Тема (0.23.0)
+
+Таблица и список имеют встроенную тему (цвета и размеры фиксированы в крейте `light-fw-ui`; переопределение из разметки пока не поддерживается):
+
+| Элемент                       | Цвет     |
+| ----------------------------- | -------- |
+| Фон корня                     | `#FFFFFF` |
+| Фон альтернативной строки (зебра) | `#F8FAFC` |
+| Фон заголовочной строки       | `#F1F5F9` |
+| Фон футера                    | `#F8FAFC` |
+| Текст заголовка               | `#0F172A` |
+| Текст клеток                  | `#64748B` |
+| Рамка                         | `#E2E8F0` |
+
+- Заголовочная строка — `36` px; отступ клетки — `8` px; размер шрифта клеток — `13`.
+- Цвета темы пока нельзя переопределить из разметки.
+- Зебра строится по индексу в текущей видимой области (не по номеру строки данных).
+
+### Ограничения
+
+- Фичи `widget-table` / `widget-list` **не входят** в default — подключаются явно через `features` (в примерах: `light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }`).
+- `default-features = false` отключает дефолтные фичи (`async-runtime`, `widget-progress`), а не таблицы/список: `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+- `<list>` не поддерживает слоты (дети игнорируются).
+- Ограничения `Style` (задокументировано, не чинится): нет `font-weight` / `border-radius` / border по отдельным сторонам / `gap` / `:hover`; CSS-классы не применяются к программно собранному поддереву.
 
 ## Кнопки
 
@@ -1240,12 +1342,29 @@ fn collect_errors(&self) -> Result<(), Vec<(String, String)>> {
 | `@mousemove`  | Движение курсора над узлом.        | `fn(&self, x: f32, y: f32)`               |
 | `@keydown`    | Нажатие клавиши.                   | `fn(&self, info: KeyInfo)`                |
 | `@keyup`      | Отпускание клавиши.                | `fn(&self, info: KeyInfo)`                |
+| `@scroll`     | Прокрутка контейнера `overflow="auto"`/`"scroll"`. | `fn(&self, info: ScrollInfo)` |
 
-Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`.
+Все события таблицы можно проверить на живом окне через `light devtools`: `click`, `dblclick`, `mouse-down`/`mouse-up`, `move`/`move-leave` (`mouseenter`/`mouseleave`), `mouse-move`, `type`, `key`, `wheel` (прокрутка: `--key`, `--dy`/`--dx`; положительные дельты — вниз/вправо).
 
-В режиме `light dev` (runtime-шаблоны) все события доставляются по имени обработчика — явный `key="..."` не нужен, но если он задан, ключом узла становится он. Без явного ключа ключ узла в `light devtools tree/find` — имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup`. Имя обработчика должно быть уникальным в шаблоне: если два узла используют одно имя, срабатывает первый найденный. Сложные выражения в обработчике (`save('x')`, `Dom::…`) runtime-диспетчеризации не подлежат: без литерального `key` такой шаблон целиком рендерится статическим деревом — обработчик работает, но разметка не перезагружается на лету (hot-reload); с `key="..."` сложный обработчик работает и в runtime.
+В режиме `light dev` (runtime-шаблоны) все события доставляются по имени обработчика — явный `key="..."` не нужен, но если он задан, ключом узла становится он. Без явного ключа ключ узла в `light devtools tree/find` — имя первого обработчика по приоритету `@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup` → `@scroll`. Имя обработчика должно быть уникальным в шаблоне: если два узла используют одно имя, срабатывает первый найденный. Сложные выражения в обработчике (`save('x')`, `Dom::…`) runtime-диспетчеризации не подлежат: без литерального `key` такой шаблон целиком рендерится статическим деревом — обработчик работает, но разметка не перезагружается на лету (hot-reload); с `key="..."` сложный обработчик работает и в runtime.
 
 Событие доставляется, начиная с **самого глубокого** узла под курсором, и всплывает вверх по дереву, пока обработчик не вернёт `true` (обработал). `@mouseenter`/`@mouseleave` генерируются один раз при входе/выходе курсора в узел. Такая модель похожа на DOM-события в браузере, но без фазы перехвата.
+
+`@scroll` доставляется прокручиваемому узлу и всплывает к родителям, но вызывает только свой обработчик: `Scroll` не активирует `@click`. Событие приходит при изменении смещения — колесом, трекпадом или полосой прокрутки; на границе прокрутки (смещение не изменилось) его нет. В `ScrollInfo` поля `x`/`y` — текущее смещение, `max_x`/`max_y` — предел прокрутки:
+
+```rust
+use light_fw::vdom::ScrollInfo;
+
+impl App {
+    fn on_scroll(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
+    }
+}
+```
+
+```html
+<div width="320" height="180" overflow="auto" @scroll="on_scroll">…</div>
+```
 
 ## Курсор мыши
 
@@ -1352,7 +1471,7 @@ struct App {}
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.22" }
+light-fw-ui = { version = "0.23" }
 ```
 
 В `main.rs` (обязательно):
@@ -1599,7 +1718,7 @@ items.each(|item| println!("{item}"));
 // Cargo.toml
 // [dependencies]
 // light-fw-core = { path = "…", default-features = false }
-// (для crates.io-версии: light-fw-core = { version = "0.22", default-features = false })
+// (для crates.io-версии: light-fw-core = { version = "0.23", default-features = false })
 
 use light_fw_core::reactive::Property;
 use light_fw_core::watch;
@@ -2289,7 +2408,10 @@ light dev --web-port 8080 # кастомный порт
 - Кнопки: **Refresh** (обновить), **Click selected** (кликнуть по выделенному
   узлу), **Screenshot** (скачать PNG base64);
 - SSE (`/api/events`) — автоматическое обновление каждые 500 мс без
-  перезагрузки страницы.
+  перезагрузки страницы;
+- Панель метрик производительности (fps, frame, diff, layout, click,
+  click-to-frame, idle) — данные приходят в `metrics`-поле SNAPSHOT;
+  в простое (без действий) fps = 0.
 
 **Конфигурация:**
 
@@ -2345,6 +2467,26 @@ data: {"kind":"error", "data": {"message": "..."}}       // если TCP нед�
 
 Если TCP-сервер (порт 9229) недоступен, `/api/*` возвращает
 `{"ok": false, "error": "devtools not running"}` (HTTP 200).
+
+**Метрики производительности (0.23.0):**
+
+Панель метрик строится из поля `metrics` снимка состояния. Поля:
+
+| Поле | Значение |
+|------|----------|
+| `fps` | отрисованные кадры за последние 1000 мс (`0`, если окно простое) |
+| `idle_ms` | мс с последнего отрисованного кадра (`null` до первого кадра) |
+| `frame_ms` | полная перерисовка кадра до `present()` (count/last/avg/max) |
+| `diff_ms` | diff + `damage_regions` (пропускается при full-redraw и когда кадра нет) |
+| `layout_ms` | `Layout::build` + `apply_scroll_offsets` |
+| `click_ms` | время диспетчеризации клика |
+| `click_to_frame_ms` | время от начала клика до `present()` следующего кадра |
+| `count` | общее число записей (кадры + клики) |
+
+Длительности выражены в миллисекундах с дробной частью. Метрики доступны
+только при включённой фиче `devtools` (входит в `light-fw/dev-mode`, т.е. в
+`light dev`). Поле `metrics` в SNAPSHOT опциональное: старые снимки без этого
+поля и снимки с `metrics: null` остаются совместимы.
 
 ![Web UI DevTools](assets/webdevtools.png)
 
@@ -2444,6 +2586,10 @@ CLI-команды для работы с компонентами (`light searc
 оформление задаёт плагин своими атрибутами. Для тестов, которым нужна именно
 compile-time ветка, есть `Component::render_static()`.
 
+В `on_event` поле `ctx.target` — ключ узла, получившего событие; если событие
+пришло изнутри кастомного элемента (например, клик по дочернему узлу), это
+самый глубокий узел hit-стека, а не обязательно корень плагина.
+
 **Пример** — `examples/plugin-demo`:
 
 ```rust
@@ -2487,7 +2633,7 @@ pub struct Datepicker { /* … */ }
 ```toml
 # Cargo.toml приложения
 [dependencies]
-light-fw-icons = "0.22"
+light-fw-icons = "0.23"
 
 # Разрешает тег `<icon>` макросу `#[template]` в этом пакете.
 [package.metadata.light.provides]

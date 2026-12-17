@@ -591,6 +591,14 @@ impl Generator {
             quote!(::light_fw::vdom::Event::Keyup(__info)),
             Some(quote!(__info.clone())),
         )?;
+        self.push_event_handler(
+            element,
+            "@scroll",
+            "data-event-scroll",
+            "Scroll",
+            quote!(::light_fw::vdom::Event::Scroll(__info)),
+            Some(quote!(__info.clone())),
+        )?;
         Ok(())
     }
 
@@ -720,6 +728,18 @@ impl Generator {
                     }
                 });
             }
+        }
+        // 0.23.0: `@scroll` — как `@keydown`/`@keyup`, но с `ScrollInfo` в
+        // аргументах. В static-дерево попадает статическая ветка; runtime-
+        // доставка — через `data-event-scroll` (см. `push_event_handler`).
+        if let Some(handler) = attr_value(&element.attrs, "@scroll") {
+            let call = self.handler_call(handler, Some(quote!(__info.clone())))?;
+            branches.push(quote! {
+                if let ::light_fw::vdom::Event::Scroll(__info) = &__event {
+                    #call;
+                    return true;
+                }
+            });
         }
         Ok(branches)
     }

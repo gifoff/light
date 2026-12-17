@@ -1,6 +1,12 @@
 use super::app::App;
+#[cfg(all(feature = "devtools", feature = "async-runtime"))]
+use super::wheel::{WheelTargetError, resolve_wheel_target};
+#[cfg(all(feature = "devtools", feature = "async-runtime"))]
+use light_vdom::layout::{Layout, PlacedNode};
 #[allow(unused_imports)]
 use light_vdom::{Event as DomEvent, KeyInfo};
+#[cfg(all(feature = "devtools", feature = "async-runtime"))]
+use std::time::Instant;
 
 impl App {
     #[cfg(feature = "a11y-winit")]
@@ -68,9 +74,13 @@ impl App {
                 // проверка disabled + отправки формы (handle_submit) до диспетчеризации.
                 // `dispatch_checked` (WindowState) делает обе проверки и затем вызывает
                 // `component.dispatch`; прямой `component.dispatch` их обходил.
+                let click_start = Instant::now();
                 let handled = window.dispatch_checked(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event);
+                    || window.dispatch_custom_nearest(&key, &event);
+                crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                    click_start.elapsed(),
+                ));
                 if handled {
                     window.invalidate();
                 }
@@ -467,7 +477,7 @@ impl App {
                 //    статических ветках `dispatch`.
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -493,7 +503,7 @@ impl App {
                 // `@mouseleave` в табл. handlers сгенерированного макроса).
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -503,7 +513,7 @@ impl App {
             crate::devtools::DevToolsCommand::Dblclick { key, response_tx } => {
                 // ТЗ PHASE5-01: двойной клик — та же цепочка доставки, что у
                 // `MoveEnter`/`MoveLeave`: `dispatch` → `dispatch_vmodel` →
-                // `dispatch_custom_event` → `invoke_handler`.
+                // `dispatch_custom_nearest` → `invoke_handler`.
                 let Some(window) = self.devtools_window_mut() else {
                     let _ = response_tx.send(false);
                     return;
@@ -511,7 +521,7 @@ impl App {
                 let event = DomEvent::Dblclick;
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -532,7 +542,7 @@ impl App {
                 let event = DomEvent::Mousedown(button);
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -553,7 +563,7 @@ impl App {
                 let event = DomEvent::Mouseup(button);
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
@@ -577,12 +587,42 @@ impl App {
                 let event = DomEvent::Mousemove { x, y };
                 let handled = window.component.dispatch(&key, event.clone())
                     || window.component.dispatch_vmodel(&key, &event)
-                    || window.dispatch_custom_event(&key, &event)
+                    || window.dispatch_custom_nearest(&key, &event)
                     || window.component.invoke_handler(&key, event.clone());
                 if handled {
                     window.invalidate();
                 }
                 let _ = response_tx.send(handled);
+            }
+            // ТЗ 0.23.0: Wheel — прокрутка узла (или ближайшего
+            // прокручиваемого предка) с доставкой `Event::Scroll` узлу и
+            // предкам. Узел ищется в раскладке по ключу; прокручиваемость —
+            // через `first_scrollable` (корень не считается). Положительная
+            // дельта — вниз/вправо; при клампе ответ всё равно `ok`.
+            crate::devtools::DevToolsCommand::Wheel {
+                key,
+                dx,
+                dy,
+                response_tx,
+            } => {
+                let Some(window) = self.devtools_window_mut() else {
+                    let _ = response_tx.send(Some("unknown key".to_owned()));
+                    return;
+                };
+                // Разрешение цели до mut-операций: заимствование
+                // `window.layout` должно завершиться до `apply_wheel`.
+                let response = match wheel_target(window.layout.as_ref(), &key) {
+                    Err(WheelTargetError::UnknownKey) => "unknown key".to_owned(),
+                    Err(WheelTargetError::NotScrollable) => "not scrollable".to_owned(),
+                    Ok(_) => {
+                        if let Some(info) = window.apply_wheel(&key, dx, dy) {
+                            window.deliver_scroll(&key, info);
+                            window.invalidate();
+                        }
+                        "ok".to_owned()
+                    }
+                };
+                let _ = response_tx.send(Some(response));
             }
             // ТЗ PHASE3-04: Shutdown — реальное завершение приложения происходит
             // в `window/events.rs` (`event_loop.exit()`), до попадания сюда.
@@ -590,5 +630,154 @@ impl App {
             // дошла до обработчика команд — ничего не делаем.
             crate::devtools::DevToolsCommand::Shutdown => {}
         }
+    }
+}
+
+/// Разрешает цель команды DevTools `WHEEL` по раскладке: сам узел или
+/// ближайший прокручиваемый предок (корень не учитывается).
+///
+/// Если раскладки ещё нет (окно не расложено) — цель считается неизвестной,
+/// чтобы ответ был единообразным с `unknown key`.
+#[cfg(all(feature = "devtools", feature = "async-runtime"))]
+pub(super) fn wheel_target<'a>(
+    layout: Option<&'a Layout>,
+    key: &str,
+) -> Result<&'a PlacedNode, WheelTargetError> {
+    match layout {
+        Some(layout) => resolve_wheel_target(layout, key),
+        None => Err(WheelTargetError::UnknownKey),
+    }
+}
+
+#[cfg(all(feature = "devtools", feature = "async-runtime", test))]
+mod tests {
+    use super::WheelTargetError;
+    use super::wheel_target;
+    use light_vdom::layout::{Layout, TextMetrics};
+    use light_vdom::{NodeKind, Overflow, Size, Style, VElement};
+
+    /// Метрики заглушка: знак шириной 8px, высота строки 16px.
+    struct StubMetrics;
+
+    impl TextMetrics for StubMetrics {
+        fn measure(&self, text: &str, _size: f32) -> (f32, f32) {
+            (text.chars().count() as f32 * 8.0, 16.0)
+        }
+    }
+
+    /// Раскладка: колонка «row-1.0» без скролла и прокручиваемая «scroll-pane»
+    /// (контент 8 строк выше высоты контейнера — вертикальное переполнение:
+    /// 8*16 + 7*6 = 170px > 100px).
+    fn scroll_fixture() -> VElement {
+        let row = VElement::container(
+            "row-1.0",
+            NodeKind::Column,
+            vec![VElement::leaf(
+                "row-1.0.0",
+                NodeKind::Text {
+                    content: "Ряд".to_owned(),
+                },
+            )],
+        );
+        let lines = vec![
+            VElement::leaf(
+                "inner.0",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.1",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.2",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.3",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.4",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.5",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.6",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+            VElement::leaf(
+                "inner.7",
+                NodeKind::Text {
+                    content: "Линия".to_owned(),
+                },
+            ),
+        ];
+        let inner = VElement::container("inner", NodeKind::Column, lines);
+        let mut pane = VElement::container("scroll-pane", NodeKind::Column, vec![inner]);
+        pane.style = Style {
+            width: Size::Px(200.0),
+            height: Size::Px(100.0),
+            overflow_y: Overflow::Auto,
+            ..Style::default()
+        };
+        VElement::container("", NodeKind::Window, vec![row, pane])
+    }
+
+    /// ТЗ 0.23.0: ответ DevTools-команды `WHEEL` по раскладке: без раскладки
+    /// и для неизвестного ключа — `UnknownKey`, для узла без прокручиваемых
+    /// предков — `NotScrollable`, иначе — целевой узел.
+    #[test]
+    fn wheel_target_resolution() {
+        // Без раскладки — неизвестный ключ.
+        assert!(matches!(
+            wheel_target(None, "scroll-pane"),
+            Err(WheelTargetError::UnknownKey)
+        ));
+
+        let layout = Layout::build(&scroll_fixture(), (480.0, 320.0), &StubMetrics);
+        // Неизвестный ключ.
+        assert!(matches!(
+            wheel_target(Some(&layout), "missing"),
+            Err(WheelTargetError::UnknownKey)
+        ));
+        // Узел без прокручиваемых предков (корень не учитывается).
+        assert!(matches!(
+            wheel_target(Some(&layout), "row-1.0"),
+            Err(WheelTargetError::NotScrollable)
+        ));
+        // Колонка без переполнения, но с прокручиваемым предком — в предок.
+        assert_eq!(
+            wheel_target(Some(&layout), "inner").ok().map(|n| n.key),
+            Some("scroll-pane")
+        );
+        // Прокручиваемый контейнер — найден.
+        assert_eq!(
+            wheel_target(Some(&layout), "scroll-pane")
+                .ok()
+                .map(|n| n.key),
+            Some("scroll-pane")
+        );
+        // Непрокручиваемый узел внутри контейнера — разрешается в контейнер.
+        assert_eq!(
+            wheel_target(Some(&layout), "inner.0").ok().map(|n| n.key),
+            Some("scroll-pane")
+        );
     }
 }

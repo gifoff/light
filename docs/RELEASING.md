@@ -11,8 +11,8 @@
    ядра задаётся **в трёх местах**, и все три нужно поднять одновременно:
    `[package.metadata.light] core` в `Cargo.toml`, `core_version_req` в
    фабрике (`src/lib.rs`) и `core`/`version` в `crates/light-cli-core/registry.toml`.
-   Например, для 0.22.0: `core = "^0.22"`, `core_version_req: "^0.22"`,
-   `version = "0.22.0"` в реестре.
+   Например, для 0.23.0: `core = "^0.23"`, `core_version_req: "^0.23"`,
+   `version = "0.23.0"` в реестре.
 3. Обновите `CHANGELOG.md` и `docs/ROADMAP.md`.
 4. Прогоните проверки:
 
@@ -28,6 +28,16 @@
    $env:CARGO_BUILD_JOBS = "1"
    cargo clippy --workspace --all-targets --all-features -- -D warnings
    cargo test --workspace --all-features -j 2
+   ```
+
+   Версия Rust зафиксирована в `rust-toolchain.toml` (CI ставит её же через
+   `dtolnay/rust-toolchain@1.100.1`). Если в крейтах есть `#[cfg(unix)]`-код
+   (сейчас — `light-fw-cli-core`), на Windows-машине дополнительно проверьте
+   его компиляцию под Linux-таргет:
+
+   ```powershell
+   rustup target add x86_64-unknown-linux-gnu   # однократно
+   cargo clippy -p light-fw-cli-core --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
    ```
 
 5. Прогоните E2E-раннер по виджет-галерее (обязателен для релиза):
@@ -47,6 +57,12 @@
 ```bash
 cargo login
 ```
+
+Токен не должен попадать в терминальный вывод, скриншоты или отчёты. Для
+неинтерактивного запуска берите его из файла и удаляйте из окружения после
+публикации: `$env:CARGO_REGISTRY_TOKEN = (Get-Content <файл> -Raw).Trim()`,
+затем `Remove-Item Env:CARGO_REGISTRY_TOKEN`. При утечке — немедленно отзовите
+токен на crates.io и выпустите новый.
 
 ## 3. Проверка пакетов
 
@@ -92,6 +108,18 @@ git push origin vX.Y.Z
 cargo search light
 cargo install light --version X.Y.Z
 ```
+
+Отдельно проверьте, что опубликованный граф зависимостей резолвится из
+crates.io (не через path-зависимости): создайте проект во временном каталоге и
+соберите его.
+
+```bash
+light init smoke-release
+cd smoke-release
+cargo check
+```
+
+Ожидается: `light-fw vX.Y.Z` скачан с crates.io, `cargo check` — exit 0.
 
 ## Важно
 

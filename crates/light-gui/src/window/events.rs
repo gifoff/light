@@ -79,12 +79,18 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
                 return;
             }
+            // Мутающие команды сами вызывают `invalidate()` на окно, к которому
+            // адресованы; read-only команды (TREE/LAYOUT/FIND/SAVE_STATE/
+            // SAVE_ALL) состояние не меняют. Будим цикл только когда команда
+            // действительно может изменить UI — иначе фоновый поллер Web UI
+            // (TREE каждые 500 мс) держит приложение в постоянном redraw-цикле
+            // (≈2 fps в простое) и искажает метрики Phase C.
+            let needs_redraw = cmd.needs_redraw();
             self.handle_devtools_command(cmd);
-            // Перерисовываем все открытые окна: состояние могло измениться в
-            // любом из них, а `invalidate()` вызывается только для окна, к
-            // которому применили команду. Так инспектор сразу увидит результат.
-            for window in self.windows.values_mut() {
-                window.window.request_redraw();
+            if needs_redraw {
+                for window in self.windows.values_mut() {
+                    window.window.request_redraw();
+                }
             }
             return;
         }

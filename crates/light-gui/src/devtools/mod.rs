@@ -193,6 +193,24 @@ pub enum DevToolsCommand {
         /// Канал возврата результата обработки.
         response_tx: std::sync::mpsc::Sender<bool>,
     },
+    /// Симулировать прокрутку колесом мыши/трекпадом узла с ключом `key`
+    /// (отправляет [`Event::Scroll`](light_vdom::Event::Scroll) узлу и всем
+    /// его предкам; прокручивается сам узел или ближайший прокручиваемый
+    /// предок).
+    ///
+    /// Результат возвращается TCP-серверу по каналу `response_tx` строкой:
+    /// `ok` — прокручено, `unknown key` — узел не найден в раскладке,
+    /// `not scrollable` — под ключом нет прокручиваемого узла.
+    Wheel {
+        /// Ключ узла (атрибут `key="..."` или runtime-ключ).
+        key: String,
+        /// Горизонтальная дельта в пикселях (положительная — вправо).
+        dx: f32,
+        /// Вертикальная дельта в пикселях (положительная — вниз).
+        dy: f32,
+        /// Канал возврата: строковый ответ.
+        response_tx: std::sync::mpsc::Sender<Option<String>>,
+    },
     /// ТЗ PHASE3-04: завершить приложение — UI-поток завершает event loop.
     ///
     /// Используется `light dev --stop` и `light devtools session stop`:
@@ -203,6 +221,33 @@ pub enum DevToolsCommand {
     Shutdown,
 }
 
+impl DevToolsCommand {
+    /// Нужен ли перерисовочный проход после команды.
+    ///
+    /// Read-only команды (`Tree`, `LayoutCmd`, `Find`, `SaveState`, `SaveAll`)
+    /// не меняют состояние ни одного окна, а `Shutdown` завершает event loop —
+    /// обе группы не требуют перерисовки. `Shot` сам вызывает `invalidate()` +
+    /// redraw; остальные команды делают это в своих обработчиках.
+    ///
+    /// Ключевой эффект: Web-UI поллер шлёт `TREE` каждые 500 мс; без этого
+    /// guard он держит приложение в постоянном redraw-цикле (≈2 fps в простое)
+    /// и искажает метрики Phase C.
+    pub(crate) fn needs_redraw(&self) -> bool {
+        !matches!(
+            self,
+            Self::Tree { .. }
+                | Self::LayoutCmd { .. }
+                | Self::Find { .. }
+                | Self::SaveState
+                | Self::SaveAll { .. }
+                | Self::Shutdown
+        )
+    }
+}
+
+/// Метрики производительности (FPS, frame, diff, layout, click),
+/// ТЗ 0.23.0 (Phase C).
+pub mod metrics;
 /// Сериализация дерева и раскладки для DevTools.
 pub mod serialize;
 /// TCP-сервер для DevTools: отдаёт последний JSON-снимок по построчному
@@ -211,6 +256,7 @@ pub mod server;
 /// Снимок состояния: дерево, состояние и (опционально) раскладка.
 pub mod snapshot;
 
+pub use metrics::{DevToolsMetrics, DurationStats};
 pub use serialize::*;
 pub use snapshot::*;
 

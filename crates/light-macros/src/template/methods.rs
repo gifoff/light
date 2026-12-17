@@ -101,6 +101,7 @@ pub(super) fn build_methods(
         "Mousemove",
         "Keydown",
         "Keyup",
+        "Scroll",
     ] {
         let marker = format!("{variant}:");
         if !event_handlers
@@ -111,7 +112,7 @@ pub(super) fn build_methods(
         }
         let ident = Ident::new(variant, Span::call_site());
         let pat = match variant {
-            "Mousedown" | "Mouseup" | "Keydown" | "Keyup" => {
+            "Mousedown" | "Mouseup" | "Keydown" | "Keyup" | "Scroll" => {
                 quote!(::light_fw::vdom::Event::#ident(_))
             }
             "Mousemove" => quote!(::light_fw::vdom::Event::#ident { .. }),

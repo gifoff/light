@@ -18,12 +18,21 @@
 //! атрибутов, которых нет в `docs/guide.md`.
 
 pub(crate) mod common;
+
+#[cfg(any(feature = "widget-table", feature = "widget-list"))]
+pub mod data;
 pub mod dialog;
 pub mod toast;
 pub mod tooltip;
 
 #[cfg(feature = "widget-progress")]
 pub mod progress_bar;
+
+#[cfg(feature = "widget-table")]
+pub mod table;
+
+#[cfg(feature = "widget-list")]
+pub mod list;
 
 // Публичные реэкспорты: демо-приложения пишут
 // `use light_fw_ui::{show_toast, ToastContainer, Tooltip, ActiveToast, Dialog};`.
@@ -33,3 +42,9 @@ pub use tooltip::Tooltip;
 
 #[cfg(feature = "widget-progress")]
 pub use progress_bar::ProgressBar;
+
+#[cfg(feature = "widget-table")]
+pub use table::Table;
+
+#[cfg(feature = "widget-list")]
+pub use list::List;

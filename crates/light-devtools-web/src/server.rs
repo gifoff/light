@@ -511,6 +511,54 @@ mod tests {
         assert!(r.body.contains("unknown command: unknown"), "{}", r.body);
     }
 
+    /// ТЗ 0.23.0 (Phase C): HTML Web UI содержит панель метрик со всеми
+    /// обязательными id, размещённую между State и Event log.
+    #[test]
+    fn index_html_contains_metrics_panel() {
+        let r = route("/", "GET", "");
+        assert_eq!(r.status, 200);
+        for id in [
+            "metrics",
+            "metrics-meta",
+            "metric-fps",
+            "metric-frame",
+            "metric-diff",
+            "metric-layout",
+            "metric-click",
+            "metric-click-to-frame",
+            "metric-idle",
+        ] {
+            assert!(
+                r.body.contains(&format!("id=\"{id}\"")),
+                "нет id=\"{id}\" в index.html"
+            );
+        }
+        // Панель метрик между State (id="state") и Event log (id="log").
+        let state_pos = r.body.find("id=\"state\"").expect("нет секции state");
+        let metrics_pos = r.body.find("id=\"metrics\"").expect("нет панели метрик");
+        let log_pos = r.body.find("id=\"log\"").expect("нет event log");
+        assert!(
+            state_pos < metrics_pos && metrics_pos < log_pos,
+            "панель метрик должна быть между state и event log"
+        );
+    }
+
+    /// ТЗ 0.23.0 (Phase C): app.js рендерит метрики — `renderMetrics`
+    /// вызывается из `renderState` с полем `metrics` снимка.
+    #[test]
+    fn app_js_renders_metrics() {
+        let r = route("/assets/app.js", "GET", "");
+        assert_eq!(r.status, 200);
+        assert!(
+            r.body.contains("function renderMetrics("),
+            "нет renderMetrics в app.js"
+        );
+        assert!(
+            r.body.contains("renderMetrics(data && data.metrics)"),
+            "renderMetrics не вызывается из renderState"
+        );
+    }
+
     #[test]
     fn port_candidates_single() {
         assert_eq!(port_candidates(Some(9228)), vec![9228]);

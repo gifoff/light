@@ -30,6 +30,8 @@
 2. **Один компонент — одна ответственность.** Не бывает «мега-компонента» с checkbox, dropdown и графиком внутри.
 3. **Зависимости явные.** Компонент не может «неявно» требовать другой компонент. Все требования — в манифесте.
 4. **Совместимость — по semver.** Без своих версий и «совместимо со всем».
+   Разрыв публичного контракта — только по решению пользователя
+   (`AGENTS.md`, правило 3).
 5. **Собирается только используемое.** См. `DESIGN_PRINCIPLES.md`.
 6. **Cargo остаётся движком.** Компоненты-крейты собираются Cargo.
 7. **Данные отдельно от кода.** Темы, иконки, локали — asset packs, не крейты.
@@ -99,15 +101,15 @@ description = "Календарь для выбора даты"
 repository = "https://github.com/user/light-widget-datepicker"
 
 [dependencies]
-light-fw = { version = "0.22", default-features = false, features = ["elements-basic", "elements-form"] }
-light-fw-element-form = { version = "0.22" }
+light-fw = { version = "0.23", default-features = false, features = ["elements-basic", "elements-form"] }
+light-fw-element-form = { version = "0.23" }
 
 [package.metadata.light]
 # Тип компонента: element | behavior | widget | integration | subsystem | dev
 kind = "widget"
 display-name = "Date Picker"
 # Совместимость с ядром — semver-range
-core = "^0.22"
+core = "^0.23"
 
 [package.metadata.light.provides]
 elements = ["datepicker"]              # новые теги
@@ -117,7 +119,7 @@ directives = []                        # новые директивы (v-*)
 [package.metadata.light.requires]
 # Компоненты, которые обязательны
 components = [
-    "light-fw-element-form ^0.22",
+    "light-fw-element-form ^0.23",
 ]
 
 [package.metadata.light.registry]

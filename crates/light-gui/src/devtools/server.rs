@@ -20,6 +20,12 @@
 //! * Клиент шлёт `MOUSEMOVE <key>\n` — сервер отправляет команду движения
 //!   курсора в UI-поток (координаты — центр узла из раскладки) и ждёт
 //!   результата: `ok:true\n` / `ok:false\n` / `timeout\n`.
+//! * Клиент шлёт `WHEEL <key> <dx> <dy>\n` — сервер отправляет команду
+//!   прокрутки колесом в UI-поток (узел с ключом `key` или ближайший
+//!   прокручиваемый предок; доставка `Event::Scroll` узлу и предкам) и ждёт
+//!   результата: `ok\n` / `unknown key\n` / `not scrollable\n` /
+//!   `timeout\n`. Пустой ключ — `missing key`, неверная дельта —
+//!   `invalid delta`.
 //! * Клиент шлёт `SET_STATE <field> <json>\n` — сервер отправляет команду
 //!   изменения реактивного поля в UI-поток (применяет значение к активному
 //!   окну) и ждёт результата: `ok:true\n`, если состояние применено,
@@ -165,7 +171,10 @@ fn dispatch_command(command: &str) -> String {
     let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
 
     match name {
-        "SNAPSHOT" => super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned()),
+        "SNAPSHOT" => {
+            let raw = super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned());
+            super::snapshot_json_with_metrics(&raw, super::metrics::snapshot())
+        }
         "PING" => "PONG".to_owned(),
         "CLICK" => {
             let key = rest.trim();
@@ -367,6 +376,31 @@ fn dispatch_command(command: &str) -> String {
                 Ok(None) | Err(_) => "timeout".to_owned(),
             }
         }
+        "WHEEL" => {
+            // `rest` = `<key> <dx> <dy>`.
+            let mut sp = rest.splitn(3, ' ');
+            let key = sp.next().unwrap_or("").trim();
+            let raw_dx = sp.next().unwrap_or("").trim();
+            let raw_dy = sp.next().unwrap_or("").trim();
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            let (dx, dy) = match (raw_dx.parse::<f32>(), raw_dy.parse::<f32>()) {
+                (Ok(dx), Ok(dy)) => (dx, dy),
+                _ => return "invalid delta".to_owned(),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::send_command(super::DevToolsCommand::Wheel {
+                key: key.to_owned(),
+                dx,
+                dy,
+                response_tx: tx,
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(_) => "timeout".to_owned(),
+            }
+        }
         "SHOT" => {
             // Захват кадра требует доступа к буферу рендера — доставляем
             // команду в UI-поток через вариант Shot { response_tx }; ответ —
@@ -443,11 +477,103 @@ fn write_response(stream: &mut TcpStream, text: &str) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::dispatch_command;
+    use crate::devtools::{DevToolsCommand, drain_commands};
 
     /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
     /// команды в UI-поток (завершение асинхронно).
+    ///
+    /// `send_command(Shutdown)` кладёт команду в глобальную `COMMAND_QUEUE`;
+    /// без drain она мусорит очередь для WHEEL-тестов, которые проверяют
+    /// точное содержимое между двумя `drain_commands` (гонка: 1-с окно
+    /// `recv_timeout`). Забираем лок и дренируем очередь.
     #[test]
     fn dispatch_shutdown_returns_ok() {
-        assert_eq!(dispatch_command("SHUTDOWN"), "ok");
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        let response = dispatch_command("SHUTDOWN");
+        drain_commands();
+        assert_eq!(response, "ok");
+    }
+
+    /// Очередь команд DevTools — глобальный мьютекс-канал: тесты, которые
+    /// читают её через `drain_commands`, должны выполняться по очереди.
+    static WHEEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// ТЗ 0.23.0: `WHEEL <key> <dx> <dy>` — сервер кладёт команду в очередь
+    /// UI-потока с ключом и дельтами; без запущенного приложения отвечает
+    /// `timeout`.
+    #[test]
+    fn dispatch_wheel_queues_command_with_key_and_deltas() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        // Без приложения канал возврата не закрывается — сервер ждёт 1 с.
+        assert_eq!(dispatch_command("WHEEL scroll-pane 80 240"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1, "должен быть ровно один Wheel-команд");
+        match &cmds[0] {
+            DevToolsCommand::Wheel { key, dx, dy, .. } => {
+                assert_eq!(key, "scroll-pane");
+                assert_eq!(*dx, 80.0);
+                assert_eq!(*dy, 240.0);
+            }
+            other => panic!("ожидалась Wheel-команда, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.23.0: `WHEEL` — проверка формата до отправки команды: без ключа
+    /// и при некорректных дельтах команда не уходит в очередь.
+    #[test]
+    fn dispatch_wheel_validates_args() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        assert_eq!(dispatch_command("WHEEL"), "missing key");
+        assert_eq!(dispatch_command("WHEEL scroll-pane"), "invalid delta");
+        assert_eq!(
+            dispatch_command("WHEEL scroll-pane abc def"),
+            "invalid delta"
+        );
+        assert!(
+            drain_commands().is_empty(),
+            "невалидные дельты не отправляются"
+        );
+    }
+
+    /// ТЗ 0.23.0 (Phase C): без запущенного приложения снимок пуст — сервер
+    /// отвечает `null`, metrics-passthrough не ломает ответ.
+    #[test]
+    fn dispatch_snapshot_without_window_returns_null() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        crate::devtools::snapshot::clear_latest_snapshot_for_test();
+        assert_eq!(dispatch_command("SNAPSHOT"), "null");
+    }
+
+    /// ТЗ 0.23.0 (Phase C): ответ на `SNAPSHOT` содержит метрики
+    /// производительности, подмешанные в сохранённый снимок.
+    #[test]
+    fn dispatch_snapshot_includes_metrics() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        crate::devtools::update_latest_snapshot(
+            r#"{"window_token":1,"vdom":{"tag":"div"},"state":{},"layout":null}"#.to_owned(),
+        );
+        let response = dispatch_command("SNAPSHOT");
+        let value: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["window_token"], 1);
+        assert!(
+            value["metrics"].is_object(),
+            "нет метрик в ответе: {response}"
+        );
+        for field in [
+            "fps",
+            "idle_ms",
+            "frame_ms",
+            "diff_ms",
+            "layout_ms",
+            "click_ms",
+            "click_to_frame_ms",
+            "count",
+        ] {
+            assert!(
+                value["metrics"].get(field).is_some(),
+                "не хватает метрики {field}: {response}"
+            );
+        }
     }
 }

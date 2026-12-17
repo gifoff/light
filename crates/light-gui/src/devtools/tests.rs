@@ -153,4 +153,82 @@ mod tests {
             &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
         );
     }
+
+    /// `needs_redraw`: read-only команды (`Tree`/`LayoutCmd`/`Find`/`SaveState`/
+    /// `SaveAll`) и `Shutdown` не требуют перерисовочного прохода; мутающие
+    /// команды (`Click`/`SetState`/`Type`/`Wheel`/`MoveEnter`) — требуют.
+    #[test]
+    fn needs_redraw_classification() {
+        let (tx, _rx) = std::sync::mpsc::channel::<Option<String>>();
+        assert!(!DevToolsCommand::Tree { response_tx: tx }.needs_redraw());
+
+        let (tx, _rx) = std::sync::mpsc::channel::<Option<String>>();
+        assert!(!DevToolsCommand::LayoutCmd { response_tx: tx }.needs_redraw());
+
+        let (tx, _rx) = std::sync::mpsc::channel::<Option<String>>();
+        assert!(
+            !DevToolsCommand::Find {
+                query: r#"{"tag":"button"}"#.to_owned(),
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+
+        assert!(!DevToolsCommand::SaveState.needs_redraw());
+
+        let (tx, _rx) = std::sync::mpsc::channel::<bool>();
+        assert!(!DevToolsCommand::SaveAll { response_tx: tx }.needs_redraw());
+
+        assert!(!DevToolsCommand::Shutdown.needs_redraw());
+
+        // Мутающие: true.
+        let (tx, _rx) = std::sync::mpsc::channel::<bool>();
+        assert!(
+            DevToolsCommand::Click {
+                key: "btn".to_owned(),
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+
+        let (tx, _rx) = std::sync::mpsc::channel::<bool>();
+        assert!(
+            DevToolsCommand::SetState {
+                field: "count".to_owned(),
+                value: serde_json::json!(1),
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+
+        let (tx, _rx) = std::sync::mpsc::channel::<Option<String>>();
+        assert!(
+            DevToolsCommand::Type {
+                key: "inp".to_owned(),
+                text: "x".to_owned(),
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+
+        let (tx, _rx) = std::sync::mpsc::channel::<Option<String>>();
+        assert!(
+            DevToolsCommand::Wheel {
+                key: "tbl".to_owned(),
+                dx: 0.0,
+                dy: 1.0,
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+
+        let (tx, _rx) = std::sync::mpsc::channel::<bool>();
+        assert!(
+            DevToolsCommand::MoveEnter {
+                key: "btn".to_owned(),
+                response_tx: tx,
+            }
+            .needs_redraw()
+        );
+    }
 }

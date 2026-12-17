@@ -63,6 +63,87 @@ impl super::base::Layout {
         self.nodes.iter().find(|node| node.key == key)
     }
 
+    /// Ключ узла по его позиции в плоском списке (`None`, если ключа нет).
+    fn node_index(&self, key: &str) -> Option<usize> {
+        self.nodes.iter().position(|node| node.key == key)
+    }
+
+    /// Родитель каждого узла в плоском списке (`None` у корня).
+    ///
+    /// Строится по индексам `children`: каждый узел имеет ровно одного родителя,
+    /// корень — ни одного.
+    fn parent_map(&self) -> Vec<Option<usize>> {
+        let mut parent = vec![None; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            for &child in &node.children {
+                parent[child] = Some(index);
+            }
+        }
+        parent
+    }
+
+    /// Ключи предков узла: родители до корня (сам узел и корень исключены).
+    ///
+    /// Идём по дереву раскладки (индексы `children`), а не по строковому виду
+    /// ключей: ключи детей не обязаны быть префиксами ключей родителей (например,
+    /// у кастомного элемента `row-1` потомок `row-1.0`). Работает с обеими
+    /// конвенциями ключей: runtime (`""` → `.0` → `.0.1`) и static (`""` → `"0"`
+    /// → `"0.1"`). Пример: `"0.1.2"` → `["0.1", "0"]`, `".0.1"` → `[".0"]`,
+    /// `"0"` → `[]`, `"missing"` → `[]`.
+    pub fn ancestor_keys(&self, key: &str) -> Vec<&'static str> {
+        let Some(start) = self.node_index(key) else {
+            return Vec::new();
+        };
+        let parent = self.parent_map();
+        // Корень — единственный узел без родителя (`nodes[0]` после
+        // `reorder_by_z`); его не включаем.
+        let root = parent.iter().position(|p| p.is_none()).unwrap_or(0);
+        let mut out = Vec::new();
+        let mut cur = start;
+        while let Some(p) = parent[cur] {
+            if p == root {
+                break;
+            }
+            out.push(self.nodes[p].key);
+            cur = p;
+        }
+        out
+    }
+
+    /// Ближайший узел на пути от узла с ключом `key` к корню (включая сам узел
+    /// и корень), для которого `pred` вернул `true`.
+    ///
+    /// Идём снизу вверх: сначала сам узел, затем родители до корня.
+    pub fn nearest_ancestor(
+        &self,
+        key: &str,
+        pred: impl Fn(&PlacedNode) -> bool,
+    ) -> Option<&'static str> {
+        let start = self.node_index(key)?;
+        let parent = self.parent_map();
+        let mut cur = start;
+        loop {
+            if pred(&self.nodes[cur]) {
+                return Some(self.nodes[cur].key);
+            }
+            cur = parent[cur]?;
+        }
+    }
+
+    /// Первый прокручиваемый узел по ключу `key` — сам узел или ближайший
+    /// прокручиваемый предок (корень не учитывается).
+    ///
+    /// Используется для доставки события прокрутки: колесо мыши и DevTools-
+    /// команда `wheel` адресуются узлу, а фактическим скроллером может быть
+    /// предок (например, контент внутри прокручиваемого контейнера).
+    pub fn first_scrollable(&self, key: &str) -> Option<&PlacedNode> {
+        self.nearest_ancestor(key, |node| {
+            (node.overflow_x.scrollable() && node.max_scroll_x() > 0.5)
+                || (node.overflow_y.scrollable() && node.max_scroll_y() > 0.5)
+        })
+        .and_then(|key| self.node(key))
+    }
+
     /// Применяет сохранённые смещения прокрутки, сдвигает прокручиваемое
     /// содержимое и вычисляет `clip_rect` для потомков.
     ///

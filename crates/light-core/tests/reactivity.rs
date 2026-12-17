@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use light_fw::prelude::*;
-use light_fw::reactive::{set_repaint_requester, with_observer};
+use light_fw::reactive::{request_repaint, set_repaint_requester, with_observer};
 
 #[proxy]
 struct State {
@@ -44,6 +44,20 @@ fn change_always_requests_repaint() {
         1,
         "запрос перерисовки выполняется даже без подписчиков"
     );
+}
+
+#[test]
+fn request_repaint_invokes_requester() {
+    let repaints = repaint_counter();
+    assert_eq!(repaints.get(), 0, "до запроса перерисовки счётчик нулевой");
+    request_repaint();
+    assert_eq!(
+        repaints.get(),
+        1,
+        "request_repaint вызывает обработчик запроса"
+    );
+    request_repaint();
+    assert_eq!(repaints.get(), 2, "каждый вызов — один запрос перерисовки");
 }
 
 #[test]

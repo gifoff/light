@@ -43,6 +43,6 @@ pub use layout::coalesce_regions;
 pub use text_wrap::wrap_words;
 pub use vdom::{
     Align, ButtonType, Cursor, Edges, Event, KeyInfo, MouseButton, NodeKind, Offset, Overflow,
-    Position, Resize, SelectOption, Size, Style, VElement, VNode, WhiteSpace,
+    Position, Resize, ScrollInfo, SelectOption, Size, Style, VElement, VNode, WhiteSpace,
 };
 pub use vdom::{RequiredIndicator, diff};

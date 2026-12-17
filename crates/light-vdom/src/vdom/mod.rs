@@ -28,7 +28,7 @@ pub mod traits;
 pub use diff::diff;
 pub use events::{
     Align, ButtonType, Cursor, Edges, Event, KeyInfo, MouseButton, Offset, Overflow, Position,
-    RequiredIndicator, Resize, Size, WhiteSpace, intern_key,
+    RequiredIndicator, Resize, ScrollInfo, Size, WhiteSpace, intern_key,
 };
 #[cfg(feature = "image-support")]
 pub use image::ImageData;

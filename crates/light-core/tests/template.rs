@@ -18,7 +18,7 @@
 extern crate light_fw_core as light_fw;
 
 use light_fw::prelude::*;
-use light_fw::vdom::{Event, NodeKind, Op, Size, VElement, diff};
+use light_fw::vdom::{Event, NodeKind, Op, ScrollInfo, Size, VElement, diff};
 
 /// Компонент из `templates/counter.html`.
 #[template("tests/templates/counter.html")]
@@ -594,6 +594,106 @@ fn explicit_key_addresses_non_click_events() {
     assert_eq!(app.mouse(), "up:Middle");
     app.dispatch(area, Event::Mousemove { x: 1.5, y: 2.5 });
     assert_eq!(app.mouse(), "move:1.5,2.5");
+}
+
+/// Компонент из `templates/scroll.html`: статический `@scroll`-обработчик.
+#[template("tests/templates/scroll.html")]
+#[proxy]
+struct ScrollApp {
+    scroll_y: f32,
+    clicked: bool,
+}
+
+impl ScrollApp {
+    /// `@scroll` у панели: получает `ScrollInfo` и сохраняет `y`.
+    fn on_scroll(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
+    }
+
+    /// `@click` у панели: фиксирует клик (проверка изоляции от `@scroll`).
+    fn on_click(&self) {
+        self.set_clicked(true);
+    }
+}
+
+/// ТЗ 0.23.0: статический `@scroll` — доставка `Event::Scroll` по ключу
+/// вызывает обработчик с `ScrollInfo`, и обновляется только текстовый узел.
+#[test]
+fn scroll_dispatch_calls_handler_with_info() {
+    let app = ScrollApp::new();
+    let before = app.render();
+
+    let info = ScrollInfo {
+        x: 10.0,
+        y: 40.0,
+        max_x: 50.0,
+        max_y: 100.0,
+    };
+    assert!(
+        app.dispatch("pane", Event::Scroll(info)),
+        "@scroll обработан"
+    );
+    assert_eq!(
+        app.scroll_y(),
+        40.0,
+        "обработчик получил payload `ScrollInfo`"
+    );
+
+    let after = app.render();
+    let patch = diff(&before, &after);
+    let text_key = before
+        .find_by_content("Y: 0")
+        .expect("текст со значением Y")
+        .key;
+    assert_eq!(
+        patch.ops,
+        vec![Op::SetContent {
+            key: text_key,
+            content: "Y: 40".to_owned(),
+        }],
+        "обновляется только текстовый узел"
+    );
+}
+
+/// ТЗ 0.23.0: статический `@scroll` — узел без обработчика не поглощает
+/// событие, и обработчик не вызывается.
+#[test]
+fn scroll_dispatch_ignored_without_handler() {
+    let app = ScrollApp::new();
+    let info = ScrollInfo {
+        x: 10.0,
+        y: 40.0,
+        max_x: 50.0,
+        max_y: 100.0,
+    };
+    assert!(
+        !app.dispatch("1", Event::Scroll(info)),
+        "узел без @scroll не обрабатывает scroll"
+    );
+    assert_eq!(app.scroll_y(), 0.0, "обработчик не вызван");
+}
+
+/// ТЗ 0.23.0: `Scroll` не вызывает `@click`-обработчик — на одном узле оба
+/// обработчика, но событие scroll доставляется только `@scroll`.
+#[test]
+fn scroll_does_not_invoke_click_handler() {
+    let app = ScrollApp::new();
+    let info = ScrollInfo {
+        x: 10.0,
+        y: 40.0,
+        max_x: 50.0,
+        max_y: 100.0,
+    };
+    assert!(
+        app.dispatch("pane", Event::Scroll(info)),
+        "@scroll обработан"
+    );
+    assert_eq!(
+        app.scroll_y(),
+        40.0,
+        "обработчик получил payload `ScrollInfo`"
+    );
+    assert!(!app.clicked(), "Scroll не должен вызывать @click");
 }
 
 /// Дочерний компонент модального окна из `templates/modal_child.html`.

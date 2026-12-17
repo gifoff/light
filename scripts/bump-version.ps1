@@ -35,13 +35,13 @@ foreach ($d in @('crates', 'examples')) {
     }
 }
 
-# Пятнадцать workspace-крейтов (из корневой Cargo.lock) — для sanity-check.
+# Восемнадцать workspace-крейтов (из корневой Cargo.lock) — для sanity-check.
 $known = @(
     'light', 'light-demo', 'light-fw', 'light-fw-behavior-validation',
-    'light-fw-cli-core', 'light-fw-core', 'light-fw-devtools-web',
-    'light-fw-element-form', 'light-fw-html', 'light-fw-macros',
-    'light-gui', 'light-reactivity', 'light-render-cpu', 'light-render-gpu',
-    'light-vdom'
+    'light-fw-cli-core', 'light-fw-core', 'light-fw-css',
+    'light-fw-devtools-web', 'light-fw-element-form', 'light-fw-html',
+    'light-fw-icons', 'light-fw-macros', 'light-fw-ui', 'light-gui',
+    'light-reactivity', 'light-render-cpu', 'light-render-gpu', 'light-vdom'
 )
 
 $total = 0

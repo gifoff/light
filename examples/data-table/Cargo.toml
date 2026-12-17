@@ -1,0 +1,37 @@
+[package]
+name = "example-data-table"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Data table: E2E-стенд для <table> (virtual/pages/infinite) и <list> (0.23.0)"
+
+[lib]
+name = "example_data_table"
+# Без [[bin]]: cargo сам называет бинарник по имени пакета
+# (`example-data-table`). Это требование `light dev`:
+# `bin_name()` в `light-cli-core/src/dev/build.rs` возвращает имя пакета,
+# и `[[bin]]` с другим именем ломает hot-reload:
+# «BUG — build succeeded but binary not at …».
+# Если явный [[bin]] всё же нужен — только `name = "example-data-table"`.
+
+[dependencies]
+# ВАЖНО: default-фичи light-fw не включают align-content.
+light-fw = { workspace = true, features = [
+    "align-content",
+] }
+# Виджеты <table>/<list> (не входят в default light-fw-ui).
+light-fw-ui = { workspace = true, features = [
+    "widget-table",
+    "widget-list",
+] }
+
+[package.metadata.light]
+core = "^0.22"
+
+# Теги плагинов, которые использует шаблон. Макрос `#[template]` берёт их из
+# манифеста ТЕКУЩЕГО пакета (прецедент — examples/icons-demo с "icon").
+[package.metadata.light.provides]
+elements = ["table", "list"]
+
+[lints]
+workspace = true

@@ -51,6 +51,8 @@ pub enum DevtoolsCmd {
     MouseUp(MouseButtonArgs),
     /// Движение курсора над узлом (координаты — центр узла из раскладки).
     MouseMove(MoveArgs),
+    /// Симулировать прокрутку колесом мыши/трекпадом узла (Event::Scroll).
+    Wheel(WheelArgs),
     /// Управление session recorder: start / stop.
     Session(SessionArgs),
 }
@@ -184,6 +186,26 @@ pub struct MouseButtonArgs {
     /// Кнопка мыши.
     #[arg(long, value_enum, default_value_t = ButtonArg::Left)]
     button: ButtonArg,
+}
+
+#[derive(Args, Debug)]
+pub struct WheelArgs {
+    /// Порт DevTools (по умолчанию 9229).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Выдавать JSON как есть.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+    /// Ключ узла, которому отправляется Event::Scroll (или ближайшему
+    /// прокручиваемому предку).
+    #[arg(long, required = true)]
+    key: String,
+    /// Горизонтальная дельта в пикселях (по умолчанию 0); положительная — вправо.
+    #[arg(long, default_value_t = 0.0_f32)]
+    dx: f32,
+    /// Вертикальная дельта в пикселях (по умолчанию 0); положительная — вниз.
+    #[arg(long, default_value_t = 0.0_f32)]
+    dy: f32,
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
@@ -467,6 +489,19 @@ fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsReques
                 json: m.json,
             },
         ),
+        DevtoolsCmd::Wheel(w) => (
+            w.port,
+            w.json,
+            DevtoolsRequest {
+                cmd: "wheel".into(),
+                // Протокол: `WHEEL <key> <dx> <dy>` — тело содержит ключ узла
+                // и дельты в пикселях (dx — горизонтально, dy — вертикально;
+                // положительные дельты скроллит вправо/вниз).
+                body: Some(format!("{} {} {}", w.key, w.dx, w.dy)),
+                save_path: None,
+                json: w.json,
+            },
+        ),
         DevtoolsCmd::Session(_) => unreachable!("handled earlier"),
     })
 }
@@ -579,6 +614,40 @@ mod tests {
                 },
                 _ => panic!("не Devtools"),
             }
+        }
+    }
+
+    /// ТЗ 0.23.0: `devtools wheel` — тело протокола `WHEEL <key> <dx> <dy>`;
+    /// положительные дельты скроллит вправо/вниз.
+    #[test]
+    fn wheel_request_body_contains_key_and_deltas() {
+        let cli = crate::Cli::try_parse_from([
+            "light",
+            "devtools",
+            "wheel",
+            "--key",
+            "scroll-pane",
+            "--dx",
+            "80",
+            "--dy",
+            "240",
+        ])
+        .expect("wheel cli parse");
+        match cli.command {
+            crate::Command::Devtools(a) => match a.cmd {
+                DevtoolsCmd::Wheel(ref w) => {
+                    assert_eq!(w.key, "scroll-pane");
+                    assert_eq!(w.dx, 80.0);
+                    assert_eq!(w.dy, 240.0);
+                    let (port, json, req) = build_request(&a.cmd).expect("build_request");
+                    assert_eq!(port, DEFAULT_PORT);
+                    assert!(!json);
+                    assert_eq!(req.cmd, "wheel");
+                    assert_eq!(req.body.as_deref(), Some("scroll-pane 80 240"));
+                }
+                _ => panic!("не Wheel"),
+            },
+            _ => panic!("не Devtools"),
         }
     }
 }

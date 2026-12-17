@@ -1,6 +1,8 @@
 //! Обработка ввода `WindowState`: клик, клавиатура, меню, контекстное меню,
 //! выделение и редактирование текста. Второй блок `impl WindowState`.
 
+#[allow(unused_imports)]
+use std::time::Instant;
 use winit::window::ResizeDirection;
 
 use light_vdom::layout::{FIELD_MIN_H, Point};
@@ -31,13 +33,23 @@ impl WindowState {
         }
         match self.click_action() {
             Some(ClickAction::Click(key)) => {
+                #[cfg(feature = "devtools")]
+                let click_start = Instant::now();
                 // Кастомный элемент плагина: сначала пробуем доставить событие
-                // ближайшему родителю кастомному (Этап 5 — on_event). Если
-                // плагин обработал — доставка дальше не нужна.
-                if self.dispatch_custom_event(key, &DomEvent::Click) {
+                // по ключу узла (Этап 5 — on_event). Если плагин обработал —
+                // доставка дальше не нужна.
+                if self.dispatch_custom_for(key, &DomEvent::Click) {
+                    #[cfg(feature = "devtools")]
+                    crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                        click_start.elapsed(),
+                    ));
                     return;
                 }
                 self.dispatch_checked(key, DomEvent::Click);
+                #[cfg(feature = "devtools")]
+                crate::devtools::metrics::record_click(crate::devtools::metrics::duration_ms(
+                    click_start.elapsed(),
+                ));
                 // После клика гарантированно перерисовать кадр **синхронно**
                 // (в UI-потоке, где `&mut WindowState` доступен). `@click`-
                 // хендлер виджета (например `show_toast`) меняет состояние

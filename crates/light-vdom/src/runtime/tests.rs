@@ -854,8 +854,8 @@ mod custom_attr_interpolation_tests {
     static TEST_PROGRESS: crate::plugins::CustomElementFactory =
         crate::plugins::CustomElementFactory {
             tag: "test-progress",
-            // Обновлять при major-bump (release checklist): текущий core 0.22.
-            core_version_req: "^0.22",
+            // Обновлять при major-bump (release checklist): текущий core 0.23.
+            core_version_req: "^0.23",
             crate_name: "test-progress",
             provides: &["test-progress"],
             factory: || Box::new(TestProgress),
@@ -903,6 +903,62 @@ mod custom_attr_interpolation_tests {
             }
         }
         assert!(found, "в дереве должен быть Custom-узел test-progress");
+    }
+
+    /// Регресс-тест (0.23.0, B-UI-4): дети кастомного элемента получают ключи
+    /// от ключа самого элемента (`<key элемента>.<i>`), а не корневые
+    /// (`ROOT_KEY`). Иначе дети двух одинаковых кастомных элементов в одном
+    /// дереве коллидируют (оба `.0`) — в runtime-дереве это ломает адресацию
+    /// через DevTools (`TYPE`/`click` по ключу резолвится в чужой узел).
+    /// Совпадает со статическим путём (`gen_custom_element`: дети строятся от
+    /// `Some(key)` элемента).
+    #[test]
+    fn custom_element_children_keys_derived_from_element_key() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+
+        let comp = NumComp { val: 1.0 };
+        let html = r#"<div><attr-writer><span>x</span></attr-writer><attr-writer><span>y</span></attr-writer></div>"#;
+        let tree = parse_template(html, &comp).expect("template parses");
+
+        // Собираем (ключ родителя, ключ ребёнка-элемента) для каждого
+        // Custom("attr-writer"); пропускаем prepended Text-узел с ключом "".
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for node in collect_all(&tree) {
+            if let NodeKind::Custom(tag) = &node.kind
+                && *tag == "attr-writer"
+            {
+                for child in &node.children {
+                    if child.key.is_empty() {
+                        continue; // prepended Text (attrs)
+                    }
+                    pairs.push((node.key.to_string(), child.key.to_string()));
+                }
+            }
+        }
+        assert_eq!(
+            pairs.len(),
+            2,
+            "два attr-writer, каждый с одним ребёнком-элементом"
+        );
+        let (parent1, child1) = &pairs[0];
+        let (parent2, child2) = &pairs[1];
+        // Ключи детей различны — нет коллизии `.0`/`.0`.
+        assert_ne!(
+            child1, child2,
+            "ключи детей двух attr-writer должны различаться"
+        );
+        // Каждый ребёнок = <ключ родителя>.0.
+        assert_eq!(
+            child1,
+            &format!("{parent1}.0"),
+            "ключ ребёнка равен <ключ родителя>.0"
+        );
+        assert_eq!(
+            child2,
+            &format!("{parent2}.0"),
+            "ключ ребёнка равен <ключ родителя>.0"
+        );
     }
 
     /// Компонент с числовым полем `val` и полем `empty`, значением которого
@@ -1203,5 +1259,91 @@ mod css_cascade_tests {
         let s = build_style::<Null>("div", &el.attrs, None, &Null, Some(&patch)).unwrap();
         assert_eq!(s.width, Size::Px(75.0), "инлайн-атрибут выигрывает у CSS");
         assert_eq!(s.height, Size::Px(300.0), "height остаётся из CSS");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime-обработчик `@scroll` (0.23.0): простой обработчик остаётся в
+// runtime — ключ узла = имя обработчика, атрибут `data-event-scroll`
+// сохраняется; сложный обработчик без явного `key` — откат на static.
+// ---------------------------------------------------------------------------
+mod scroll_tests {
+    use crate::component::Component;
+    use crate::runtime::parse::parse_template;
+    use crate::vdom::{NodeKind, VElement, intern_key};
+
+    /// Компонент без полей и реактивности.
+    struct Null;
+    impl Component for Null {
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+    }
+
+    /// Простой `@scroll="on_scroll"` остаётся в runtime: ключ узла — имя
+    /// обработчика, атрибут `data-event-scroll` сохранён.
+    #[test]
+    fn scroll_plain_handler_stays_runtime() {
+        let root = parse_template(
+            r#"<div direction="vertical"><div @keyup="on_keyup" @scroll="on_scroll">content</div></div>"#,
+            &Null,
+        )
+        .expect("простые @keyup/@scroll-обработчики не должны откатывать на static");
+        let node = &root.children[0].children[0];
+        // @keyup имеет приоритет над @scroll: ключ узла — имя @keyup-обработчика.
+        assert_eq!(
+            node.key, "on_keyup",
+            "ключ обязан быть именем @keyup-обработчика"
+        );
+        assert_eq!(
+            node.attr("data-event-keyup"),
+            Some("on_keyup"),
+            "атрибут data-event-keyup обязан сохраниться"
+        );
+        assert_eq!(
+            node.attr("data-event-scroll"),
+            Some("on_scroll"),
+            "атрибут data-event-scroll обязан сохраниться"
+        );
+    }
+
+    /// Сложный `@scroll="on_scroll(1, 2)"` без явного `key` — откат на static
+    /// (`parse_template` возвращает None).
+    #[test]
+    fn scroll_complex_handler_falls_back_to_static() {
+        assert!(
+            parse_template(
+                r#"<div direction="vertical"><div @scroll="on_scroll(1, 2)">content</div></div>"#,
+                &Null,
+            )
+            .is_none(),
+            "сложный @scroll-обработчик без явного key обязан откатывать на static"
+        );
+    }
+
+    /// Приоритет ключа: если у узла есть и `@click`, и `@scroll` — ключом
+    /// становится обработчик `@click` (`@scroll` в списке приоритетов
+    /// последним), а `data-event-scroll` сохраняется: доставка по имени
+    /// работает для обоих обработчиков независимо.
+    #[test]
+    fn scroll_key_priority_below_click() {
+        let root = parse_template(
+            r#"<div direction="vertical"><div @click="on_click" @scroll="on_scroll">content</div></div>"#,
+            &Null,
+        )
+        .expect("простые @click/@scroll не должны откатывать на static");
+        let node = &root.children[0].children[0];
+        assert_eq!(
+            node.key, "on_click",
+            "@click выигрывает у @scroll в приоритете ключа"
+        );
+        assert_eq!(
+            node.attr("data-event-scroll"),
+            Some("on_scroll"),
+            "data-event-scroll обязан сохраниться"
+        );
     }
 }

@@ -18,7 +18,9 @@ mod property;
 mod proxy;
 mod watch;
 
-pub use observer::{EffectId, Observer, PropertyId, set_repaint_requester, with_observer};
+pub use observer::{
+    EffectId, Observer, PropertyId, request_repaint, set_repaint_requester, with_observer,
+};
 pub use property::Property;
 pub use proxy::{Proxy, ProxyState};
 pub use watch::{Watcher, watch};

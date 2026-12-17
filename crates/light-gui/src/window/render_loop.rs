@@ -14,8 +14,8 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use super::paint::Canvas;
 #[allow(unused_imports)]
 use super::state::ScaledMetrics;
-use light_vdom::layout::{Layout, Point, Rect, coalesce_regions, damage_regions, snapshot_rects};
-use light_vdom::{Event as DomEvent, NodeKind, VElement, diff};
+use light_vdom::layout::{Layout, Rect, coalesce_regions, damage_regions, snapshot_rects};
+use light_vdom::{Event as DomEvent, NodeKind, ScrollInfo, VElement, diff};
 use std::sync::Arc;
 
 use super::keys::map_button;
@@ -23,6 +23,7 @@ use super::keys::map_button;
 use super::paint;
 use super::scrollbar::{prune_scroll_offsets, scrollbar_strip_damage};
 use super::state::WindowState;
+use super::wheel::{WheelHit, push_wheel_hit, wheel_node};
 use std::time::Instant;
 
 impl WindowState {
@@ -46,34 +47,52 @@ impl WindowState {
             MouseScrollDelta::LineDelta(x, y) => (x * step, y * step),
             MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
         };
-        let mut changed = false;
+        // Цели прокрутки ищутся по осям отдельно: вертикально и горизонтально
+        // прокручиваемые узлы под курсором могут отличаться. Инвертируем
+        // дельту winit: `apply_wheel` ожидает «позитив = вниз/вправо», а
+        // реальное колесо остаётся 1:1.
+        let mut hits: Vec<WheelHit> = Vec::new();
         if dy != 0.0
-            && let Some((key, max)) = self
+            && let Some(node) = self
                 .layout
                 .as_ref()
                 .and_then(|layout| layout.scroll_target(self.cursor, false))
-                .map(|node| (node.key, node.max_scroll_y()))
         {
-            let offset = self.scroll.entry(key).or_insert(Point::new(0.0, 0.0));
-            let next = (offset.y - dy).clamp(0.0, max);
-            changed |= next != offset.y;
-            offset.y = next;
+            let key = node.key;
+            if let Some(info) = self.apply_wheel(key, 0.0, -dy) {
+                push_wheel_hit(&mut hits, key, info);
+            }
         }
         if dx != 0.0
-            && let Some((key, max)) = self
+            && let Some(node) = self
                 .layout
                 .as_ref()
                 .and_then(|layout| layout.scroll_target(self.cursor, true))
-                .map(|node| (node.key, node.max_scroll_x()))
         {
-            let offset = self.scroll.entry(key).or_insert(Point::new(0.0, 0.0));
-            let next = (offset.x - dx).clamp(0.0, max);
-            changed |= next != offset.x;
-            offset.x = next;
+            let key = node.key;
+            if let Some(info) = self.apply_wheel(key, -dx, 0.0) {
+                push_wheel_hit(&mut hits, key, info);
+            }
         }
-        if changed {
-            self.invalidate();
+        if hits.is_empty() {
+            return;
         }
+        for hit in &hits {
+            self.deliver_scroll(hit.key, hit.info);
+        }
+        self.invalidate();
+    }
+
+    /// Применяет дельту колеса (в пикселях) прокручиваемому узлу с ключом
+    /// `key` (если сам узел не прокручиваемый — ближайшему прокручиваемому
+    /// предку). Смещения клампятся в `0..=max`; возвращает [`ScrollInfo`]
+    /// узла, если какое-то смещение изменилось, иначе `None`.
+    pub(super) fn apply_wheel(&mut self, key: &str, dx: f32, dy: f32) -> Option<ScrollInfo> {
+        let layout = self.layout.as_ref()?;
+        let node = layout.first_scrollable(key)?;
+        // `node` живёт за счёт заимствования `self.layout`, а `self.scroll` —
+        // раздельное поле, поэтому mut-займ не конфликтует.
+        wheel_node(&mut self.scroll, node, dx, dy)
     }
 
     /// Обработка нажатий/отпусканий кнопок мыши.
@@ -117,6 +136,8 @@ impl WindowState {
 
 impl WindowState {
     pub(super) fn redraw(&mut self) -> crate::Result<()> {
+        #[cfg(feature = "devtools")]
+        let frame_start = Instant::now();
         let window = Arc::clone(&self.window);
         self.scale = window.scale_factor() as f32;
         let size = window.inner_size();
@@ -147,8 +168,12 @@ impl WindowState {
             inner: self.font.as_ref(),
             scale: self.scale,
         };
+        #[cfg(feature = "devtools")]
+        let layout_start = Instant::now();
         let mut layout = Layout::build(&tree, (self.width as f32, self.height as f32), &metrics);
         layout.apply_scroll_offsets(&self.scroll);
+        #[cfg(feature = "devtools")]
+        let layout_ms = crate::devtools::metrics::duration_ms(layout_start.elapsed());
         // Контейнеры, у которых больше нет прокрутки, сбрасываем: иначе при
         // следующем появлении большого контента он откроется уже прокрученным
         // в пустоту.
@@ -159,11 +184,15 @@ impl WindowState {
         // через on_event.
         self.custom_instances = light_vdom::runtime::drain_custom_instances();
         let full = self.full_redraw;
+        #[cfg(feature = "devtools")]
+        let mut diff_ms: Option<f64> = None;
         let mut damage = if full {
             vec![Rect::new(0.0, 0.0, self.width as f32, self.height as f32)]
         } else {
             match (self.tree.as_ref(), self.layout.as_ref()) {
                 (Some(old_tree), Some(old_layout)) => {
+                    #[cfg(feature = "devtools")]
+                    let diff_start = Instant::now();
                     let patch = diff(old_tree, &tree);
                     let mut damaged =
                         damage_regions(&snapshot_rects(old_layout), &layout, &patch.changed);
@@ -171,6 +200,10 @@ impl WindowState {
                     // раньше была полоса, чтобы не осталась «фантомная» после
                     // исчезновения прокрутки.
                     damaged.extend(scrollbar_strip_damage(old_layout, &layout, self.scale));
+                    #[cfg(feature = "devtools")]
+                    {
+                        diff_ms = Some(crate::devtools::metrics::duration_ms(diff_start.elapsed()));
+                    }
                     damaged
                 }
                 _ => vec![Rect::new(0.0, 0.0, self.width as f32, self.height as f32)],
@@ -196,10 +229,20 @@ impl WindowState {
             self.push_accessibility();
         }
         if damage.is_empty() {
+            // Кадра нет: клик, который не вызвал изменения, не дойдёт до
+            // present(), поэтому ожидающий клик сбрасываем.
+            #[cfg(feature = "devtools")]
+            crate::devtools::metrics::clear_pending_click();
             return Ok(());
         }
         self.paint(&damage);
         self.surface.present()?;
+        #[cfg(feature = "devtools")]
+        crate::devtools::metrics::record_frame(
+            crate::devtools::metrics::duration_ms(frame_start.elapsed()),
+            layout_ms,
+            diff_ms,
+        );
         Ok(())
     }
 

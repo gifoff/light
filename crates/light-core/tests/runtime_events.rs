@@ -16,6 +16,7 @@
 extern crate light_fw_core as light_fw;
 
 use light_fw::prelude::*;
+use light_fw::vdom::ScrollInfo;
 
 /// Компонент с обработчиками всех 9 событий таблицы (см. `docs/guide.md`).
 /// Поля: `mouse`/`key` — строки для проверки, `clicked`/`agree`/`seen` — bool.
@@ -29,6 +30,7 @@ struct RuntimeEventsApp {
     agree: bool,
     plan: String,
     seen: bool,
+    scroll_y: f32,
 }
 
 impl RuntimeEventsApp {
@@ -90,6 +92,17 @@ impl RuntimeEventsApp {
     /// фиксирует, какое значение модели видит обработчик в runtime-режиме.
     fn on_agree_seen(&self) {
         self.set_seen(self.agree());
+    }
+
+    /// `@scroll` у «scroll pane»: сохраняет `y` из `ScrollInfo`.
+    fn on_scroll(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
+    }
+
+    /// `@scroll` на узле, чей ключ — имя @keyup-обработчика (`on_keyup`):
+    /// сохраняет `y` из `ScrollInfo`.
+    fn on_scroll_keyup(&self, info: ScrollInfo) {
+        self.set_scroll_y(info.y);
     }
 }
 
@@ -287,4 +300,103 @@ fn checkbox_click_with_handler_sees_new_model_value() {
     assert!(app.dispatch("on_agree_seen", Event::Click));
     assert!(app.agree(), "v-model переключил флаг");
     assert!(app.seen(), "@click видит новое значение v-model");
+}
+
+/// ТЗ 0.23.0: `Scroll` доставляется обработчику по имени (как `@click`): узел
+/// с `@scroll="on_scroll"` имеет runtime-ключ `"on_scroll"`, и обработчик
+/// получает `ScrollInfo`.
+#[test]
+fn scroll_delivered_by_handler_name() {
+    let app = RuntimeEventsApp::new();
+    assert!(app.dispatch(
+        "on_scroll",
+        Event::Scroll(ScrollInfo {
+            x: 10.0,
+            y: 40.0,
+            max_x: 50.0,
+            max_y: 100.0,
+        })
+    ));
+    assert_eq!(
+        app.scroll_y(),
+        40.0,
+        "@scroll вызван с payload `ScrollInfo`"
+    );
+}
+
+/// ТЗ 0.23.0: узел с `@scroll` получает runtime-ключ — имя обработчика
+/// (`@scroll` в списке ключевых событий после `@keyup`), атрибут
+/// `data-event-scroll` сохранён.
+#[test]
+fn scroll_node_key_is_handler_name() {
+    let app = RuntimeEventsApp::new();
+    let tree = app.render();
+    let node = tree.get("on_scroll").expect("узел со scroll-обработчиком");
+    assert_eq!(
+        node.attr("data-event-scroll"),
+        Some("on_scroll"),
+        "атрибут data-event-scroll обязан сохраниться"
+    );
+}
+
+/// ТЗ 0.23.0: один узел несёт `@keyup` и `@scroll` — ключ узла = имя
+/// @keyup-обработчика (приоритет выше `@scroll`), но оба обработчика
+/// доставляются независимо по своим `data-event-*` атрибутам.
+#[test]
+fn keyup_and_scroll_share_node_priority() {
+    let app = RuntimeEventsApp::new();
+    let tree = app.render();
+    // Ключ узла — имя @keyup-обработчика (выше @scroll в приоритете).
+    assert!(
+        tree.get("on_keyup").is_some(),
+        "ключ — имя @keyup-обработчика"
+    );
+    assert!(
+        tree.get("on_scroll_keyup").is_none(),
+        "@scroll не выигрывает у @keyup в приоритете ключа"
+    );
+
+    // Keyup доставляется `on_keyup` (через `data-event-keyup`).
+    assert!(app.dispatch(
+        "on_keyup",
+        Event::Keyup(KeyInfo::new("Enter", false, false, false))
+    ));
+    assert_eq!(app.key(), "up:Enter");
+
+    // Scroll доставляется `on_scroll_keyup` на том же узле (через
+    // `data-event-scroll`), хотя ключ узла — имя @keyup-обработчика.
+    assert!(app.dispatch(
+        "on_keyup",
+        Event::Scroll(ScrollInfo {
+            x: 5.0,
+            y: 25.0,
+            max_x: 10.0,
+            max_y: 50.0,
+        })
+    ));
+    assert_eq!(
+        app.scroll_y(),
+        25.0,
+        "@scroll вызван на узле с ключом @keyup"
+    );
+}
+
+/// ТЗ 0.23.0: `Scroll` не вызывает `@click`-обработчик — у `<button>` есть
+/// только `@click`, поэтому scroll не обработан, а `clicked` не меняется.
+#[test]
+fn scroll_does_not_invoke_click_handler() {
+    let app = RuntimeEventsApp::new();
+    assert!(
+        !app.dispatch(
+            "on_click",
+            Event::Scroll(ScrollInfo {
+                x: 10.0,
+                y: 40.0,
+                max_x: 50.0,
+                max_y: 100.0,
+            })
+        ),
+        "scroll на узле без @scroll не обработан"
+    );
+    assert!(!app.clicked(), "@click не вызван при доставке Scroll");
 }

@@ -279,7 +279,7 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     // невидимым (баг 6-го раунда E2E). Окно доставляет событие через
     // `Component::invoke_handler` (devtools.rs L454–483), где сгенерированные
     // ветки читают свой атрибут и вызывают СВОЙ метод по каждому варианту
-    // независимо от ключа узла. Атрибуты покрывают 8 событий; `@click` не
+    // независимо от ключа узла. Атрибуты покрывают 9 событий; `@click` не
     // дублируется: для него работает существующий путь `dispatch_by_name`
     // (ключ узла = имя обработчика).
     for (attr, data_attr) in [
@@ -291,6 +291,7 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
         ("@mousemove", "data-event-move"),
         ("@keydown", "data-event-keydown"),
         ("@keyup", "data-event-keyup"),
+        ("@scroll", "data-event-scroll"),
     ] {
         if let Some(handler) = attr_value(&element.attrs, attr) {
             let name = normalize_event_handler(handler);

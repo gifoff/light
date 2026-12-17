@@ -23,7 +23,7 @@ use std::any::Any;
 
 use light_fw::component::Component;
 use light_fw::plugins::{CustomElement, REGISTERED_COMPONENTS, downcast_custom, lookup};
-use light_fw::vdom::{Event, NodeKind, VElement};
+use light_fw::vdom::{Event, NodeKind, ScrollInfo, VElement};
 
 /// Тестовый компонент без полей и реактивности.
 struct NullComponent;
@@ -257,7 +257,7 @@ static CLICK_COUNTER_ENTRY: light_fw::plugins::CustomElementFactory =
 /// 1. `parse_template("<click-counter />")` вызывает `build_custom_element`,
 ///    который сохраняет новый экземпляр в thread-local реестр.
 /// 2. `drain_custom_instances` выносит его (очищая карту).
-/// 3. Эмулируем то, что делает `WindowState::dispatch_custom_event`:
+/// 3. Эмулируем то, что делает `WindowState::dispatch_custom_at`:
 ///    вызываем `on_event` на задрейненном экземпляре с `Event::Click`,
 ///    проверяем, что счётчик увеличился и `schedule_redraw` был вызван.
 #[test]
@@ -376,6 +376,130 @@ fn stage5_non_click_events_do_not_increment() {
             "событие {ev:?} не обязано запрашивать перерисовку"
         );
     }
+}
+
+/// Фиктивный «scroll-counter»: считает скроллы и запоминает `ctx.target`
+/// (0.23.0: плагин получает ключ целевого узла в контексте события).
+struct ScrollCounter {
+    count: std::cell::Cell<i32>,
+    last_target: String,
+}
+
+impl ScrollCounter {
+    fn new() -> Self {
+        Self {
+            count: std::cell::Cell::new(0),
+            last_target: String::new(),
+        }
+    }
+}
+
+impl CustomElement for ScrollCounter {
+    fn tag(&self) -> &'static str
+    where
+        Self: Sized,
+    {
+        "scroll-counter"
+    }
+
+    fn render(&self, _attrs: &[(&'static str, String)], _children: &[VElement]) -> VElement {
+        VElement::container(
+            "",
+            NodeKind::Column,
+            vec![VElement::leaf(
+                "",
+                NodeKind::Text {
+                    content: format!("Scrolls: {}", self.count.get()),
+                },
+            )],
+        )
+    }
+
+    fn on_event(&mut self, event: &Event, ctx: &mut light_fw::plugins::EventCtx<'_>) {
+        // Запоминаем target: тест проверяет, что ядро передаёт именно ключ
+        // узла (регрессионный мутант `with_target(redraw, "")` ломает
+        // этот assert).
+        self.last_target = ctx.target.clone();
+        if matches!(event, Event::Scroll(_)) {
+            self.count.set(self.count.get() + 1);
+            // Запрашиваем перерисовку — после on_event бэкенд вызовет
+            // invalidate(), если флаг стоит.
+            ctx.schedule_redraw();
+        }
+    }
+}
+
+/// Регистрация фиктивного «scroll-counter» в distributed-slice.
+#[linkme::distributed_slice(REGISTERED_COMPONENTS)]
+static SCROLL_COUNTER_ENTRY: light_fw::plugins::CustomElementFactory =
+    light_fw::plugins::CustomElementFactory {
+        tag: "scroll-counter",
+        core_version_req: "^0.20",
+        crate_name: "scroll-counter-test",
+        provides: &["scroll-counter"],
+        factory: || Box::new(ScrollCounter::new()),
+    };
+
+/// Интеграционный тест 0.23.0: плагин получает `Event::Scroll` и его
+/// ключ в `ctx.target`.
+///
+/// 1. `parse_template("<scroll-counter />")` сохраняет экземпляр в реестр;
+///    ключ узла в дереве обязан совпадать с ключом в реестре
+///    (`finish_custom_render` задаёт `rendered.key`).
+/// 2. Конструируем `EventCtx::with_target` с ключом узла — то же, что делает
+///    `WindowState::dispatch_custom_at` после точного поиска экземпляра.
+/// 3. Плагин инкрементирует счётчик, запрашивает перерисовку и получает
+///    в `ctx.target` тот же ключ, что и у узла в дереве.
+#[test]
+fn stage5_scroll_counter_target_and_count() {
+    let c = NullComponent;
+    let Some(v) = light_fw::runtime::parse_template("<scroll-counter />", &c) else {
+        panic!("parse_template(<scroll-counter />) обязан вернуть Some");
+    };
+    let custom_node = find_custom(&v).expect("в дереве должен быть Custom('scroll-counter')");
+
+    // Выносим экземпляр из реестра (это делает WindowState::redraw).
+    let mut map = light_fw::runtime::drain_custom_instances();
+    assert!(!map.is_empty(), "реестр обязан содержать scroll-counter");
+    let key = map
+        .keys()
+        .next()
+        .cloned()
+        .expect("должен быть хотя бы один элемент");
+    assert_eq!(
+        custom_node.key, key,
+        "ключ узла в дереве обязан совпадать с ключом в реестре"
+    );
+    let mut inst = map.remove(&key).expect("элемент обязан быть в карте");
+
+    // Эмулируем `dispatch_custom_at` (точный поиск + with_target).
+    let redraw_flag = std::cell::Cell::new(false);
+    let redraw = || {
+        redraw_flag.set(true);
+    };
+    let mut ctx = light_fw::plugins::EventCtx::with_target(&redraw, key.clone());
+    inst.on_event(
+        &Event::Scroll(ScrollInfo {
+            x: 0.0,
+            y: 10.0,
+            max_x: 0.0,
+            max_y: 100.0,
+        }),
+        &mut ctx,
+    );
+
+    let cc = downcast_custom::<ScrollCounter>(&*inst).expect("должен быть ScrollCounter");
+    assert_eq!(
+        cc.count.get(),
+        1,
+        "счётчик после одного скролла обязан быть 1"
+    );
+    assert!(redraw_flag.get(), "schedule_redraw обязан быть вызван");
+    assert_eq!(
+        cc.last_target.as_str(),
+        custom_node.key,
+        "ctx.target обязан совпадать с ключом узла"
+    );
 }
 
 /// Псевдоним для compile-check.

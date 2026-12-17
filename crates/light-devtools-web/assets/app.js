@@ -13,6 +13,15 @@
   const btnClick = $("btn-click");
   const btnShot = $("btn-shot");
   const btnClearLog = $("btn-clear-log");
+  // Метрики производительности (ТЗ 0.23.0, Phase C).
+  const metricsMeta = $("metrics-meta");
+  const metricFps = $("metric-fps");
+  const metricFrame = $("metric-frame");
+  const metricDiff = $("metric-diff");
+  const metricLayout = $("metric-layout");
+  const metricClick = $("metric-click");
+  const metricClickToFrame = $("metric-click-to-frame");
+  const metricIdle = $("metric-idle");
 
   let selectedKey = null; // ключ выбранного узла VDOM ("0.0.1" и т.п.)
   let lastTreeAt = null;
@@ -157,6 +166,34 @@
     }
     const keys = data && typeof data === "object" ? Object.keys(data).length : 0;
     $("state-meta").textContent = keys ? `${keys} полей` : "—";
+    renderMetrics(data && data.metrics);
+  }
+
+  // ---------- metrics (ТЗ 0.23.0, Phase C) -----------------------------------
+  function renderMetrics(m) {
+    const fmtMs = (s) =>
+      s && typeof s === "object" && s.last != null ? s.last.toFixed(2) + " ms" : "—";
+    if (!m || typeof m !== "object") {
+      metricsMeta.textContent = "—";
+      metricFps.textContent = "—";
+      metricFrame.textContent = "—";
+      metricDiff.textContent = "—";
+      metricLayout.textContent = "—";
+      metricClick.textContent = "—";
+      metricClickToFrame.textContent = "—";
+      metricIdle.textContent = "—";
+      return;
+    }
+    metricFps.textContent = m.fps != null ? m.fps.toFixed(1) : "—";
+    metricFrame.textContent = fmtMs(m.frame_ms);
+    metricDiff.textContent = fmtMs(m.diff_ms);
+    metricLayout.textContent = fmtMs(m.layout_ms);
+    metricClick.textContent = fmtMs(m.click_ms);
+    metricClickToFrame.textContent = fmtMs(m.click_to_frame_ms);
+    metricIdle.textContent = m.idle_ms != null ? m.idle_ms.toFixed(2) + " ms" : "—";
+    const frames = m.frame_ms && m.frame_ms.count != null ? m.frame_ms.count : 0;
+    const clicks = m.click_ms && m.click_ms.count != null ? m.click_ms.count : 0;
+    metricsMeta.textContent = `кадров: ${frames} · кликов: ${clicks}`;
   }
 
   // ---------- API helpers ---------------------------------------------------
