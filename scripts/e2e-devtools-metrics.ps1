@@ -4,7 +4,8 @@
   Запускает examples/data-table фоново (`light dev --agent --detach`, Web UI
   включён) и проверяет через `light devtools` + HTTP:
   - M1: метрики присутствуют в SNAPSHOT (count >= 1, frame_ms.count >= 1);
-  - M2: клик -> click_ms.count +1 и click_to_frame_ms.count +>=1;
+  - M2: клик -> click_ms.count +1, click_to_frame_ms.count +>=1,
+    state.selected=r0003/clicks=1 (M2.4) и 01-baseline != 02-after-click по SHA256 (M2.5);
   - M3: простоя 2.5 с -> fps == 0, idle_ms > 2000, frame_ms.count стабилен;
   - M4: Web UI HTML (все id метрик) + /api/state JSON с metrics + /api/tree непустое;
   - M5: регрессия PING/TREE/LAYOUT/state;
@@ -651,10 +652,28 @@ try {
             Check "M2.1" "click_ms.count +1" ($baseClick + 1) $afterClick
             Check-Ge "M2.2" "click_to_frame_ms.count +>=1" ($baseCtf + 1) $afterCtf
             Check-Ge "M2.3" "frame_ms.count +>=1" ($baseFrame + 1) $afterFrame
-            $script:Notes += "M2: click_ms.count " + $baseClick + " -> " + $afterClick + ", click_to_frame_ms.count " + $baseCtf + " -> " + $afterCtf + ", frame_ms.count " + $baseFrame + " -> " + $afterFrame
+            # M2.4: клик дошёл до обработчика (state.selected / state.clicks),
+            # а не только счётчики метрик (record_click пишется даже при handled=false).
+            $snapAfter = Get-Snapshot
+            $sel = if ($snapAfter) { $snapAfter.state.selected } else { $null }
+            $clicks = if ($snapAfter) { $snapAfter.state.clicks } else { $null }
+            $m24Ok = ($sel -eq "r0003") -and ([long]$clicks -eq 1)
+            Record-Check "M2.4" "click reached handler (state.selected=r0003, state.clicks=1)" "selected=r0003, clicks=1" ("selected=" + $sel + ", clicks=" + $clicks) $m24Ok
+            $script:Notes += "M2: click_ms.count " + $baseClick + " -> " + $afterClick + ", click_to_frame_ms.count " + $baseCtf + " -> " + $afterCtf + ", frame_ms.count " + $baseFrame + " -> " + $afterFrame + ", selected=" + $sel + ", clicks=" + $clicks
 
             # --- screenshot after click ---
             Shot "02-after-click" "after clicking row r0003 (click_ms / click_to_frame_ms recorded)"
+
+            # M2.5: скриншот после клика обязан отличаться от baseline (SHA256);
+            # иначе «after-click» не доказывает, что клик отрисовался.
+            $p01 = Join-Path $shots "01-baseline.png"
+            $p02 = Join-Path $shots "02-after-click.png"
+            $h01 = if (Test-Path $p01) { (Get-FileHash -Path $p01 -Algorithm SHA256).Hash } else { "missing" }
+            $h02 = if (Test-Path $p02) { (Get-FileHash -Path $p02 -Algorithm SHA256).Hash } else { "missing" }
+            $m25Ok = ($h01 -ne "missing") -and ($h02 -ne "missing") -and ($h01 -ne $h02)
+            Record-Check "M2.5" "01-baseline != 02-after-click (SHA256)" "different" ("01=" + $h01 + " 02=" + $h02) $m25Ok
+            Out-Log ("M2.5 SHA256: 01-baseline=" + $h01 + " 02-after-click=" + $h02)
+            $script:Notes += "M2.5: SHA256 01-baseline=" + $h01 + " 02-after-click=" + $h02
 
             # --- M3: idle 2.5s -> fps == 0, idle_ms > 2000, frame_ms.count stable ---
             Out-Log "=== M3: waiting 2500ms idle ==="
