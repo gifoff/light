@@ -298,9 +298,10 @@ git -c "credential.helper=" push "https://x:$token@github.com/gifoff/light.git" 
 **Ветки.** Минорная версия — ветка `release/X.Y.0` от `master` с зелёным CI.
 Мерж — только после всех этапов версии, CI 15/15, docs + CHANGELOG + bump.
 Крупные подзадачи — `feat/X.Y.0-<тема>` от release-ветки (мерж в release, не в
-master). CI `ci.yml` реагирует только на `master`, поэтому Draft PR
-`release/X.Y.0 → master` создаётся в первый день (название
-`Release X.Y.0: <краткое описание>`), push в release-ветку обновляет PR.
+master). CI `ci.yml` запускается для PR в `master` и в `release/**` (а также
+push в `master`). Draft PR `release/X.Y.0 → master` создаётся в первый день
+(название `Release X.Y.0: <краткое описание>`), push в release-ветку обновляет
+PR.
 
 ## Pre-existing failures: чинить, а не игнорировать
 
