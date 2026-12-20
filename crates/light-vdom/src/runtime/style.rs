@@ -356,6 +356,9 @@ pub(crate) fn text_content(children: &[light_fw_html::Node]) -> Option<String> {
                     light_fw_html::Segment::Path(_path) => {
                         return None;
                     }
+                    light_fw_html::Segment::Expression(_) => {
+                        return None;
+                    }
                 }
             }
         }

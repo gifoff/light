@@ -436,6 +436,34 @@ pub(super) fn collect_v_if_names(nodes: &[Node]) -> std::collections::HashSet<St
     out
 }
 
+/// Все имена полей/методов из статических выражений `{{ … }}` (S1).
+///
+/// Берём односегментные пути из выражений (через
+/// [`super::expressions::expression_field_names`]): `null`, v-for-локалы и имена
+/// методов-вызовов исключены в самом парсере. Как и в [`collect_interpolations`],
+/// рекурсия идёт по тексту на любом уровне и по дочерним элементам.
+pub(super) fn collect_expression_fields(nodes: &[Node]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for node in nodes {
+        match node {
+            Node::Element(element) => {
+                out.extend(collect_expression_fields(&element.children));
+            }
+            Node::Text(segments) => {
+                for segment in segments {
+                    if let light_fw_html::Segment::Expression(expression) = segment
+                        && let Some(fields) =
+                            super::expressions::expression_field_names(&expression.raw)
+                    {
+                        out.extend(fields);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Является ли тип поля структуры примитивным, который всегда реализует
 /// `serde::Serialize` и безопасно сериализуется «через геттер» в снимке
 /// состояния (ТЗ 0.13-D-fix, задача 2/3): числа (`i8…i128`, `u8…u128`,

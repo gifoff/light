@@ -4,6 +4,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
+use super::expressions::compile_expression;
 use super::parser::Generator;
 use super::validation::attr_value;
 use light_fw_html::Element;
@@ -169,10 +170,15 @@ pub(super) fn dynamic_value(
     let Some(path) = attr_value(&element.attrs, &format!(":{name}")) else {
         return Ok(None);
     };
-    let expr = generator.path_expr(path)?;
-    Ok(Some(quote!(
-        ::std::string::ToString::to_string(&(#expr))
-    )))
+    let expr = compile_expression(generator, path, None)?;
+    match expr {
+        Some(expr) => Ok(Some(quote!(
+            ::std::string::ToString::to_string(&(#expr))
+        ))),
+        // `null` → динамическая привязка не заданна: используется статическое
+        // значение или дефолт.
+        None => Ok(None),
+    }
 }
 
 /// Атрибут размера (`width`/`height`): динамический `:name="путь"` или

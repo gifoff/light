@@ -117,6 +117,12 @@ pub(crate) fn resolve_nodes(
                                                 .to_owned(),
                                         );
                                     }
+                                    Segment::Expression(_) => {
+                                        return Err(
+                                            "интерполяция {{ … }} в <style> не поддерживается"
+                                                .to_owned(),
+                                        );
+                                    }
                                 }
                             }
                         }

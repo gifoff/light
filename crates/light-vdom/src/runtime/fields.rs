@@ -27,6 +27,11 @@ pub(crate) fn render_segments<C: Component + ?Sized>(
                 };
                 out.push_str(&value);
             }
+            light_fw_html::Segment::Expression(_) => {
+                // Выражение вычисляется на этапе компиляции; runtime-рендер
+                // выражений не поддерживает (S2) → откат на статическое дерево.
+                return None;
+            }
         }
     }
     Some(out)
