@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-use super::parse::parse_fail;
+use super::parse::{is_plain_ident, parse_fail};
 
 /// Внутренний: парсинг стиля из атрибутов элемента.
 ///
@@ -190,7 +190,10 @@ pub(crate) fn build_style<C: Component + ?Sized>(
             // Динамические `:id`/`:class`: атрибуты не влияют на стиль —
             // элемент просто не матчится по соответствующему CSS-селектору
             // (см. [`element_view`] в `css.rs`). Не ошибка.
-            ":id" | ":class" => {}
+            // `:disabled`/`:type` — обрабатываются специализированными ветками
+            // (кнопка, поля) через [`resolve_disabled`] / [`resolve_button_type`];
+            // на стиль не влияют, поэтому здесь игнорируются.
+            ":id" | ":class" | ":disabled" | ":type" => {}
             other if other.starts_with(':') => {
                 parse_fail(tag, other, value);
                 return None;
@@ -430,12 +433,20 @@ pub(crate) fn eval_bool<C: Component + ?Sized>(component: &C, name: &str) -> Opt
 
 /// Разрешает атрибут `:disabled`/`disabled`: динамический — через
 /// [`Component::eval_field`], статический — по булеву флагу.
+///
+/// Если значение `:disabled` — выражение (не простой идентификатор), runtime
+/// не может его эвалюировать → `None` (откат на статическое дерево, где
+/// выражение скомпилировано).
 pub(crate) fn resolve_disabled<C: Component + ?Sized>(
     attrs: &[light_fw_html::Attr],
     component: &C,
 ) -> Option<bool> {
     if let Some(v) = attr_value(attrs, ":disabled") {
-        return eval_bool(component, v.trim());
+        let name = v.trim();
+        if !is_plain_ident(name) {
+            return None;
+        }
+        return eval_bool(component, name);
     }
     attr_value(attrs, "disabled")
         .map(|v| !matches!(v, "false" | "0" | "no"))
@@ -444,12 +455,19 @@ pub(crate) fn resolve_disabled<C: Component + ?Sized>(
 
 /// Разрешает атрибут `type` кнопки: `:type` — через [`Component::eval_field`],
 /// статический `type` — по имени.
+///
+/// Если значение `:type` — выражение (не простой идентификатор), runtime
+/// не может его эвалюировать → `None` (откат на статическое дерево, где
+/// выражение скомпилировано).
 pub(crate) fn resolve_button_type<C: Component + ?Sized>(
     attrs: &[light_fw_html::Attr],
     component: &C,
 ) -> Option<ButtonType> {
     if let Some(v) = attr_value(attrs, ":type") {
         let name = v.trim();
+        if !is_plain_ident(name) {
+            return None;
+        }
         let field = eval_simple(component, name)?;
         return button_type_from_name(&field);
     }
