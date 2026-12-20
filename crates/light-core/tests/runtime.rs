@@ -807,8 +807,9 @@ mod s1_expression_fallback_tests {
     }
 
     /// Полный шаблон с выражениями (`v-if` + `:disabled`) → `None` (откат на
-    /// static). Это подтверждает, что `render_dynamic` использует корректное
-    /// static-дерево (через `fallback_to_static`).
+    /// static). Сам по себе тест проверяет только что runtime-парсер отклоняет
+    /// выражения; факт отката `render_dynamic` на static-дерево подтверждается
+    /// сквозным тестом `expressions_runtime.rs` (через `Component::render`).
     #[test]
     fn full_template_with_expressions_falls_back() {
         let comp = CountComp { count: 5 };

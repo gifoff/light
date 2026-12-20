@@ -7,8 +7,10 @@
 //! функции, `?`, `await`, turbofish — ошибка с позицией (если известна).
 //!
 //! Тернарник `a ? b : c` не существует в синтаксисе Rust, поэтому он выделяется
-//! вручную по верхнему уровню (с учётом скобок и стрковых литералов) и
-//! переводится в ленивое `if a { b } else { c }`.
+//! вручную по верхнему уровню (с учётом скобок, двойных строк, char-литералов
+//! и raw-строк) и переводится в ленивое `if a { b } else { c }`. Тернарник
+//! правосторонне ассоциативен: вложенные тернарники разрешены и в `then`- и в
+//! `else`-ветках (`a ? b ? c : d : e` и `a ? b : c ? d : e`).
 //!
 //! `null` → `None`: в тексте — пустая строка, в `:attr` — атрибут пропущен.
 
@@ -75,34 +77,78 @@ fn expr_error(position: Option<&Position>, message: &str) -> syn::Error {
 }
 
 /// Расположение верхнеуровневого тернарника `cond ? then : else` в строке:
-/// пара индексов (`?`, `:`), оба на глубине скобок 0 и вне стркового
-/// литерала. `None`, если тернарника нет.
+/// пара индексов (`?`, `:`). Оба на глубине скобок 0 и вне любого строкового
+/// литерала (двойные строки, char-литералы, raw-строки).
+///
+/// Тернарник правосторонне ассоциативен: `a ? b : c ? d : e` разбивается на
+/// `a` / `b` / `c ? d : e` (вложенный тернарник в `else`-ветке), а
+/// `a ? b ? c : d : e` — на `a` / `b ? c : d` / `e` (вложенный тернарник в
+/// `then`-ветке). `None`, если тернарника нет.
 fn top_level_ternary(raw: &str) -> Option<(usize, usize)> {
     let bytes = raw.as_bytes();
     let mut depth = 0usize;
-    let mut in_str = false;
     let mut q_pos: Option<usize> = None;
     let mut colon_pos: Option<usize> = None;
+    // Глубина вложенных тернарников (правосторонняя ассоциативность).
+    let mut ternary_depth = 0usize;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if in_str {
-            if b == b'\\' {
-                i += 2;
+        match b {
+            // Char-литерал `'a'` / `'\n'` — пропускаем целиком.
+            b'\'' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'\'' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
                 continue;
             }
-            if b == b'"' {
-                in_str = false;
+            // Двойная строка `"a?b"` — пропускаем целиком.
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+                continue;
             }
-        } else {
-            match b {
-                b'"' => in_str = true,
-                b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
-                b'?' if depth == 0 && q_pos.is_none() => q_pos = Some(i),
-                b':' if depth == 0 && q_pos.is_some() && colon_pos.is_none() => colon_pos = Some(i),
-                _ => {}
+            // Raw-строка `r"..."` / `r#"..."#` / `r##"..."##` — пропускаем.
+            b'r' => {
+                let end = skip_raw_string(bytes, i);
+                if end != i {
+                    i = end;
+                    continue;
+                }
+                // Не raw-строка (например, идентификатор, начинающийся с `r`).
             }
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'?' if depth == 0 => {
+                if q_pos.is_none() {
+                    q_pos = Some(i);
+                } else {
+                    // Дополнительный `?` на верхнем уровне — вложенный тернарник.
+                    ternary_depth += 1;
+                }
+            }
+            b':' if depth == 0 && q_pos.is_some() => {
+                if ternary_depth == 0 {
+                    if colon_pos.is_none() {
+                        colon_pos = Some(i);
+                    }
+                } else {
+                    // `:` закрывает вложенный тернарник.
+                    ternary_depth -= 1;
+                }
+            }
+            _ => {}
         }
         i += 1;
     }
@@ -110,6 +156,38 @@ fn top_level_ternary(raw: &str) -> Option<(usize, usize)> {
         (Some(q), Some(c)) if q < c => Some((q, c)),
         _ => None,
     }
+}
+
+/// Пропускает raw-строку, начинающуюся с `r` на индексе `i` (после неё — ноль
+/// или более `#`, затем `"`). Возвращает индекс сразу после закрывающей
+/// части; если на `i` raw-строки нет (например, идентификатор) — возвращает
+/// `i`, чтобы позиция не сдвигалась.
+fn skip_raw_string(bytes: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    let mut hashes = 0;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'"' {
+        return i; // не raw-строка
+    }
+    j += 1; // открывающая кавычка
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut end = j + 1;
+            let mut close_hashes = 0;
+            while end < bytes.len() && bytes[end] == b'#' {
+                close_hashes += 1;
+                end += 1;
+            }
+            if close_hashes == hashes {
+                return end;
+            }
+        }
+        j += 1;
+    }
+    bytes.len() // не завершена — до конца строки
 }
 
 /// Рекурсивный перевод выражения в токены (белый список).
@@ -158,11 +236,17 @@ fn compile_expr(
             let Expr::Path(expr_path) = &*call.func else {
                 return Err(expr_error(position, "не поддерживается вызов метода"));
             };
-            // Отклоняем `::`-пути, ведущий `::` и generic-аргументы.
+            // Отклоняем `::`-пути, ведущий `::`, qself и generic-аргументы.
             if expr_path.path.leading_colon.is_some() {
                 return Err(expr_error(
                     position,
                     "ведущий `::` в вызове не поддерживается",
+                ));
+            }
+            if expr_path.qself.is_some() {
+                return Err(expr_error(
+                    position,
+                    "явное указание типа (qself, например `<i32>::foo()`) в вызове не поддерживается",
                 ));
             }
             let segments: Vec<String> = expr_path
@@ -248,6 +332,12 @@ fn compile_path(
             "ведущий `::` в выражении не поддерживается",
         ));
     }
+    if expr_path.qself.is_some() {
+        return Err(expr_error(
+            position,
+            "явное указание типа (qself, например `<i32>::foo`) в выражении не поддерживается",
+        ));
+    }
     let segments: Vec<String> = expr_path
         .path
         .segments
@@ -325,6 +415,12 @@ fn extract_path_str(expr: &Expr, position: Option<&Position>) -> syn::Result<Str
                 return Err(expr_error(
                     position,
                     "ведущий `::` в пути не поддерживается",
+                ));
+            }
+            if path.qself.is_some() {
+                return Err(expr_error(
+                    position,
+                    "явное указание типа (qself, например `<i32>::foo`) в пути не поддерживается",
                 ));
             }
             let segments: Vec<String> = path
@@ -589,6 +685,49 @@ mod tests {
     }
 
     #[test]
+    fn ternary_char_literal() {
+        // Char-литерал с `?` внутри: `x == '?' ? a : b` — тернарник не должен
+        // быть разрезан по литеральному `?`.
+        let tokens = compile_expression(&default_generator(), "x == '?' ? a : b", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(if self.x() == '?' { self.a() } else { self.b() }))
+        );
+    }
+
+    #[test]
+    fn ternary_raw_string() {
+        // Raw-строка с `?`/`:` внутри: `x == r"?" ? a : b` — тернарник не
+        // должен быть разрезан по литеральному `?`.
+        let tokens = compile_expression(&default_generator(), r#"x == r"?" ? a : b"#, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(if self.x() == r"?" { self.a() } else { self.b() }))
+        );
+    }
+
+    #[test]
+    fn ternary_nested_then_right_associative() {
+        // Вложенный тернарник в `then`-ветке: правосторонняя ассоциативность
+        // `a ? b ? c : d : e` → `a ? (b ? c : d) : e`.
+        let tokens = compile_expression(&default_generator(), "a ? b ? c : d : e", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(if self.a() {
+                if self.b() { self.c() } else { self.d() }
+            } else {
+                self.e()
+            }))
+        );
+    }
+
+    #[test]
     fn ternary_in_parens_rejected() {
         // Тернарник в скобках `(a ? b : c)` — не верхний уровень, не поддерживается.
         assert!(
@@ -737,6 +876,33 @@ mod tests {
         assert!(
             compile_expression(&default_generator(), "Vec::<i32>::new()", None).is_err(),
             "Vec::<i32>::new() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn qself_path_rejected() {
+        // `<i32>::foo` — ассоциированный путь с явным типом (qself).
+        assert!(
+            compile_expression(&default_generator(), "<i32>::foo", None).is_err(),
+            "<i32>::foo должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn qself_call_simple_rejected() {
+        // `<i32>::foo()` — вызов с явным типом (qself).
+        assert!(
+            compile_expression(&default_generator(), "<i32>::foo()", None).is_err(),
+            "<i32>::foo() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn qself_trait_call_rejected() {
+        // `<i32 as Trait>::foo()` — вызов через trait с явным типом (qself).
+        assert!(
+            compile_expression(&default_generator(), "<i32 as Trait>::foo()", None).is_err(),
+            "<i32 as Trait>::foo() должен быть отклонён"
         );
     }
 }

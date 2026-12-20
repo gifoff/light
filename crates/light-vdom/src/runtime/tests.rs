@@ -499,6 +499,68 @@ mod v_if_tests {
             ":type=\"submit\" → Some(Submit) (не выражение, остаётся runtime)"
         );
     }
+
+    /// `:disabled` на теге вне контроля (`<div>`) — runtime не может его
+    /// разрешить → откат на статическое дерево (`None`), а не silent drop.
+    /// Регрессия: `build_style` раньше пропускал `:disabled`/`:type` на всех
+    /// тегах.
+    #[test]
+    fn non_control_tag_disabled_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :disabled=\"count > 0\"> → None (откат на static)"
+        );
+    }
+
+    /// `:type` на не-кнопочном теге (`<div>`) — откат на статическое дерево
+    /// (`None`), а не silent drop.
+    #[test]
+    fn non_control_tag_type_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "submit".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :type=\"submit\"> → None (откат на static)"
+        );
+    }
+
+    /// `:disabled` на контрольном теге (`<button>`) со простым идентификатором
+    /// — остаётся в runtime (не откат): контрольная регрессия к предыдущему
+    /// тесту.
+    #[test]
+    fn control_tag_disabled_stays_runtime() {
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "show".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        let element = build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new())
+            .expect("<button :disabled=\"show\"> остаётся в runtime");
+        assert!(
+            matches!(&element.kind, NodeKind::Button { disabled: true, .. }),
+            "<button :disabled=\"show\"> при show=true → disabled=true"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

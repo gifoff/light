@@ -190,10 +190,17 @@ pub(crate) fn build_style<C: Component + ?Sized>(
             // Динамические `:id`/`:class`: атрибуты не влияют на стиль —
             // элемент просто не матчится по соответствующему CSS-селектору
             // (см. [`element_view`] в `css.rs`). Не ошибка.
+            ":id" | ":class" => {}
             // `:disabled`/`:type` — обрабатываются специализированными ветками
             // (кнопка, поля) через [`resolve_disabled`] / [`resolve_button_type`];
-            // на стиль не влияют, поэтому здесь игнорируются.
-            ":id" | ":class" | ":disabled" | ":type" => {}
+            // на стиль не влияют, поэтому здесь игнорируются. На других тегах это
+            // невалидный атрибут — откат на статическое дерево (не silent drop).
+            ":disabled"
+                if matches!(
+                    tag,
+                    "button" | "text" | "password" | "checkbox" | "radio" | "select"
+                ) => {}
+            ":type" if tag == "button" => {}
             other if other.starts_with(':') => {
                 parse_fail(tag, other, value);
                 return None;
