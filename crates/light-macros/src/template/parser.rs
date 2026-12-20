@@ -145,6 +145,12 @@ pub(super) fn resolve_node(
                                         "интерполяция {{ … }} в <style> не поддерживается",
                                     ));
                                 }
+                                Segment::Expression(_) => {
+                                    return Err(syn::Error::new(
+                                        Span::call_site(),
+                                        "интерполяция {{ … }} в <style> не поддерживается",
+                                    ));
+                                }
                             }
                         }
                     }

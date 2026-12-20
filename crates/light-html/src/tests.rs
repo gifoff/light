@@ -1,7 +1,7 @@
 #[allow(clippy::module_inception)]
 #[cfg(test)]
 mod tests {
-    use crate::{Element, Node, Segment, parse};
+    use crate::{Element, Expression, Node, Position, Segment, parse};
 
     #[test]
     fn parses_source_with_bom() {
@@ -33,6 +33,7 @@ mod tests {
                 .map(|segment| match segment {
                     Segment::Literal(text) => text.clone(),
                     Segment::Path(path) => format!("«{path}»"),
+                    Segment::Expression(expr) => format!("«expr:{}»", expr.raw),
                 })
                 .collect(),
             Node::Element(_) => panic!("ожидался текстовый узел"),
@@ -176,11 +177,90 @@ mod tests {
     }
 
     #[test]
-    fn error_on_invalid_path() {
-        let error = parse("<text>{{ name() }}</text>").expect_err("должна быть ошибка");
-        assert!(
-            error.contains("путь к свойству"),
-            "неожиданное сообщение: {error}"
+    fn parses_expression_as_segment() {
+        // `{{ name() }}` теперь — валидное выражение (вызов метода), а не
+        // ошибка. Простые пути остаются `Segment::Path`.
+        let nodes = parse("<text>{{ name() }}</text>").expect("должен разобраться");
+        let element = root_element(&nodes[0]);
+        assert_eq!(
+            element.children,
+            vec![Node::Text(vec![Segment::Expression(Expression {
+                raw: "name()".into(),
+                position: Position {
+                    byte_offset: 6,
+                    line: 1,
+                    col: 7,
+                },
+            })])]
+        );
+    }
+
+    #[test]
+    fn parses_null_as_expression() {
+        // `null` не является путём (`validate_path("null") == true`), поэтому
+        // выносится в отдельное выражение, чтобы макрос мог превратить его в
+        // пустую строку / отсутствующий атрибут.
+        let nodes = parse("<text>{{ null }}</text>").expect("должен разобраться");
+        let element = root_element(&nodes[0]);
+        assert_eq!(
+            element.children,
+            vec![Node::Text(vec![Segment::Expression(Expression {
+                raw: "null".into(),
+                position: Position {
+                    byte_offset: 6,
+                    line: 1,
+                    col: 7,
+                },
+            })])]
+        );
+    }
+
+    #[test]
+    fn parses_ternary_as_expression() {
+        let nodes = parse("<div>{{ a ? b : c }}</div>").expect("должен разобраться");
+        let element = root_element(&nodes[0]);
+        assert_eq!(
+            element.children,
+            vec![Node::Text(vec![Segment::Expression(Expression {
+                raw: "a ? b : c".into(),
+                position: Position {
+                    byte_offset: 5,
+                    line: 1,
+                    col: 6,
+                },
+            })])]
+        );
+    }
+
+    #[test]
+    fn simple_path_stays_path() {
+        // Обратная совместимость: простые пути не становятся выражениями.
+        let nodes = parse("<div>{{ counter.count }}</div>").expect("должен разобраться");
+        let element = root_element(&nodes[0]);
+        assert_eq!(
+            element.children,
+            vec![Node::Text(vec![Segment::Path("counter.count".into()),])]
+        );
+    }
+
+    #[test]
+    fn expression_position_across_lines() {
+        // Позиция выражения учитывает строки до него.
+        let nodes = parse("<div>\n    x\n    {{ count + 1 }}</div>").expect("должен разобраться");
+        let element = root_element(&nodes[0]);
+        assert_eq!(
+            element.children,
+            vec![Node::Text(vec![
+                Segment::Literal("x".into()),
+                Segment::Expression(Expression {
+                    raw: "count + 1".into(),
+                    position: Position {
+                        byte_offset: 16,
+                        line: 3,
+                        col: 5,
+                    },
+                }),
+            ])]
         );
     }
 

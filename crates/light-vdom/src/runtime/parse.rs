@@ -128,13 +128,24 @@ pub(crate) fn is_plain_event_handler(handler: &str) -> bool {
 }
 
 /// ASCII-идентификатор: начинается буквой или `_`, далее буквы/цифры/`_`.
-fn is_plain_ident(text: &str) -> bool {
+pub(crate) fn is_plain_ident(text: &str) -> bool {
     let mut chars = text.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Значение `v-if` — простой путь (`show`) или его инверсия (`!show`).
+///
+/// Всё остальное (`count > 0`, `state.count`, `foo()`) — выражение, которое
+/// runtime не может эвалюировать: узел должен откатиться на статическое
+/// дерево (`None`), где выражение скомпилировано и работает.
+pub(crate) fn is_simple_v_if(value: &str) -> bool {
+    let v = value.trim();
+    let v = v.strip_prefix('!').unwrap_or(v);
+    is_plain_ident(v)
 }
 
 /// Читает HTML-шаблон с диска и разбирает его в [`VElement`], используя mtime-кэш.

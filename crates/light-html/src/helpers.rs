@@ -1,39 +1,68 @@
 use super::parser::validate_path;
-use super::types::{Node, Segment};
+use super::types::{Expression, Node, Position, Segment};
 
 /// Разбирает текстовый узел на сегменты, выделяя `{{ ... }}`-интерполяцию.
 ///
+/// Простые пути (`{{ count }}`, `{{ state.count }}`) становятся
+/// `Segment::Path`; всё остальное (включая `null`) — `Segment::Expression`
+/// с позицией начала интерполяции.
+///
 /// Возвращает `Ok(None)`, если узел состоит только из пробелов.
-pub(crate) fn split_interpolation(raw: &str, start_line: usize) -> Result<Option<Node>, String> {
+pub(crate) fn split_interpolation(raw: &str, start: Position) -> Result<Option<Node>, String> {
     let mut segments: Vec<Segment> = Vec::new();
     let mut rest = raw;
-    let mut line = start_line;
+    let mut offset = 0;
     loop {
         let Some(open) = rest.find("{{") else {
             segments.push(Segment::Literal(rest.to_string()));
             break;
         };
+        // Абсолютный смещение `{{` в `raw` (`rest` — сужающийся суффикс).
+        let open_abs = offset + open;
         segments.push(Segment::Literal(rest[..open].to_string()));
         let after = &rest[open + 2..];
-        let line_here = line + rest[..open].matches('\n').count();
+        let open_pos = position_at(start, open_abs, raw);
+        let line_here = open_pos.line;
         let Some(close) = after.find("}}") else {
             return Err(format!(
                 "строка {line_here}: не закрыта конструкция интерполяции «{{{{»"
             ));
         };
-        let path = after[..close].trim();
-        if !validate_path(path) {
-            return Err(format!(
-                "строка {line_here}: внутри «{{{{ }}}}» допустим только путь к свойству, \
-                 например «{{{{ state.count }}}}», получено «{path}»"
-            ));
+        let expr = after[..close].trim();
+        // `null` — не путь (иначе стал бы `self.null()`), а отдельное выражение.
+        if expr == "null" || !validate_path(expr) {
+            segments.push(Segment::Expression(Expression {
+                raw: expr.to_string(),
+                position: open_pos,
+            }));
+        } else {
+            segments.push(Segment::Path(expr.to_string()));
         }
-        segments.push(Segment::Path(path.to_string()));
         rest = &after[close + 2..];
-        line = line_here + after[..=close].matches('\n').count();
+        offset = open_abs + 2 + close + 2;
     }
 
     normalize_segments(segments)
+}
+
+/// Позиция байтового смещения `offset` внутри `raw` (относительно начала
+/// интерполяционного узла `start`). Колонка — в байтах от начала строки.
+fn position_at(start: Position, offset: usize, raw: &str) -> Position {
+    let prefix = &raw[..offset];
+    let line = start.line + prefix.matches('\n').count();
+    let col = if prefix.rfind('\n').is_none() {
+        // Нет перевода строк до смещения: продолжение текущей строки узла.
+        start.col + offset
+    } else {
+        // Переход на новую строку: отступ от её начала.
+        let line_start = prefix.rfind('\n').unwrap() + 1;
+        offset - line_start + 1
+    };
+    Position {
+        byte_offset: start.byte_offset + offset,
+        line,
+        col,
+    }
 }
 
 /// Нормализует сегменты: убирает краевые переводы строк, схлопывает

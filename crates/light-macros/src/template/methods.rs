@@ -5,7 +5,8 @@ use quote::quote;
 use syn::{Ident, LitStr};
 
 use super::tokens::{
-    collect_interpolations, collect_v_for_items, collect_v_if_names, is_primitive_serde, to_ident,
+    collect_expression_fields, collect_interpolations, collect_v_for_items, collect_v_if_names,
+    is_primitive_serde, to_ident,
 };
 use super::types::TemplateArgs;
 use super::validation::{attr_value, hex_id};
@@ -292,6 +293,13 @@ pub(super) fn build_methods(
         .filter(|raw| !v_for_vars.contains(raw))
         .collect();
     used_set.extend(collect_v_if_names(content));
+    // S1: имена полей/методов из выражений `{{ … }}`, чтобы runtime-рендер
+    // (`eval_field`) знал о них. `null`/v-for-локалы уже исключены в
+    // `expression_field_names`; локалы цикла фильтруем здесь.
+    let expression_fields = collect_expression_fields(content)
+        .into_iter()
+        .filter(|raw| !v_for_vars.contains(raw));
+    used_set.extend(expression_fields);
     let used_idents: Vec<String> = used_set.into_iter().collect();
     let eval_arms: Vec<proc_macro2::TokenStream> = {
         let mut arms: Vec<proc_macro2::TokenStream> = used_idents

@@ -4,6 +4,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
+use super::expressions::compile_expression;
 use super::parser::Generator;
 use super::tokens::is_plain_ident;
 use super::validation::attr_value;
@@ -88,15 +89,18 @@ pub(super) fn has_attr(node: &Node, name: &str) -> bool {
     matches!(node, Node::Element(element) if attr_value(&element.attrs, name).is_some())
 }
 
-/// Разбирает условие `v-if`/`v-else-if` (с поддержкой ведущего `!`).
+/// Разбирает условие `v-if`/`v-else-if` (поддержка выражений: `!`, арифметика,
+/// `&&`/`||`, тернарник).
 pub(super) fn condition_token(generator: &Generator, condition: &str) -> syn::Result<TokenStream> {
-    let condition = condition.trim();
-    let (negate, path) = match condition.strip_prefix('!') {
-        Some(rest) => (true, rest.trim()),
-        None => (false, condition),
-    };
-    let expr = generator.path_expr(path)?;
-    Ok(if negate { quote!(!#expr) } else { expr })
+    let expr = compile_expression(generator, condition, None)?;
+    match expr {
+        Some(expr) => Ok(expr),
+        // `null` как условие бессмысленно — ошибка.
+        None => Err(syn::Error::new(
+            Span::call_site(),
+            "v-if/v-else-if не принимает `null`",
+        )),
+    }
 }
 
 /// Разбирает `v-for="item in items"`.
@@ -123,4 +127,59 @@ pub(super) fn parse_for(spec: &str) -> syn::Result<(String, String)> {
         ));
     }
     Ok((item.to_string(), collection.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parser::Generator;
+    use super::condition_token;
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    fn norm(tokens: &TokenStream) -> String {
+        tokens
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn simple_condition() {
+        let tokens = condition_token(&Generator::default(), "show").unwrap();
+        assert_eq!(norm(&tokens), norm(&quote!(self.show())));
+    }
+
+    #[test]
+    fn negated_condition() {
+        let tokens = condition_token(&Generator::default(), "!show").unwrap();
+        assert_eq!(norm(&tokens), norm(&quote!(!self.show())));
+    }
+
+    #[test]
+    fn arithmetic_condition() {
+        let tokens = condition_token(&Generator::default(), "count > 5").unwrap();
+        assert_eq!(norm(&tokens), norm(&quote!(self.count() > 5)));
+    }
+
+    #[test]
+    fn logical_condition() {
+        let tokens = condition_token(&Generator::default(), "a && b").unwrap();
+        assert_eq!(norm(&tokens), norm(&quote!(self.a() && self.b())));
+    }
+
+    #[test]
+    fn ternary_condition() {
+        let tokens = condition_token(&Generator::default(), "a ? b : c").unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(if self.a() { self.b() } else { self.c() }))
+        );
+    }
+
+    #[test]
+    fn null_condition_is_error() {
+        let result = condition_token(&Generator::default(), "null");
+        assert!(result.is_err());
+    }
 }

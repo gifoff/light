@@ -179,10 +179,44 @@ mod v_if_tests {
     #[test]
     fn v_if_unknown_field_defaults_visible() {
         let comp = EmptyComp;
-        let el = div_with_v_if("some_method()");
+        let el = div_with_v_if("some_field");
         assert!(
             build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
-            "непонятное условие в runtime не должно прятать узел (compile-time: показать)"
+            "непонятное простое имя в runtime не должно прятать узел (compile-time: показать)"
+        );
+    }
+
+    /// Выражение в `v-if` (`some_method()`) → откат на static (`None`),
+    /// не «показывай» и не «скрывай».
+    #[test]
+    fn v_if_expression_falls_back_to_static() {
+        let comp = EmptyComp;
+        let el = div_with_v_if("some_method()");
+        assert!(
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "выражение в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// Выражение в `v-if` (`count > 0`) → откат на static (`None`).
+    #[test]
+    fn v_if_comparison_expression_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let el = div_with_v_if("count > 0");
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "выражение с оператором в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// Dotted path в `v-if` (`state.count`) → откат на static (`None`).
+    #[test]
+    fn v_if_dotted_path_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let el = div_with_v_if("state.count");
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "dotted path в v-if → None (откат на статическое дерево)"
         );
     }
 
@@ -377,6 +411,154 @@ mod v_if_tests {
             root.children[0].children.len(),
             1,
             "скрыта только кнопка, сосед остался"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // `:disabled` / `:type` с выражением → откат на static (None)
+    // -----------------------------------------------------------------------
+
+    /// `:disabled="count > 0"` (выражение) → None (откат на static), а не
+    /// `false` (button remains enabled).
+    #[test]
+    fn resolve_disabled_expression_returns_none() {
+        use crate::runtime::style::resolve_disabled;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            resolve_disabled::<BoolComp>(&el.attrs, &comp).is_none(),
+            ":disabled с выражением → None (откат на static)"
+        );
+    }
+
+    /// `:disabled="show"` (простой путь) → Some (runtime разрешает).
+    #[test]
+    fn resolve_disabled_simple_path_stays_runtime() {
+        use crate::runtime::style::resolve_disabled;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "show".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert_eq!(
+            resolve_disabled::<BoolComp>(&el.attrs, &comp),
+            Some(true),
+            ":disabled=\"show\" при show=true → Some(true)"
+        );
+    }
+
+    /// `:type="count > 0"` (выражение) → None (откат на static), а не
+    /// `ButtonType::Submit` (дефолт по пустой строке).
+    #[test]
+    fn resolve_button_type_expression_returns_none() {
+        use crate::runtime::style::resolve_button_type;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            resolve_button_type::<BoolComp>(&el.attrs, &comp).is_none(),
+            ":type с выражением → None (откат на static)"
+        );
+    }
+
+    /// `:type="submit"` (простой путь, но значение не совпадает с полем) →
+    /// дефолт `ButtonType::Submit` через `eval_simple` → `""` → `Submit`.
+    /// Это корректное поведение для простого имени (не выражение).
+    #[test]
+    fn resolve_button_type_simple_path_stays_runtime() {
+        use crate::runtime::style::resolve_button_type;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "submit".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert_eq!(
+            resolve_button_type::<BoolComp>(&el.attrs, &comp),
+            Some(crate::vdom::ButtonType::Submit),
+            ":type=\"submit\" → Some(Submit) (не выражение, остаётся runtime)"
+        );
+    }
+
+    /// `:disabled` на теге вне контроля (`<div>`) — runtime не может его
+    /// разрешить → откат на статическое дерево (`None`), а не silent drop.
+    /// Регрессия: `build_style` раньше пропускал `:disabled`/`:type` на всех
+    /// тегах.
+    #[test]
+    fn non_control_tag_disabled_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :disabled=\"count > 0\"> → None (откат на static)"
+        );
+    }
+
+    /// `:type` на не-кнопочном теге (`<div>`) — откат на статическое дерево
+    /// (`None`), а не silent drop.
+    #[test]
+    fn non_control_tag_type_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "submit".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :type=\"submit\"> → None (откат на static)"
+        );
+    }
+
+    /// `:disabled` на контрольном теге (`<button>`) со простым идентификатором
+    /// — остаётся в runtime (не откат): контрольная регрессия к предыдущему
+    /// тесту.
+    #[test]
+    fn control_tag_disabled_stays_runtime() {
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "show".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        let element = build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new())
+            .expect("<button :disabled=\"show\"> остаётся в runtime");
+        assert!(
+            matches!(&element.kind, NodeKind::Button { disabled: true, .. }),
+            "<button :disabled=\"show\"> при show=true → disabled=true"
         );
     }
 }
