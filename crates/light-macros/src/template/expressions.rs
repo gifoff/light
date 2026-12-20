@@ -136,6 +136,13 @@ fn compile_expr(
         }
         Expr::MethodCall(method) => {
             // Вызов метода с точкой (`state.count()`, `item.name()`).
+            // Turbofish (`foo::<i32>()`) — не поддерживается.
+            if method.turbofish.is_some() {
+                return Err(expr_error(
+                    position,
+                    "generic-аргументы (turbofish) в вызове не поддерживаются",
+                ));
+            }
             let base = extract_path_str(&method.receiver, position)?;
             let mut segments: Vec<String> = base.split('.').map(|s| s.to_string()).collect();
             segments.push(method.method.to_string());
@@ -151,12 +158,36 @@ fn compile_expr(
             let Expr::Path(expr_path) = &*call.func else {
                 return Err(expr_error(position, "не поддерживается вызов метода"));
             };
+            // Отклоняем `::`-пути, ведущий `::` и generic-аргументы.
+            if expr_path.path.leading_colon.is_some() {
+                return Err(expr_error(
+                    position,
+                    "ведущий `::` в вызове не поддерживается",
+                ));
+            }
             let segments: Vec<String> = expr_path
                 .path
                 .segments
                 .iter()
                 .map(|segment| segment.ident.to_string())
                 .collect();
+            if segments.len() > 1 {
+                return Err(expr_error(
+                    position,
+                    "путь с `::` в вызове не поддерживается (используйте точку для доступа к полю)",
+                ));
+            }
+            for segment in &expr_path.path.segments {
+                if matches!(
+                    &segment.arguments,
+                    syn::PathArguments::AngleBracketed(_) | syn::PathArguments::Parenthesized(_)
+                ) {
+                    return Err(expr_error(
+                        position,
+                        "generic-аргументы в вызове не поддерживаются",
+                    ));
+                }
+            }
             let args: Vec<TokenStream> = call
                 .args
                 .iter()
@@ -211,12 +242,35 @@ fn compile_path(
     expr_path: &ExprPath,
     position: Option<&Position>,
 ) -> syn::Result<TokenStream> {
+    if expr_path.path.leading_colon.is_some() {
+        return Err(expr_error(
+            position,
+            "ведущий `::` в выражении не поддерживается",
+        ));
+    }
     let segments: Vec<String> = expr_path
         .path
         .segments
         .iter()
         .map(|segment| segment.ident.to_string())
         .collect();
+    if segments.len() > 1 {
+        return Err(expr_error(
+            position,
+            "путь с `::` не поддерживается (используйте точку для доступа к полю)",
+        ));
+    }
+    for segment in &expr_path.path.segments {
+        if matches!(
+            &segment.arguments,
+            syn::PathArguments::AngleBracketed(_) | syn::PathArguments::Parenthesized(_)
+        ) {
+            return Err(expr_error(
+                position,
+                "generic-аргументы в пути не поддерживаются",
+            ));
+        }
+    }
     if segments.first().is_some_and(|first| *first == "self") {
         return Err(expr_error(position, "явный `self` в выражении запрещён"));
     }
@@ -238,6 +292,15 @@ fn compile_call(
     let is_local = segments
         .first()
         .is_some_and(|first| generator.scopes.iter().any(|name| name == first));
+    // Локальная переменная v-for как функция (`item()`) не поддерживается:
+    // иначе единственный сегмент использовался бы и как приёмник, и как метод,
+    // давая некорректный `item.item()`.
+    if is_local && segments.len() == 1 {
+        return Err(expr_error(
+            position,
+            "вызов локальной переменной как функции не поддерживается (используйте `item.metod()` или доступ к полю `item.поле`)",
+        ));
+    }
     let mut expr = if is_local {
         let ident = to_ident(&segments[0])?;
         quote!(#ident)
@@ -258,12 +321,35 @@ fn compile_call(
 fn extract_path_str(expr: &Expr, position: Option<&Position>) -> syn::Result<String> {
     match expr {
         Expr::Path(path) => {
+            if path.path.leading_colon.is_some() {
+                return Err(expr_error(
+                    position,
+                    "ведущий `::` в пути не поддерживается",
+                ));
+            }
             let segments: Vec<String> = path
                 .path
                 .segments
                 .iter()
                 .map(|segment| segment.ident.to_string())
                 .collect();
+            if segments.len() > 1 {
+                return Err(expr_error(
+                    position,
+                    "путь с `::` не поддерживается (используйте точку для доступа к полю)",
+                ));
+            }
+            for segment in &path.path.segments {
+                if matches!(
+                    &segment.arguments,
+                    syn::PathArguments::AngleBracketed(_) | syn::PathArguments::Parenthesized(_)
+                ) {
+                    return Err(expr_error(
+                        position,
+                        "generic-аргументы в пути не поддерживаются",
+                    ));
+                }
+            }
             if segments.first().is_some_and(|first| *first == "self") {
                 return Err(expr_error(position, "явный `self` в выражении запрещён"));
             }
@@ -503,6 +589,24 @@ mod tests {
     }
 
     #[test]
+    fn ternary_in_parens_rejected() {
+        // Тернарник в скобках `(a ? b : c)` — не верхний уровень, не поддерживается.
+        assert!(
+            compile_expression(&default_generator(), "(a ? b : c)", None).is_err(),
+            "(a ? b : c) должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn ternary_in_args_rejected() {
+        // Тернарник в аргументах функции `foo(a ? b : c)` — не поддерживается.
+        assert!(
+            compile_expression(&default_generator(), "foo(a ? b : c)", None).is_err(),
+            "foo(a ? b : c) должен быть отклонён"
+        );
+    }
+
+    #[test]
     fn null_returns_none() {
         let result = compile_expression(&default_generator(), "null", None).unwrap();
         assert!(result.is_none());
@@ -524,6 +628,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(norm(&tokens), norm(&quote!(item.name())));
+    }
+
+    #[test]
+    fn v_for_local_as_function_rejected() {
+        // Вызов локальной переменной v-for как функции (`item()`) не поддерживается:
+        // иначе единственный сегмент использовался бы и как приёмник, и как метод,
+        // давая некорректный `item.item()`.
+        let mut g = default_generator();
+        g.scopes.push("item".to_owned());
+        assert!(
+            compile_expression(&g, "item()", None).is_err(),
+            "item() должен быть отклонён"
+        );
     }
 
     #[test]
@@ -553,6 +670,73 @@ mod tests {
             err.to_string().contains("строка 1: колонка 7"),
             "ошибка без позиции: {}",
             err
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Отказ: `::`-пути, ведущий `::`, generic-аргументы / turbofish, qself
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn colon_path_rejected() {
+        // `foo::bar` — путь модуля, не цепочка полей.
+        assert!(
+            compile_expression(&default_generator(), "foo::bar", None).is_err(),
+            "foo::bar должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn colon_path_call_rejected() {
+        // `foo::bar()` — вызов ассоциированной функции через модульный путь.
+        assert!(
+            compile_expression(&default_generator(), "foo::bar()", None).is_err(),
+            "foo::bar() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn leading_colon_rejected() {
+        // `::foo` — абсолютный путь.
+        assert!(
+            compile_expression(&default_generator(), "::foo", None).is_err(),
+            "::foo должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn leading_colon_call_rejected() {
+        // `::foo()` — вызов абсолютного пути.
+        assert!(
+            compile_expression(&default_generator(), "::foo()", None).is_err(),
+            "::foo() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn turbofish_call_rejected() {
+        // `foo::<i32>()` — вызов с generic-аргументами.
+        assert!(
+            compile_expression(&default_generator(), "foo::<i32>()", None).is_err(),
+            "foo::<i32>() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn turbofish_method_call_rejected() {
+        // `x.foo::<i32>()` — метод-вызов с turbofish.
+        assert!(
+            compile_expression(&default_generator(), "x.foo::<i32>()", None).is_err(),
+            "x.foo::<i32>() должен быть отклонён"
+        );
+    }
+
+    #[test]
+    fn qself_call_rejected() {
+        // `Vec::<i32>::new()` — вызов с qself + generics.
+        assert!(
+            compile_expression(&default_generator(), "Vec::<i32>::new()", None).is_err(),
+            "Vec::<i32>::new() должен быть отклонён"
         );
     }
 }
