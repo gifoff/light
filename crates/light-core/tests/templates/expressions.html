@@ -1,0 +1,10 @@
+<div>
+    <div>Count: {{ count + 1 }}</div>
+    <div>{{ null }}</div>
+    <div>Label: {{ get_label() }}</div>
+    <div v-if="count > 0">Visible</div>
+    <div v-else>Hidden</div>
+    <div :width="count * 10">Width</div>
+    <button :disabled="count > 0">Btn</button>
+    <div v-for="item in items">{{ item }}</div>
+</div>
