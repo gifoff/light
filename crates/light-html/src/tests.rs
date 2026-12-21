@@ -216,6 +216,29 @@ mod tests {
     }
 
     #[test]
+    fn parses_true_false_as_expression() {
+        // `true`/`false` — литералы, а не пути (`self.true()`/`self.false()`),
+        // поэтому выносятся в отдельное выражение: макрос компилирует их как
+        // литералы, runtime интерпретирует.
+        for literal in ["true", "false"] {
+            let nodes = parse(format!("<text>{{{{ {literal} }}}}</text>").as_str())
+                .expect("должен разобраться");
+            let element = root_element(&nodes[0]);
+            assert_eq!(
+                element.children,
+                vec![Node::Text(vec![Segment::Expression(Expression {
+                    raw: literal.to_string(),
+                    position: Position {
+                        byte_offset: 6,
+                        line: 1,
+                        col: 7,
+                    },
+                })])]
+            );
+        }
+    }
+
+    #[test]
     fn parses_ternary_as_expression() {
         let nodes = parse("<div>{{ a ? b : c }}</div>").expect("должен разобраться");
         let element = root_element(&nodes[0]);

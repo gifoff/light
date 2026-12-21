@@ -4,8 +4,8 @@ use super::types::{Expression, Node, Position, Segment};
 /// Разбирает текстовый узел на сегменты, выделяя `{{ ... }}`-интерполяцию.
 ///
 /// Простые пути (`{{ count }}`, `{{ state.count }}`) становятся
-/// `Segment::Path`; всё остальное (включая `null`) — `Segment::Expression`
-/// с позицией начала интерполяции.
+/// `Segment::Path`; всё остальное (включая `null`, `true`, `false`) —
+/// `Segment::Expression` с позицией начала интерполяции.
 ///
 /// Возвращает `Ok(None)`, если узел состоит только из пробелов.
 pub(crate) fn split_interpolation(raw: &str, start: Position) -> Result<Option<Node>, String> {
@@ -29,8 +29,10 @@ pub(crate) fn split_interpolation(raw: &str, start: Position) -> Result<Option<N
             ));
         };
         let expr = after[..close].trim();
-        // `null` — не путь (иначе стал бы `self.null()`), а отдельное выражение.
-        if expr == "null" || !validate_path(expr) {
+        // `null`, `true`, `false` — не пути (иначе стали бы `self.null()`,
+        // `self.true()`), а отдельные выражения: макрос компилирует их как
+        // литералы, runtime интерпретирует.
+        if matches!(expr, "null" | "true" | "false") || !validate_path(expr) {
             segments.push(Segment::Expression(Expression {
                 raw: expr.to_string(),
                 position: open_pos,
