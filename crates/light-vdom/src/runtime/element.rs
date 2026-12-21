@@ -18,8 +18,7 @@ use super::css::element_view;
 use super::custom::build_children;
 use super::fields::{build_checkbox, build_radio, build_select, build_text_field};
 use super::parse::{
-    build_custom_element, eval_v_if, is_plain_event_handler, is_simple_v_if,
-    normalize_event_handler, parse_fail,
+    build_custom_element, eval_v_if, is_plain_event_handler, normalize_event_handler, parse_fail,
 };
 use super::style::{
     attr_value, build_style, collect_meta, is_unsupported_directive, resolve_button_type,
@@ -66,20 +65,22 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<VElement> {
     // Директива `v-if` (compile-time и runtime): если условие явно ложно — узел
-    // не строится вообще (видимость «скрываем»). Поддерживается простое поле
-    // (`v-if="is_maximized"`) либо его инверсия (`v-if="!is_maximized"`); см.
-    // [`eval_v_if`]. Выражения (`count > 0`, `state.count`) runtime не эвалюирует —
-    // откат на статическое дерево, где выражение скомпилировано и работает.
+    // не строится вообще (видимость «скрываем»). Поддерживаются простое поле
+    // (`v-if="is_maximized"`), его инверсия (`v-if="!is_maximized"`) и
+    // сложное выражение (`v-if="count > 0"`, S2 0.24.0) — см. [`eval_v_if`].
+    // Если условие не удалось оценить (вызов метода, неизвестное поле, ошибка)
+    // — откат на статическое дерево, где выражение скомпилировано и работает.
     // Если `v-if` задан — он **не** считается «неподдерживаемой»
     // директивой ниже (в отличие от `v-else-if`/`v-else`/`v-for`/`:attr`/
     // `@focus` и т.п. — их по-прежнему нельзя использовать в runtime).
     if let Some(cond) = attr_value(&element.attrs, "v-if") {
-        if !is_simple_v_if(cond) {
-            parse_fail(&element.name, "v-if", cond);
-            return None;
-        }
-        if !eval_v_if(component, cond) {
-            return None;
+        match eval_v_if(component, cond) {
+            Some(false) => return None,
+            Some(true) => {}
+            None => {
+                parse_fail(&element.name, "v-if", cond);
+                return None;
+            }
         }
     }
     // Литеральный `key="..."` делает статический арм `if __key == "<key>"`

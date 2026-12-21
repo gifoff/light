@@ -172,7 +172,7 @@ pub(crate) fn build_children<'a, C: Component + ?Sized>(
                     // разбора, её обязан поймать `None => return None`
                     // (fallback на static), иначе узел молча исчезает из окна.
                     None if attr_value(&element.attrs, "v-if")
-                        .is_some_and(|cond| !eval_v_if(component, cond)) => {}
+                        .is_some_and(|cond| eval_v_if(component, cond) == Some(false)) => {}
                     None => return None,
                 };
             }

@@ -691,18 +691,37 @@ mod s1_expression_fallback_tests {
         }
     }
 
-    /// `v-if="count > 0"` — выражение, runtime не может эвалюировать → `None`
-    /// (откат на статическое дерево).
+    /// `v-if="count > 0"` — сложное выражение: runtime эвалюирует его
+    /// (S2, 0.24.0) → при count=5 узел «Visible» на месте.
     #[test]
-    fn v_if_expression_returns_none() {
+    fn v_if_expression_is_evaluated() {
         let comp = CountComp { count: 5 };
         let result = light_fw::runtime::parse_template(
-            r#"<div><div v-if="count > 0">Visible</div></div>"#,
+            r#"<window title="t" width="100" height="80"><div v-if="count > 0">Visible</div></window>"#,
             &comp,
-        );
+        )
+        .expect("v-if с выражением оценивается в runtime (S2)");
+        // result.children[0] — div с v-if; его ребёнок — Text "Visible".
         assert!(
-            result.is_none(),
-            "v-if с выражением → None (откат на static)"
+            result.children[0].children.iter().any(|c| {
+                matches!(&c.kind, light_fw::vdom::NodeKind::Text { content } if content == "Visible")
+            }),
+            "при count=5 узел 'Visible' на месте"
+        );
+    }
+
+    /// `v-if="count > 0"` при count=0 → условие ложно → узел «Visible» скрыт.
+    #[test]
+    fn v_if_expression_false_hides_node() {
+        let comp = CountComp { count: 0 };
+        let result = light_fw::runtime::parse_template(
+            r#"<window title="t" width="100" height="80"><div v-if="count > 0">Visible</div></window>"#,
+            &comp,
+        )
+        .expect("v-if с выражением оценивается в runtime (S2)");
+        assert!(
+            result.children.is_empty(),
+            "при count=0 узел 'Visible' скрыт"
         );
     }
 
@@ -806,10 +825,13 @@ mod s1_expression_fallback_tests {
         );
     }
 
-    /// Полный шаблон с выражениями (`v-if` + `:disabled`) → `None` (откат на
-    /// static). Сам по себе тест проверяет только что runtime-парсер отклоняет
-    /// выражения; факт отката `render_dynamic` на static-дерево подтверждается
-    /// сквозным тестом `expressions_runtime.rs` (через `Component::render`).
+    /// Полный шаблон с выражениями → `None` (откат на static). С S2 (0.24.0)
+    /// `v-if` и `{{ }}`-выражения оцениваются в runtime; откат здесь вызван
+    /// именно `:disabled="count > 0"` (намеренно не расширено до выражений —
+    /// см. ТЗ S2). Сам по себе тест проверяет только что runtime-парсер
+    /// отклоняет `:disabled` с выражением; факт отката `render_dynamic` на
+    /// static-дерево подтверждается сквозным тестом `expressions_runtime.rs`
+    /// (через `Component::render`).
     #[test]
     fn full_template_with_expressions_falls_back() {
         let comp = CountComp { count: 5 };
