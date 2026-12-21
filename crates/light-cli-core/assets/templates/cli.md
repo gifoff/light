@@ -113,7 +113,7 @@ light build --no-release # debug-сборка
 
 Дополнительные аргументы после `--` передаются в `cargo build` как есть.
 
-### `light add КОМПОНЕНТ [версия] [--force]`
+### `light add КОМПОНЕНТ [версия] [--force] [--pre]`
 
 Устанавливает компонент (например, `light-fw-element-form`) в проект:
 добавляет зависимость в `Cargo.toml` и включается через мета-фичи.
@@ -133,6 +133,7 @@ light add light-widget-datepicker --force     # разрешить конфли�
 | Флаг              | Значение                                                     |
 | ----------------- | ------------------------------------------------------------ |
 | `--version <VER>` | Зафиксировать конкретную версию.                             |
+| `--pre`           | Разрешить автоматический выбор pre-release версии (по умолчанию только stable); явный `--version` имеет приоритет. |
 | `--force`         | Разрешить «вытеснение» при конфликте по тегам элемента; приоритет фиксируется в `light.lock`. |
 
 ### `light remove КОМПОНЕНТ`
@@ -180,7 +181,7 @@ light check --format json      # машиночитаемый вывод
   - light-fw-element-form 0.17.0 (elements: select, checkbox, radio, option)
 
 🟡 Доступно (установить):
-  - datepicker → light-widget-datepicker ^0.18
+  - datepicker → light-widget-datepicker ^0.23
 
 🔴 Неизвестно (нужен плагин или кастомный элемент):
   - my-custom-tag
@@ -213,7 +214,7 @@ light publish --yes --skip-gates    # без вопросов, без pre-flight
 light publish --no-verify           # не запускать cargo verify (по умолчанию)
 ```
 
-### `light search ПОДАЧА [--limit N] [--yes] [--json] [--path PATH]`
+### `light search ПОДАЧА [--limit N] [--yes] [--json] [--pre] [--path PATH]`
 
 Поиск Light-компонентов в настраиваемом реестре (по умолчанию crates.io).
 Результаты ранжируются: официальный → совпадение имени с запросом → загрузки.
@@ -223,7 +224,8 @@ light publish --no-verify           # не запускать cargo verify (по
   компонент, скачать `.crate`, валидировать `[package.metadata.light]`.
   Выход 0 — `✅ прошёл валидацию`; выход 1 — `❌ отклонён` (фатальная ошибка)
   или «требуется интерактивное подтверждение»;
-- `--json` — машино-читаемый вывод (`query`, `registry`, `results[]`);
+- `--json` — машино-читаемый вывод (`query`, `registry`, `pre`, `results[]`);
+- `--pre` — учитывать pre-release версии (по умолчанию только stable);
 - `--path PATH` — каталог проекта для проверки `already_installed`.
 
 ```bash
@@ -232,11 +234,13 @@ light search datepicker --yes      # авто-выбор + валидация (e
 light search light-fw --json       # JSON для скриптов
 ```
 
-> ⚠️ **Версии**: `light search` и `light add` показывают последнюю
-> **stable**-версию компонента (`max_stable_version.or(max_version)`), а не
-> pre-release. Alpha-компоненты подключаются через `light init`
-> (alpha-диапазон) или явным указанием версии (`light add <компонент> <версия>`).
-> Показ pre-release в search/add — флаг `--pre` (в 0.23.0 не реализован, перенесён в 0.24.0+).
+> ⚠️ **Версии**: по умолчанию `light search` и `light add` используют только
+> стабильные версии; в поиске записи без валидной stable-версии пропускаются.
+> Флаг `--pre` (search/add, 0.24.0+) включает pre-release версии в поиск и в
+> автовыбор версии. В `--json`-выводе `light search` добавлено аддитивное поле
+> `"pre": bool`. В `light add` yanked-версии всегда исключаются (через
+> `versions[]`); поиск crates.io не отдаёт признак yanked. Явный `--version`
+> имеет приоритет над `--pre`.
 
 ### `light vendor [ПУТЬ] [--dry-run] [--offline]`
 

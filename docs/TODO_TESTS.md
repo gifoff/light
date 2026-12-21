@@ -159,6 +159,15 @@ DevTools диспетчировал событие только по стати�
 
 ## Pre-existing CI failures в light-cli-core: версия 0.21.0-alpha.1 vs захардкоженное 0.20 (2026-11-26)
 
+**✅ ЗАКРЫТО (2026-12-21, T17/S3, commits `9f1018a` + `68b737a`, PR #17).**
+Тесты закрыты: фикстуры выведены из `CARGO_PKG_VERSION`
+(`compatible_core_req()`), единое правило pre-release синхронизировано с
+`light-vdom` (`semver::VersionReq` + срезание pre/build у текущей версии).
+Все 3 теста (`apply_creates_project_and_lockfile`,
+`validate_ok_for_compatible_component`,
+`validate_empty_provides_is_warning_not_fatal`) проходят
+(gate-07/gate-08, см. отчёт T17 S3).
+
 **Симптом:** 3 теста в `crates/light-cli-core` падают на всех 3 OS (Ubuntu, macOS, Windows):
 
 - `init::tests::tests::apply_creates_project_and_lockfile`
@@ -181,17 +190,18 @@ DevTools диспетчировал событие только по стати�
 ref'а на light-cli-core). Корневая причина: bump версий до `0.21.0-alpha.1`
 (commit `897e032`) не обновил захардкоженные `"0.20"`/`"0.20.0"` в тестах
 cli-core и логику `validate_metadata`, которая использует строгий `semver::VersionReq`
-(там pre-release имеет семантику «ниже release», в отличие от loose-matcher'а в
-`light-vdom` parse_triple).
+(там pre-release имеет семантику «ниже release», в отличие от старого
+loose-matcher'а в `light-vdom`, который игнорировал pre-release).
 
-**Предлагаемое исправление (отдельный тикет, НЕ часть FIX1):**
-1. В `crates/light-cli-core/src/metadata/` — заменить `semver::VersionReq`
-   сравнение на ту же loose-логику, что в `light-vdom` (parse_triple + minor-floor),
-   ИЛИ явно игнорировать pre-release в `validate_metadata`.
-2. В `crates/light-cli-core/src/init/tests.rs:361` — учесть pre-release в expected.
-3. Проверить рассинхрон версий cli-core vs ядра (Cargo.toml).
+**Фактическое исправление (закрыто):**
+1. `light-cli-core` и `light-vdom` используют `semver::VersionReq` с единым
+   правилом pre-release: у текущей версии ядра срезаются `pre`/`build`,
+   требование применяется как есть.
+2. Тестовые фикстуры и ожидания синхронизированы с текущей версией
+   (`compatible_core_req()`, `LIGHT_CORE_VERSION`), без хардкода эпохи.
+3. Версии cli-core и ядра синхронизированы в workspace.
 
-**Приоритет:** высокий — блокирует зелёный CI на release/0.21.0.
+**Приоритет:** закрыто (2026-12-21, T17/S3, commits `9f1018a` + `68b737a`, PR #17).
 
 ## crates.io S3: 404 на .crate-архивы (2026-11-14)
 
