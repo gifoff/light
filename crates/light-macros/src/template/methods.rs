@@ -191,48 +191,85 @@ pub(super) fn build_methods(
             seen.entry(field.as_str())
                 .or_insert((ty.as_str(), radio_val));
         }
+        // Варианты `NodeKind::Checkbox`/`Radio`/`Select` гейтятся фичами
+        // `elements-checkbox`/`elements-radio`/`elements-select` в `light-vdom`,
+        // а не всегда существуют. `#[cfg]` в сгенерированный downstream-код не
+        // ставим: у крейта-потребителя этих Cargo-фич нет (они принадлежат
+        // `light-vdom`), поэтому условие вычисляем здесь, при компиляции
+        // `light-fw-macros`, через `cfg!`. `TextField` всегда существует.
+        let checkbox_enabled = cfg!(feature = "elements-checkbox");
+        let radio_enabled = cfg!(feature = "elements-radio");
+        let select_enabled = cfg!(feature = "elements-select");
         let mut arms = Vec::new();
         for (field, &(field_ty, _)) in &seen {
             let field_str = LitStr::new(field, Span::call_site());
             let setter = Ident::new(&format!("set_{field}"), Span::call_site());
             match field_ty {
-                "bool" => arms.push(quote! {
-                    #field_str => {
-                        // NodeKind::Checkbox всегда существует (вариант enum не
-                        // зависит от фичи); если чекбокс не построен, матч
-                        // просто не сработает и мы вернём false.
-                        if let ::light_fw::vdom::NodeKind::Checkbox { checked, .. } = &__node.kind {
-                            self.#setter(!*checked);
-                            return true;
+                "bool" => {
+                    // Чекбокс — только при `elements-checkbox`; если фича
+                    // выключена, вариант не существует и мы просто вернём false.
+                    let checkbox_arm = if checkbox_enabled {
+                        quote! {
+                            if let ::light_fw::vdom::NodeKind::Checkbox { checked, .. } = &__node.kind {
+                                self.#setter(!*checked);
+                                return true;
+                            }
                         }
-                        false
-                    }
-                }),
-                "string" => arms.push(quote! {
-                    #field_str => {
-                        // Варианты NodeKind (TextField, Radio, Select) всегда
-                        // существуют; если элемент не построен, матч не сработает.
+                    } else {
+                        quote! {}
+                    };
+                    arms.push(quote! {
+                        #field_str => {
+                            #checkbox_arm
+                            false
+                        }
+                    });
+                }
+                "string" => {
+                    // `TextField` — всегда; `Radio`/`Select` — только при
+                    // соответствующих фичах. Если элемент не построен, матч
+                    // просто не сработает и мы вернём false.
+                    let textfield_arm = quote! {
                         if let ::light_fw::vdom::NodeKind::TextField { .. } = &__node.kind {
                             if let ::light_fw::vdom::Event::TextChange(__val) = __event {
                                 self.#setter(__val.clone());
                             }
                             return true;
                         }
-                        if let ::light_fw::vdom::NodeKind::Radio { value, .. } = &__node.kind {
-                            self.#setter(value.clone());
-                            return true;
-                        }
-                        if let ::light_fw::vdom::NodeKind::Select { value, .. } = &__node.kind {
-                            if let ::light_fw::vdom::Event::TextChange(__val) = __event {
-                                self.#setter(__val.clone());
-                            } else {
+                    };
+                    let radio_arm = if radio_enabled {
+                        quote! {
+                            if let ::light_fw::vdom::NodeKind::Radio { value, .. } = &__node.kind {
                                 self.#setter(value.clone());
+                                return true;
                             }
-                            return true;
                         }
-                        false
-                    }
-                }),
+                    } else {
+                        quote! {}
+                    };
+                    let select_arm = if select_enabled {
+                        quote! {
+                            if let ::light_fw::vdom::NodeKind::Select { value, .. } = &__node.kind {
+                                if let ::light_fw::vdom::Event::TextChange(__val) = __event {
+                                    self.#setter(__val.clone());
+                                } else {
+                                    self.#setter(value.clone());
+                                }
+                                return true;
+                            }
+                        }
+                    } else {
+                        quote! {}
+                    };
+                    arms.push(quote! {
+                        #field_str => {
+                            #textfield_arm
+                            #radio_arm
+                            #select_arm
+                            false
+                        }
+                    });
+                }
                 _ => {}
             }
         }
