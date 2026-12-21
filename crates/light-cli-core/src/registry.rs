@@ -202,8 +202,8 @@ mod tests {
     /// обязаны трекить версию рабочего пространства: `version` равен версии
     /// крейта cli-core (`env!("CARGO_PKG_VERSION")`), а `core` — `^0.<minor>`.
     /// `light-widget-datepicker` — внешний крейт (examples/plugin-demo,
-    /// 0.1.0/^0.18): его version/core зеркалят собственный опубликованный
-    /// манифест, поэтому он исключён из assert-ов ниже.
+    /// 0.1.0/^0.23): его version/core зеркалят собственный манифест, поэтому
+    /// он исключён из assert-ов ниже.
     #[test]
     fn bundled_registry_versions_track_workspace() {
         let workspace_version =

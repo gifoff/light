@@ -344,7 +344,7 @@ elements = ["x"]
     /// версии *ядра* игнорируются при проверке `core`-требования.
     ///
     /// Это согласует CLI-валидацию (`check_core`) с runtime-матчером
-    /// `light-vdom::plugins::check_core_version` (parse_triple, FIX1),
+    /// `light-vdom::plugins::check_core_version` (semver::VersionReq),
     /// который уже срезает pre-release. Тест строится без хардкода версий:
     /// все значения выводятся из `LIGHT_CORE_VERSION`.
     ///
@@ -522,5 +522,81 @@ elements = ["x"]
             "light-fw-ui manifest (core = \"^0.21\") должен быть Ok на ядре {}, получен {result:?}",
             crate::metadata::types::LIGHT_CORE_VERSION
         );
+    }
+
+    /// Границы `check_core` — синхронизировано с
+    /// `light-vdom::plugins::matches_core` (S3/T17): настоящее semver
+    /// (caret-семантика), а не старый самописный матчер.
+    ///
+    /// Все значения выводятся из `LIGHT_CORE_VERSION` — нет хардкода эпохи.
+    /// `check_core` фиксирует текущую версию ядра, поэтому таблица задаёт
+    /// требования и ожидает совместимость/несовместимость с текущей версией.
+    #[test]
+    fn check_core_boundary_table() {
+        use crate::metadata::installed::check_core;
+        use crate::metadata::types::LIGHT_CORE_VERSION;
+
+        let base = LIGHT_CORE_VERSION
+            .split(['-', '+'])
+            .next()
+            .unwrap_or(LIGHT_CORE_VERSION);
+        let parts: Vec<&str> = base.split('.').collect();
+        assert!(
+            parts.len() >= 3,
+            "LIGHT_CORE_VERSION must be full semver: {LIGHT_CORE_VERSION}"
+        );
+        let (major, minor, patch) = (parts[0], parts[1], parts[2]);
+        let patch_num: u64 = patch.parse().expect("patch is numeric");
+        let minor_num: u64 = minor.parse().expect("minor is numeric");
+        let patch_plus = patch_num + 1;
+        let minor_plus = minor_num + 1;
+        let minor_minus = minor_num.saturating_sub(1);
+
+        // (требование, ожидается ли `IncompatibleCore`).
+        let mut cases: Vec<(String, bool)> = vec![
+            // Совместимо с текущей версией.
+            (format!("^{major}.{minor}"), false),
+            (format!("^{major}.{minor}.{patch}"), false),
+            (format!("={major}.{minor}.{patch}"), false),
+            // `^MAJOR.MINOR.PATCH-alpha.1` матчит release (release выше pre).
+            (format!("^{major}.{minor}.{patch}-alpha.1"), false),
+            // «Голый» `MAJOR.MINOR` — caret-эквивалент.
+            (format!("{major}.{minor}"), false),
+            // Несовместимо: patch выше текущей (регресс на старый матчер,
+            // который игнорировал patch для 0.x).
+            (format!("^{major}.{minor}.{patch_plus}"), true),
+            // Несовместимо: следующий minor.
+            (format!("^{major}.{minor_plus}"), true),
+            // Точное pre-release требование не матчит нормализованную текущую
+            // версию — известное ограничение единого правила (зафиксировано
+            // в light-vdom::plugins::matches_core).
+            (format!("={major}.{minor}.{patch}-alpha.1"), true),
+            // Непарсируемые требования — несовместимость.
+            ("not-a-version".to_string(), true),
+            ("^".to_string(), true),
+        ];
+        // Несовместимо: предыдущий minor (старый матчер принимал любой
+        // higher minor; настоящее semver — нет). Только при minor > 0.
+        if minor_num > 0 {
+            cases.push((format!("^{major}.{minor_minus}"), true));
+        }
+        // Несовместимо: `^0.0` запирает диапазон [0.0.0, 0.1.0), текущая
+        // версия выше (регресс на старый матчер, который принимал ^0.0).
+        cases.push(("^0.0".to_string(), (major != "0") || (minor_num > 0)));
+
+        for (req, expected_incompatible) in cases {
+            let result = check_core(&req);
+            assert_eq!(
+                result.is_some(),
+                expected_incompatible,
+                "check_core({req:?}): ожидалась несовместимость {expected_incompatible}, \
+                 получено {result:?}"
+            );
+            if let Some(ValidationError::IncompatibleCore { required, current }) = &result {
+                // В сообщении — исходное требование и исходная текущая версия.
+                assert_eq!(required, &req);
+                assert_eq!(current, LIGHT_CORE_VERSION);
+            }
+        }
     }
 }

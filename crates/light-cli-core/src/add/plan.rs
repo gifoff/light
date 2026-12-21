@@ -12,7 +12,7 @@ use crate::metadata::load_installed;
 
 /// Строит план добавления компонента `name` в проект `project_root`.
 pub fn plan_add(project_root: &Path, name: &str, opts: &AddOptions) -> Result<AddPlan> {
-    let catalog = Catalog::discover(project_root, opts.offline);
+    let catalog = Catalog::discover_with_pre(project_root, opts.offline, opts.include_pre);
     plan_add_with_catalog(project_root, name, opts, &catalog)
 }
 

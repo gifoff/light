@@ -34,7 +34,7 @@
 //! #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
 //! static DATEPICKER: CustomElementFactory = CustomElementFactory {
 //!     tag: "datepicker",
-//!     core_version_req: "^0.18",
+//!     core_version_req: "^0.23",
 //!     crate_name: "my-datepicker-plugin",
 //!     provides: &["datepicker"],
 //!     factory: || Box::new(Datepicker { selected: None }),
@@ -178,8 +178,10 @@ impl<'a> EventCtx<'a> {
 pub struct CustomElementFactory {
     /// Тег, под которым элемент ищется (`lookup`).
     pub tag: &'static str,
-    /// Требуемая версия ядра в semver-формате (например `^0.18`). Проверяется
-    /// [`check_core_version`] перед созданием экземпляра.
+    /// Требуемая версия ядра в semver-формате (например `^0.23`). Проверяется
+    /// [`check_core_version`] перед созданием экземпляра; поддерживаются
+    /// любые требования [`semver::VersionReq`], а «голые» версии (`0.23`)
+    /// semver трактует как caret (`^0.23`).
     pub core_version_req: &'static str,
     /// Название крейта-плагина (для диагностики).
     pub crate_name: &'static str,
@@ -208,78 +210,48 @@ pub fn lookup(tag: &str) -> Option<&'static CustomElementFactory> {
 
 /// Проверяет, удовлетворяет ли текущая версия ядра требование `req`.
 ///
-/// Поддерживается префикс `^MAJOR.MINOR[.PATCH]` (semver caret). Считает
-/// версию `[MAJOR, MINOR, PATCH]` из [`env!("CARGO_PKG_VERSION")`] и
-/// сравнивает:
-/// - `MAJOR == 0`: совместимо, если текущий `MINOR >= req_minor` (patch
-///   игнорируется, как принято для 0.x версий);
-/// - `MAJOR > 0`: `MAJOR` равны, `MINOR >= req_minor`, при равенстве `MINOR`
-///   — `PATCH >= req_patch` (если patch задан в требовании).
+/// Требование разбирается как [`semver::VersionReq`]: поддерживаются любые
+/// требования semver (`^`, `~`, `=`, `>=`, `<=`, `>`, `<`, диапазоны), а так же
+/// «голые» версии без оператора (например `0.23`) — semver трактует их как
+/// caret-требование (`^0.23`).
 ///
-/// Валидным считается только формат `^N.N[N]` — всё остальное (включая
-/// пустую строку и опечатки) ошибается.
+/// **Единое правило pre-release**: pre-release (`-…`) и build-метаданные
+/// (`+…`) текущей версии ядра игнорируются при проверке — ядро
+/// `0.23.0-alpha.1` считается `0.23.0`. Требование применяется как есть.
+/// Известное ограничение: точное pre-release-требование
+/// (`=0.23.0-alpha.1`) не матчит нормализованную текущую версию
+/// (`0.23.0`); в манифестах компонентов используются caret-требования.
 ///
 /// Возвращает `Ok(())`, если требование выполнено, иначе `Err` с причиной.
 pub fn check_core_version(req: &str) -> Result<(), String> {
-    let Some(caret) = req.strip_prefix('^') else {
-        return Err(format!(
-            "неподдерживаемый формат версии: {req:?} (ожидалось ^MAJOR.MINOR)"
-        ));
-    };
-    let parts: Vec<&str> = caret.split('.').collect();
-    if parts.len() < 2 || parts.len() > 3 {
-        return Err(format!(
-            "неподдерживаемый формат версии: {req:?} (ожидалось ^MAJOR.MINOR)"
-        ));
-    }
-    let req_major: u64 = parts[0]
-        .parse()
-        .map_err(|_| format!("неверная major-версия: {req:?}"))?;
-    let req_minor: u64 = parts[1]
-        .parse()
-        .map_err(|_| format!("неверная minor-версия: {req:?}"))?;
-    // Patch: опционален; по умолчанию 0.
-    let req_patch: u64 = parts
-        .get(2)
-        .and_then(|p| p.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let cur = env!("CARGO_PKG_VERSION");
-    let (cur_major, cur_minor, cur_patch): (u64, u64, u64) =
-        parse_triple(cur).ok_or_else(|| format!("не удалось разобрать версию ядра {cur:?}"))?;
-
-    let ok = if req_major == 0 {
-        // ^0.N: совместимо при MINOR >= N (patch игнорируется).
-        cur_major == 0 && cur_minor >= req_minor
-    } else {
-        // ^N.N(.P) при N > 0: MAJOR равны, MINOR >= N, при равенстве MINOR —
-        // PATCH >= P.
-        cur_major == req_major
-            && (cur_minor > req_minor || (cur_minor == req_minor && cur_patch >= req_patch))
-    };
-    if ok {
+    let current = env!("CARGO_PKG_VERSION");
+    if matches_core(req, current)? {
         Ok(())
     } else {
         Err(format!(
-            "требуемая версия ядра {req:?} несовместима с текущей {cur:?}"
+            "требуемая версия ядра {req:?} несовместима с текущей {current:?}"
         ))
     }
 }
 
-/// Разбирает `MAJOR.MINOR.PATCH` в тройку чисел.
+/// Чистая проверка требования `req` против версии ядра `current`.
 ///
-/// Pre-release (`-…`) и build-метаданные (`+…`) игнорируются для тройки
-/// совместимости: alpha-ядро `0.21.0-alpha.1` считается своим release-триплетом
-/// `(0, 21, 0)`. Это осознанное упрощение кастомного матчера (настоящая
-/// semver-семантика — отдельный ticket); формат требования остаётся
-/// `^MAJOR.MINOR[.PATCH]`.
-fn parse_triple(s: &str) -> Option<(u64, u64, u64)> {
-    let base = s.split(['-', '+']).next().unwrap_or(s);
-    let mut nums = base.split('.').take(3).map(str::trim);
-    let major = nums.next()?.parse::<u64>().ok()?;
-    let minor = nums.next()?.parse::<u64>().ok()?;
-    let patch = nums.next()?.parse::<u64>().ok()?;
-    Some((major, minor, patch))
+/// - Требование разбирается как [`semver::VersionReq`] (голые версии,
+///   например `0.23`, semver трактует как caret-требование); ошибка
+///   разбора — `Err`.
+/// - Текущая версия разбирается как [`semver::Version`]; ошибка разбора —
+///   `Err`.
+/// - У текущей версии обнуляются `pre` и `build` (см. правило
+///   pre-release в [`check_core_version`]).
+/// - Возвращает результат `req.matches(effective_current)`.
+pub(crate) fn matches_core(req: &str, current: &str) -> Result<bool, String> {
+    let version_req = semver::VersionReq::parse(req)
+        .map_err(|_| format!("неподдерживаемый формат требования версии ядра: {req:?}"))?;
+    let mut current = semver::Version::parse(current)
+        .map_err(|_| format!("не удалось разобрать версию ядра {current:?}"))?;
+    current.pre = semver::Prerelease::EMPTY;
+    current.build = semver::BuildMetadata::EMPTY;
+    Ok(version_req.matches(&current))
 }
 
 /// Строит кастомный элемент в **статическом** пути (`#[template]`, без
@@ -342,6 +314,10 @@ mod tests {
     use crate::runtime::custom::drain_custom_instances;
     use crate::vdom::NodeKind;
 
+    /// Требование к версии ядра для тестовых фабрик: выводится из
+    /// `CARGO_PKG_VERSION`, чтобы после bump не ломаться (true semver).
+    const TEST_CORE_REQ: &str = concat!("^", env!("CARGO_PKG_VERSION"));
+
     /// Фиктивный плагин «datepicker», зарегистрированный в slice.
     ///
     /// Не содержит состояния: достаточно для проверки, что runtime
@@ -380,7 +356,7 @@ mod tests {
     /// Возвращает новый `Box` для каждого вызова (как в реальном плагине).
     const FAKE_DATEPICKER: CustomElementFactory = CustomElementFactory {
         tag: "datepicker",
-        core_version_req: "^0.18",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "fake-datepicker",
         provides: &["datepicker"],
         factory: || Box::new(FakeDatepicker),
@@ -423,7 +399,7 @@ mod tests {
     /// Фабрика фиктивного attr-writer'а.
     const FAKE_ATTR_WRITER: CustomElementFactory = CustomElementFactory {
         tag: "attr-writer",
-        core_version_req: "^0.18",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "fake-attr-writer",
         provides: &["attr-writer"],
         factory: || Box::new(AttrWriter),
@@ -457,7 +433,7 @@ mod tests {
     /// Фабрика фиктивного leaf-плагина.
     const FAKE_LEAF: CustomElementFactory = CustomElementFactory {
         tag: "leaf",
-        core_version_req: "^0.18",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "fake-leaf",
         provides: &["leaf"],
         factory: || Box::new(LeafPlugin),
@@ -491,135 +467,131 @@ mod tests {
         assert!(lookup("unknown-tag").is_none());
     }
 
-    #[test]
-    fn parse_triple_strips_prerelease_and_build() {
-        // Pre-release и build-метаданные игнорируются для тройки совместимости.
-        assert_eq!(parse_triple("0.21.0-alpha.1"), Some((0, 21, 0)));
-        assert_eq!(parse_triple("1.2.3+build.5"), Some((1, 2, 3)));
-        assert_eq!(parse_triple("1.2.3"), Some((1, 2, 3)));
-        // Мусор (не число на первой позиции) → None.
-        assert_eq!(parse_triple("abc"), None);
-        // Пустая строка: нет ни major, ни minor → None.
-        assert_eq!(parse_triple(""), None);
-    }
-
-    /// Текущая версия ядра как тройка (без pre-release/build — см. doc `parse_triple`).
+    /// Текущая версия ядра как тройка (без pre-release/build — см. правило
+    /// pre-release в doc [`check_core_version`]).
     fn cur_version_triple() -> (u64, u64, u64) {
         let v = env!("CARGO_PKG_VERSION");
-        parse_triple(v).unwrap_or_else(|| panic!("не удалось разобрать CARGO_PKG_VERSION {v:?}"))
+        let parsed = semver::Version::parse(v)
+            .unwrap_or_else(|_| panic!("не удалось разобрать CARGO_PKG_VERSION {v:?}"));
+        (parsed.major, parsed.minor, parsed.patch)
     }
 
+    /// Таблица границ настоящего semver-матчера (T17/S3): `matches_core`
+    /// применяется к версии ядра через [`semver::VersionReq`], у текущей
+    /// версии pre/build срезаются, requirement — как есть.
     #[test]
-    fn check_core_version_accepts_compatible() {
-        // Ожидания выводятся из текущей версии ядра (env! CARGO_PKG_VERSION),
-        // а не хардкодятся: после bump до 0.21.x старый хардкод ^0.18 падал.
-        let (cur_major, cur_minor, _) = cur_version_triple();
-        // ^MAJOR.MINOR текущей тройки — всегда совместимо (minor-floor совпадает).
+    fn matches_core_boundary_table() {
+        // `^0.23` принимает 0.23.0, 0.23.9, 0.23.0-alpha.1, 0.23.9+build.
+        assert!(matches_core("^0.23", "0.23.0").unwrap());
+        assert!(matches_core("^0.23", "0.23.9").unwrap());
+        assert!(matches_core("^0.23", "0.23.0-alpha.1").unwrap());
+        assert!(matches_core("^0.23", "0.23.9+build").unwrap());
+        // `^0.23` отклоняет 0.22.9, 0.24.0, 1.0.0.
+        assert!(!matches_core("^0.23", "0.22.9").unwrap());
+        assert!(!matches_core("^0.23", "0.24.0").unwrap());
+        assert!(!matches_core("^0.23", "1.0.0").unwrap());
+        // `^0.23.5` принимает 0.23.5, 0.23.9; отклоняет 0.23.4.
+        assert!(matches_core("^0.23.5", "0.23.5").unwrap());
+        assert!(matches_core("^0.23.5", "0.23.9").unwrap());
+        assert!(!matches_core("^0.23.5", "0.23.4").unwrap());
+        // `^1.2.3` принимает 1.2.3, 1.9.0; отклоняет 1.2.2, 2.0.0.
+        assert!(matches_core("^1.2.3", "1.2.3").unwrap());
+        assert!(matches_core("^1.2.3", "1.9.0").unwrap());
+        assert!(!matches_core("^1.2.3", "1.2.2").unwrap());
+        assert!(!matches_core("^1.2.3", "2.0.0").unwrap());
+        // `^0.0.3` принимает 0.0.3; отклоняет 0.0.4.
+        assert!(matches_core("^0.0.3", "0.0.3").unwrap());
+        assert!(!matches_core("^0.0.3", "0.0.4").unwrap());
+        // `0.23` (без `^`) — валидный caret-эквивалент: принимает 0.23.0.
+        assert!(matches_core("0.23", "0.23.0").unwrap());
+        // Неверные требования — Err.
+        assert!(matches_core("", "0.23.0").is_err());
+        assert!(matches_core("^", "0.23.0").is_err());
+        assert!(matches_core("not-a-version", "0.23.0").is_err());
+        assert!(matches_core(">=", "0.23.0").is_err());
+        // Битая текущая версия — Err.
+        assert!(matches_core("^0.23", "not-a-version").is_err());
+        // `^0.23.0-alpha.1` + текущая `0.23.0` — true (release выше pre).
+        assert!(matches_core("^0.23.0-alpha.1", "0.23.0").unwrap());
+        // Точное `=0.23.0-alpha.1` + текущая `0.23.0-alpha.1` — false:
+        // это известное ограничение единого правила pre-release (текущая
+        // версия нормализуется до release, а точное pre-требование к ней
+        // не матчит). В манифестах компонентов используются caret-требования.
+        assert!(!matches_core("=0.23.0-alpha.1", "0.23.0-alpha.1").unwrap());
+    }
+
+    /// `check_core_version` на текущей `CARGO_PKG_VERSION`: caret-требование
+    /// к текущему minor проходит; ошибка содержит исходную текущую версию.
+    #[test]
+    fn check_core_version_on_current_version() {
+        let (cur_major, cur_minor, cur_patch) = cur_version_triple();
+        let cur = env!("CARGO_PKG_VERSION");
+        // `^MAJOR.MINOR` текущей тройки — совместимо.
         let req_current = format!("^{cur_major}.{cur_minor}");
         assert!(
             check_core_version(&req_current).is_ok(),
             "^{cur_major}.{cur_minor} должно пройти"
         );
-        // ^0.0 проходит при любой 0.x версии (minor >= 0).
-        assert!(check_core_version("^0.0").is_ok());
-        // Для 0.x с cur_minor > 0: предшествующий минор тоже совместим
-        // (minor-floor: cur_minor >= cur_minor - 1).
-        if cur_major == 0 && cur_minor > 0 {
-            let prev = format!("^0.{}", cur_minor - 1);
-            assert!(
-                check_core_version(&prev).is_ok(),
-                "{prev} должно проходить (0.x minor-floor)"
-            );
-        }
-    }
-
-    #[test]
-    fn check_core_version_rejects_incompatible() {
-        let (cur_major, cur_minor, _) = cur_version_triple();
-        // Минор вперёд на один — несовместимо (требование выше текущей версии).
-        let ahead = format!("^{}.{cur_minor}", cur_major + 1);
-        assert!(check_core_version(&ahead).is_err());
-        // Для 0.x: требование следующего минора тоже несовместимо.
-        if cur_major == 0 {
-            let next = format!("^0.{}", cur_minor + 1);
-            assert!(
-                check_core_version(&next).is_err(),
-                "{next} должно ошибаться (0.x minor-floor)"
-            );
-        }
-        // ^1.0.0 при cur_major == 0: MAJOR не совпадает → несовместимо.
-        if cur_major == 0 {
-            assert!(check_core_version("^1.0.0").is_err());
-        }
-        // Без карета и пустая строка — неподдерживаемый формат.
-        assert!(check_core_version("0.18").is_err());
-        assert!(check_core_version("").is_err());
-    }
-
-    #[test]
-    fn check_core_version_semantics_by_major() {
-        // Семантика матчера `check_core_version` (loose, не formальный semver):
-        //
-        //   major == 0 (0.x):     cur_minor >= req_minor
-        //   major >= 1 (N.x):     same major && (cur_minor > req_minor ||
-        //                           (cur_minor == req_minor && cur_patch >= req_patch))
-        //
-        // Тест строится без хардкода версий: все значения выводятся из
-        // `CARGO_PKG_VERSION` через `cur_version_triple()`.
-        let (cur_major, cur_minor, cur_patch) = cur_version_triple();
-
-        if cur_major == 0 {
-            // 0.x: любое ^N.M.P (N >= 1) — несовместимо из-за разности major.
-            assert!(
-                check_core_version("^1.0.0").is_err(),
-                "0.x ядро: ^1.0.0 должно быть err"
-            );
-            assert!(
-                check_core_version("^2.3.4").is_err(),
-                "0.x ядро: ^2.3.4 должно быть err"
-            );
-            // Текущий minor — совместим (cur_minor >= cur_minor).
-            assert!(
-                check_core_version(&format!("^{cur_major}.{cur_minor}")).is_ok(),
-                "0.x ядро: ^{cur_major}.{cur_minor} должно быть ok"
-            );
-        } else {
-            // N.x (major >= 1):
-            let req_minor = cur_minor + 1;
-            let req_patch = cur_patch + 1;
-            // 1. `^{M}.{cur_minor+1}.0` — req_minor > cur_minor → err.
-            assert!(
-                check_core_version(&format!("^{cur_major}.{req_minor}.0")).is_err(),
-                "N.x ядро: ^{cur_major}.{req_minor}.0 должно быть err (req_minor > cur_minor)"
-            );
-            // 2. `^{M}.{cur_minor}.{cur_patch+1}` — req_patch > cur_patch → err (floor по patch).
-            assert!(
-                check_core_version(&format!("^{cur_major}.{cur_minor}.{req_patch}")).is_err(),
-                "N.x ядро: ^{cur_major}.{cur_minor}.{req_patch} должно быть err (req_patch > cur_patch)"
-            );
-
-            // 3. `^{M}.0` — req = M.0.0: cur_minor > 0 → cur_minor > req_minor(0) → ok;
-            //    cur_minor == 0 (т.е. 1.0.0) → cur_minor == req_minor, cur_patch >= 0 → тоже ok.
-            //    Поэтому при ЛЮБОМ cur_minor этот запрос совместим.
-            assert!(
-                check_core_version(&format!("^{cur_major}.0")).is_ok(),
-                "N.x ядро: ^{cur_major}.0 должно быть ok (cur_minor >= 0 всегда)"
-            );
-        }
-    }
-
-    #[test]
-    fn check_core_version_tolerates_prerelease_kernel() {
-        // Regression-тест к BUG 0c: на pre-release ядре (например
-        // 0.21.0-alpha.1) parse_triple отдаёт release-триплет (0, 21, 0),
-        // поэтому "^0.21" должен проходить, хотя в строке есть "-alpha.1".
-        // Triple игнорирует pre-release — это осознанное упрощение матчера.
-        let (cur_major, cur_minor, _) = cur_version_triple();
-        let req = format!("^{cur_major}.{cur_minor}");
+        // `^MAJOR.MINOR.(PATCH+1)` — несовместимо (регресс на старый матчер).
+        let req_patch = cur_patch + 1;
+        let req_patch_above = format!("^{cur_major}.{cur_minor}.{req_patch}");
+        assert!(check_core_version(&req_patch_above).is_err());
+        // Ошибка содержит исходную CARGO_PKG_VERSION.
+        let err = check_core_version(&req_patch_above).unwrap_err();
         assert!(
-            check_core_version(&req).is_ok(),
-            "^{cur_major}.{cur_minor} должно проходить на ядре {cur:?} (pre-release игнорируется)",
-            cur = env!("CARGO_PKG_VERSION")
+            err.contains(cur),
+            "ошибка {err:?} должна содержать исходную версию ядра {cur:?}"
+        );
+    }
+
+    /// Регресс-тест на старый самописный матчер (T17/S3): он сравнивал для
+    /// 0.x только `cur_minor >= req_minor`, поэтому предыдущий minor
+    // (`^0.22` на ядре 0.23.0) ошибочно проходил. Настоящий semver должен
+    /// отклонять его: `^0.22` := `>=0.22.0, <0.23.0`.
+    #[test]
+    fn check_core_version_rejects_previous_minor() {
+        let (cur_major, cur_minor, _) = cur_version_triple();
+        assert!(
+            cur_major == 0 && cur_minor > 0,
+            "тест предполагает ядро 0.(minor>0).x, получено {cur_major}.{cur_minor}"
+        );
+        let prev = format!("^0.{}", cur_minor - 1);
+        assert!(
+            check_core_version(&prev).is_err(),
+            "{prev} несовместимо с 0.{cur_minor}.0 по настоящему semver \
+             (старый матчер возвращал Ok)"
+        );
+    }
+
+    /// Регресс-тест на старый матчер: для 0.x он игнорировал patch, поэтому
+    /// `^0.23.1` на ядре 0.23.0 ошибочно проходил. Настоящий semver:
+    /// `^0.23.1` := `>=0.23.1, <0.24.0` — отклоняется.
+    #[test]
+    fn check_core_version_rejects_patch_above_current() {
+        let (_, cur_minor, cur_patch) = cur_version_triple();
+        let req_patch = cur_patch + 1;
+        let req = format!("^0.{cur_minor}.{req_patch}");
+        assert!(
+            check_core_version(&req).is_err(),
+            "{req} выше текущей патч-версии: настояшний semver отклоняет \
+             (старый матчер игнорировал patch)"
+        );
+    }
+
+    /// Регресс-тест на старый матчер: `^0.0` проходил на любой 0.x
+    /// (`cur_minor >= 0`). Настоящий semver: `^0.0` := `>=0.0.0, <0.1.0` —
+    /// для ядра 0.(minor>0).x несовместимо.
+    #[test]
+    fn check_core_version_rejects_zero_zero() {
+        let (cur_major, cur_minor, _) = cur_version_triple();
+        assert!(
+            cur_major == 0 && cur_minor > 0,
+            "тест предполагает ядро 0.(minor>0).x, получено {cur_major}.{cur_minor}"
+        );
+        assert!(
+            check_core_version("^0.0").is_err(),
+            "^0.0 несовместимо с 0.{cur_minor}.0 по настоящему semver \
+             (старый матчер возвращал Ok)"
         );
     }
 

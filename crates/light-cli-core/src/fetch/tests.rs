@@ -146,6 +146,83 @@ mod tests {
         }
     }
 
+    /// S3/T17: мока, которая отличает stable и pre-выбор через
+    /// `latest_version_with` (новый метод `--pre`).
+    #[derive(Clone)]
+    struct MockRemoteWithPre {
+        name: &'static str,
+        stable: semver::Version,
+        pre: semver::Version,
+    }
+
+    impl RemoteRegistry for MockRemoteWithPre {
+        fn latest_version(
+            &self,
+            name: &str,
+        ) -> std::result::Result<Option<semver::Version>, crate::error::Error> {
+            self.latest_version_with(name, false)
+        }
+
+        fn latest_version_with(
+            &self,
+            name: &str,
+            include_pre: bool,
+        ) -> std::result::Result<Option<semver::Version>, crate::error::Error> {
+            if name == self.name {
+                Ok(Some(if include_pre {
+                    self.pre.clone()
+                } else {
+                    self.stable.clone()
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_with_remote_pre_selects_version_by_flag() {
+        let dir = temp_dir("remote-pre");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .expect("manifest");
+        let remote = MockRemoteWithPre {
+            name: "light-fw-datepicker",
+            stable: semver::Version::new(1, 2, 3),
+            pre: semver::Version::parse("1.3.0-alpha.1").expect("parse pre"),
+        };
+        // `with_remote` — stable по умолчанию.
+        let catalog = Catalog::with_remote(&dir, false, Box::new(remote.clone()));
+        let resolved = catalog
+            .resolve("light-fw-datepicker")
+            .expect("resolve stable");
+        assert_eq!(resolved.version, semver::Version::new(1, 2, 3));
+        // `with_remote_pre` — pre при `include_pre = true`.
+        let catalog = Catalog::with_remote_pre(&dir, false, Box::new(remote), true);
+        let resolved = catalog.resolve("light-fw-datepicker").expect("resolve pre");
+        assert_eq!(
+            resolved.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+        // `resolve_remote_latest` также уважает флаг каталога.
+        let catalog = Catalog::with_remote(
+            &dir,
+            false,
+            Box::new(MockRemoteWithPre {
+                name: "light-fw-datepicker",
+                stable: semver::Version::new(1, 2, 3),
+                pre: semver::Version::parse("1.3.0-alpha.1").expect("parse pre"),
+            }),
+        );
+        let resolved = catalog
+            .resolve_remote_latest("light-fw-datepicker")
+            .expect("latest")
+            .expect("some");
+        assert_eq!(resolved.version, semver::Version::new(1, 2, 3));
+    }
+
     #[cfg(feature = "network")]
     #[test]
     fn parses_crates_io_search_response() {
@@ -209,5 +286,41 @@ mod tests {
             catalog.dependency_entry(&resolved).expect("entry"),
             DependencyEntry::Version("1.2.3".to_string())
         );
+    }
+
+    /// Регресс-тест (T17/S3): старый парсер брал `max_version` как fallback для
+    /// `max_stable_version`, поэтому запись, у которой задан только
+    /// pre-release, уходила в результат с pre-версией. Стабильный режим
+    /// должен такой запись пропускать (pre не показывать молча).
+    #[cfg(feature = "network")]
+    #[test]
+    fn parse_search_response_skips_pre_without_flag() {
+        let body = r#"{
+            "crates": [
+                {
+                    "name": "light-fw-foo",
+                    "max_version": "0.25.0-alpha.1",
+                    "description": "Foo",
+                    "downloads": 10
+                },
+                {
+                    "name": "light-fw-bar",
+                    "max_stable_version": "0.24.0",
+                    "max_version": "0.25.0-alpha.1",
+                    "description": "Bar",
+                    "downloads": 5
+                }
+            ]
+        }"#;
+        let config = crate::registry_config::RegistryConfig::default_registry();
+        let results = parse_search_response(body, &config).expect("parse");
+        assert_eq!(
+            results.len(),
+            1,
+            "запись с только pre-release должна быть пропущена, получено {:?}",
+            results
+        );
+        assert_eq!(results[0].name, "light-fw-bar");
+        assert_eq!(results[0].version, "0.24.0");
     }
 }
