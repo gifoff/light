@@ -528,4 +528,151 @@ mod tests {
         .expect("plan with fresh version");
         assert_eq!(plan.dependency, DependencyEntry::Version(fresh.to_string()));
     }
+
+    /// S3/T17: мока, которая отличает stable и pre-выбор через
+    /// `latest_version_with` (новый метод `--pre`).
+    struct PreRemote {
+        name: &'static str,
+        stable: semver::Version,
+        pre: semver::Version,
+    }
+
+    impl RemoteRegistry for PreRemote {
+        fn latest_version(&self, name: &str) -> Result<Option<semver::Version>, Error> {
+            self.latest_version_with(name, false)
+        }
+
+        fn latest_version_with(
+            &self,
+            name: &str,
+            include_pre: bool,
+        ) -> Result<Option<semver::Version>, Error> {
+            if name == self.name {
+                Ok(Some(if include_pre {
+                    self.pre.clone()
+                } else {
+                    self.stable.clone()
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn pre_remote() -> PreRemote {
+        PreRemote {
+            name: "light-fw-datepicker",
+            stable: semver::Version::new(1, 2, 3),
+            pre: semver::Version::parse("1.3.0-alpha.1").expect("parse pre"),
+        }
+    }
+
+    /// Минимальный проект-приложение: только `[package]` и зависимость `light`.
+    fn app_fixture(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\n",
+        )
+        .expect("app manifest");
+        root
+    }
+
+    #[test]
+    fn plan_add_with_catalog_stable_by_default() {
+        let app = app_fixture("pre-stable");
+        let catalog = Catalog::with_remote(&app, false, Box::new(pre_remote()));
+        let plan = plan_add_with_catalog(
+            &app,
+            "light-fw-datepicker",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan");
+        assert_eq!(plan.component.version, semver::Version::new(1, 2, 3));
+    }
+
+    #[test]
+    fn plan_add_with_catalog_include_pre_selects_pre() {
+        let app = app_fixture("pre-include");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+    }
+
+    #[test]
+    fn plan_add_with_catalog_explicit_version_wins_over_pre() {
+        let app = app_fixture("pre-explicit");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        // Явная pre-версия: используется, даже если `include_pre` отключено.
+        let opts = AddOptions {
+            version: Some("1.3.0-alpha.1".to_string()),
+            include_pre: false,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+        // Явная stable-версия: `--pre` её не переопределяет.
+        let opts = AddOptions {
+            version: Some("1.2.3".to_string()),
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(plan.component.version, semver::Version::new(1, 2, 3));
+    }
+
+    #[test]
+    fn plan_add_with_catalog_dry_run_does_not_touch_disk() {
+        let app = app_fixture("pre-dry-run");
+        let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read before");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            dry_run: true,
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+        assert!(
+            !app.join("light.lock").exists(),
+            "dry-run не создаёт light.lock"
+        );
+        let after = std::fs::read_to_string(app.join("Cargo.toml")).expect("read after");
+        assert_eq!(before, after, "dry-run не меняет Cargo.toml");
+    }
+
+    #[test]
+    fn plan_add_with_catalog_offline_does_not_crash() {
+        let app = app_fixture("pre-offline");
+        // Компонент не в реестре и не в workspace: offline → чистая ошибка,
+        // а не паника.
+        let catalog = Catalog::with_remote_pre(&app, true, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            offline: true,
+            include_pre: true,
+            ..Default::default()
+        };
+        let err = plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog)
+            .expect_err("offline должен вернуть ошибку, а не пасть");
+        assert!(matches!(err, Error::Offline(_)), "получено {err:?}");
+    }
 }

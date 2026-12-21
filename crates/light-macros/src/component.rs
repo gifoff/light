@@ -12,7 +12,8 @@
 //!   `#[linkme::distributed_slice(REGISTERED_COMPONENTS)]`: ядро находит её
 //!   по тегу при runtime-рендеринге `<тег>` из HTML и строит элемент;
 //! * `crate_name` берётся из `env!("CARGO_PKG_NAME")` — имя публикуемого крейта;
-//! * требование к версии ядра — `"^0.23"` (см. `check_core_version`).
+//! * требование к версии ядра — `"^<CARGO_PKG_VERSION>"` (версия этого макросного
+//!   крейта на момент компиляции, см. `check_core_version`).
 //!
 //! Сгенерированный код ссылается на `::light_fw::…`: пользовательский крейт
 //! зависит от обёртки `light-fw` (или напрямую от `light-fw-core`, который
@@ -152,6 +153,12 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     factory_ident.push_str("_LIGHT_COMPONENT_FACTORY");
     let factory_ident = Ident::new(&factory_ident, ident.span());
     let tag_lit = syn::LitStr::new(&tag_literal, Span::call_site());
+    // Требование к версии ядра выводится из версии этого макросного крейта,
+    // чтобы после bump не требовалось ручное обновление (true semver).
+    let core_req = syn::LitStr::new(
+        &format!("^{}", env!("CARGO_PKG_VERSION")),
+        Span::call_site(),
+    );
 
     Ok(quote! {
         #struct_item
@@ -179,7 +186,7 @@ pub(super) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             let tag: &'static str = #tag_lit;
             ::light_fw::plugins::CustomElementFactory {
                 tag,
-                core_version_req: "^0.23",
+                core_version_req: #core_req,
                 crate_name: env!("CARGO_PKG_NAME"),
                 provides: &[tag],
                 factory: || ::std::boxed::Box::new(#ident::new()),
@@ -227,9 +234,10 @@ mod tests {
             text.contains("REGISTERED_COMPONENTS"),
             "не хватает linkme-фабрики: {text}"
         );
+        let expected_core_req = format!("^{}", env!("CARGO_PKG_VERSION"));
         assert!(
-            text.contains("^0.23"),
-            "нет требования к версии ядра: {text}"
+            text.contains(&expected_core_req),
+            "нет требования к версии ядра {expected_core_req:?}: {text}"
         );
         assert!(
             text.contains("Datepicker :: new"),

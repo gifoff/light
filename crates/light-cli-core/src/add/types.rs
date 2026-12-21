@@ -23,6 +23,11 @@ pub struct AddOptions {
     /// «вытесняет» уже установленного владельца общего элемента, приоритет
     /// фиксируется в секции `[plugins]` файла `light.lock`.
     pub force: bool,
+    /// Учитывать pre-release при автоматическом выборе версии.
+    ///
+    /// Явная `version` (`--version`) имеет приоритет: флаг влияет только на
+    /// выбор последней версии из remote-реестра, не на явную просьбу пользователя.
+    pub include_pre: bool,
     /// Уважать дефолтные фичи мета-крейта `light-fw` при добавлении компонентов.
     ///
     /// Всегда `true`: автоподгрузка (`light build`/`light dev`) и ручной `light add`
@@ -47,6 +52,7 @@ impl Default for AddOptions {
             features: Vec::new(),
             no_verify: false,
             force: false,
+            include_pre: false,
             default_features: true,
         }
     }

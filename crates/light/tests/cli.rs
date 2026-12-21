@@ -584,6 +584,69 @@ fn add_from_project_dir_resolves_workspace_source() {
         .stdout(predicate::str::contains("источник:    workspace"));
 }
 
+/// S3/T17: `light search --help` и `light add --help` содержат `--pre`.
+#[test]
+fn search_help_contains_pre() {
+    light()
+        .arg("search")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--pre"));
+}
+
+#[test]
+fn add_help_contains_pre() {
+    light()
+        .arg("add")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--pre"));
+}
+
+/// S3/T17: `light add --pre --dry-run` не меняет диск.
+#[test]
+fn add_pre_dry_run_does_not_touch_disk() {
+    let workspace = temp_copy("component-workspace");
+    let app = workspace.path().join("app");
+    let manifest = app.join("Cargo.toml");
+    let before = std::fs::read_to_string(&manifest).expect("read manifest before");
+    light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&app)
+        .arg("--pre")
+        .arg("--dry-run")
+        .arg("--offline")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "План добавления light-fw-element-form",
+        ))
+        .stdout(predicate::str::contains("dry-run"));
+    assert!(!app.join("light.lock").exists(), "dry-run не создаёт lock");
+    let after = std::fs::read_to_string(&manifest).expect("read manifest after");
+    assert_eq!(before, after, "dry-run не меняет Cargo.toml");
+}
+
+/// S3/T17: `light add --pre --offline` не падает (чистая ошибка, а не паника).
+#[test]
+fn add_pre_offline_does_not_crash() {
+    let workspace = temp_copy("component-workspace");
+    let app = workspace.path().join("app");
+    // Компонент не в workspace и не в локальном реестре: offline → ошибка.
+    light()
+        .arg("add")
+        .arg("light-widget-datepicker")
+        .arg(&app)
+        .arg("--pre")
+        .arg("--offline")
+        .assert()
+        .failure()
+        .code(1);
+}
+
 #[test]
 fn doctor_reports_core_version_from_workspace() {
     // Фикстура самосогласована с bundled-реестром: workspace-package version

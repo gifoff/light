@@ -26,6 +26,10 @@ pub struct SearchArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Учитывать pre-release версии (по умолчанию только stable).
+    #[arg(long)]
+    pub pre: bool,
+
     /// Каталог проекта (содержит `Cargo.toml`), для проверки `already_installed`.
     #[arg(long, default_value = ".")]
     pub path: PathBuf,
@@ -36,6 +40,8 @@ pub struct SearchArgs {
 struct JsonOutput {
     query: String,
     registry: String,
+    /// Режим поиска: включает ли pre-release версии.
+    pre: bool,
     results: Vec<JsonResult>,
 }
 
@@ -65,12 +71,13 @@ pub fn run(args: SearchArgs) -> anyhow::Result<i32> {
         limit: args.limit,
         yes: args.yes,
         json: args.json,
+        include_pre: args.pre,
     };
 
     let results = execute_search(&client, &options, &args.path)?;
 
     if args.json {
-        return print_json(&results, &options.query, &config.url);
+        return print_json(&results, &options.query, &config.url, options.include_pre);
     }
 
     if results.is_empty() {
@@ -91,7 +98,7 @@ fn execute_search(
     options: &SearchOptions,
     project_root: &std::path::Path,
 ) -> anyhow::Result<Vec<SearchResult>> {
-    let raw = client.search(&options.query, options.limit)?;
+    let raw = client.search_with_pre(&options.query, options.limit, options.include_pre)?;
     let filtered = filter_by_prefix(&raw);
 
     // Параллельная проверка owners (2s timeout, failure → official=false).
@@ -124,10 +131,16 @@ fn execute_search(
 }
 
 /// Печатает JSON-вывод.
-fn print_json(results: &[SearchResult], query: &str, registry_url: &str) -> anyhow::Result<i32> {
+fn print_json(
+    results: &[SearchResult],
+    query: &str,
+    registry_url: &str,
+    include_pre: bool,
+) -> anyhow::Result<i32> {
     let json_out = JsonOutput {
         query: query.to_string(),
         registry: registry_url.to_string(),
+        pre: include_pre,
         results: results
             .iter()
             .map(|r| JsonResult {
@@ -356,4 +369,44 @@ pub enum ChoiceResult {
     WarningAcknowledged,
     /// Предупреждение отклонено — возвращаемся к списку.
     Declined,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S3/T17: JSON-вывод содержит верхнеуровневое поле `"pre": bool`
+    /// (аддитивно — старые поля не меняются).
+    #[test]
+    fn json_output_includes_pre_flag() {
+        let results: Vec<JsonResult> = Vec::new();
+        let json_out = JsonOutput {
+            query: "foo".to_string(),
+            registry: "https://crates.io".to_string(),
+            pre: true,
+            results,
+        };
+        let s = serde_json::to_string(&json_out).expect("serialize");
+        let v: serde_json::Value = serde_json::from_str(&s).expect("parse");
+        assert_eq!(
+            v["pre"],
+            serde_json::json!(true),
+            "JSON-поле `pre` должно быть true: {s}"
+        );
+        assert_eq!(v["query"], serde_json::json!("foo"));
+        assert!(v.get("registry").is_some());
+        assert!(v.get("results").is_some());
+
+        let json_out = JsonOutput {
+            pre: false,
+            ..json_out
+        };
+        let s = serde_json::to_string(&json_out).expect("serialize");
+        let v: serde_json::Value = serde_json::from_str(&s).expect("parse");
+        assert_eq!(
+            v["pre"],
+            serde_json::json!(false),
+            "JSON-поле `pre` должно быть false: {s}"
+        );
+    }
 }

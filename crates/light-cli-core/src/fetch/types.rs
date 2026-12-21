@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "network")]
-use super::http::{fetch_crate_archive, fetch_crates_io, fetch_crates_io_search, fetch_owners};
+use super::http::{
+    fetch_crate_archive, fetch_crates_io_search_with, fetch_crates_io_with, fetch_owners,
+};
 use crate::error::{Error, Result};
 use crate::manifest::Provides;
 #[cfg(feature = "network")]
@@ -72,7 +74,8 @@ impl ResolvedComponent {
 pub struct CrateSearchResult {
     /// Имя крейта.
     pub name: String,
-    /// Последняя стабильная версия.
+    /// Выбранная версия (stable; при `include_pre = true` — может быть
+    /// pre-release).
     pub version: String,
     /// Краткое описание.
     pub description: Option<String>,
@@ -94,10 +97,39 @@ pub trait RemoteRegistry: Send + Sync {
         Ok(None)
     }
 
+    /// Возвращает последнюю версию (stable или pre-release в зависимости от
+    /// `include_pre`) или `None`, если крейт не найден.
+    ///
+    /// Дефолт делегирует в [`latest_version`]: существующие реализации, не
+    /// знакомые со знаком `--pre`, всегда возвращают stable.
+    fn latest_version_with(
+        &self,
+        name: &str,
+        include_pre: bool,
+    ) -> Result<Option<semver::Version>> {
+        let _ = include_pre;
+        self.latest_version(name)
+    }
+
     /// Ищет крейты по запросу.
     fn search(&self, query: &str, per_page: usize) -> Result<Vec<CrateSearchResult>> {
         let _ = (query, per_page);
         Ok(Vec::new())
+    }
+
+    /// Ищет крейты по запросу, включая pre-release версии в зависимости от
+    /// `include_pre`.
+    ///
+    /// Дефолт делегирует в [`search`]: существующие реализации, не
+    /// знакомые со знаком `--pre`, всегда возвращают stable.
+    fn search_with_pre(
+        &self,
+        query: &str,
+        per_page: usize,
+        include_pre: bool,
+    ) -> Result<Vec<CrateSearchResult>> {
+        let _ = (query, per_page, include_pre);
+        self.search(query, per_page)
     }
 
     /// Возвращает список login'ов владельцев крейта.
@@ -125,25 +157,47 @@ pub struct CratesIoRegistry;
 
 impl RemoteRegistry for CratesIoRegistry {
     fn latest_version(&self, name: &str) -> Result<Option<semver::Version>> {
+        self.latest_version_with(name, false)
+    }
+
+    fn latest_version_with(
+        &self,
+        name: &str,
+        include_pre: bool,
+    ) -> Result<Option<semver::Version>> {
         #[cfg(feature = "network")]
         {
-            fetch_crates_io(name, &RegistryConfig::default_registry())
+            fetch_crates_io_with(name, &RegistryConfig::default_registry(), include_pre)
         }
         #[cfg(not(feature = "network"))]
         {
-            let _ = name;
+            let _ = (name, include_pre);
             Ok(None)
         }
     }
 
     fn search(&self, query: &str, per_page: usize) -> Result<Vec<CrateSearchResult>> {
+        self.search_with_pre(query, per_page, false)
+    }
+
+    fn search_with_pre(
+        &self,
+        query: &str,
+        per_page: usize,
+        include_pre: bool,
+    ) -> Result<Vec<CrateSearchResult>> {
         #[cfg(feature = "network")]
         {
-            fetch_crates_io_search(query, per_page, &RegistryConfig::default_registry())
+            fetch_crates_io_search_with(
+                query,
+                per_page,
+                &RegistryConfig::default_registry(),
+                include_pre,
+            )
         }
         #[cfg(not(feature = "network"))]
         {
-            let _ = (query, per_page);
+            let _ = (query, per_page, include_pre);
             Ok(Vec::new())
         }
     }
@@ -180,25 +234,42 @@ impl RegistryClient {
 
 impl RemoteRegistry for RegistryClient {
     fn latest_version(&self, name: &str) -> Result<Option<semver::Version>> {
+        self.latest_version_with(name, false)
+    }
+
+    fn latest_version_with(
+        &self,
+        name: &str,
+        include_pre: bool,
+    ) -> Result<Option<semver::Version>> {
         #[cfg(feature = "network")]
         {
-            fetch_crates_io(name, &self.config)
+            fetch_crates_io_with(name, &self.config, include_pre)
         }
         #[cfg(not(feature = "network"))]
         {
-            let _ = name;
+            let _ = (name, include_pre);
             Ok(None)
         }
     }
 
     fn search(&self, query: &str, per_page: usize) -> Result<Vec<CrateSearchResult>> {
+        self.search_with_pre(query, per_page, false)
+    }
+
+    fn search_with_pre(
+        &self,
+        query: &str,
+        per_page: usize,
+        include_pre: bool,
+    ) -> Result<Vec<CrateSearchResult>> {
         #[cfg(feature = "network")]
         {
-            fetch_crates_io_search(query, per_page, &self.config)
+            fetch_crates_io_search_with(query, per_page, &self.config, include_pre)
         }
         #[cfg(not(feature = "network"))]
         {
-            let _ = (query, per_page);
+            let _ = (query, per_page, include_pre);
             Ok(Vec::new())
         }
     }

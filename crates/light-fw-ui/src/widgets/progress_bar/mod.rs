@@ -116,11 +116,11 @@ impl CustomElement for ProgressBar {
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 ///
 /// `core_version_req: "^0.23"` — согласовано с tooltip/toast-container/dialog
-/// (одна линейка виджетов в light-fw-ui). Кастомный матчер: для 0.x действует
-/// minor-floor (`^0.N` совместимо при `cur_minor >= N`, patch игнорируется);
-/// pre-release/build-метаданные ядра (например `0.21.0-alpha.1`) игнорируются
-/// `parse_triple` — alpha-ядро считается своим release-триплетом. См.
-/// `check_core_version` в `light-vdom/src/plugins.rs:201`.
+/// (одна линейка виджетов в light-fw-ui). Настоящий semver: требование
+/// проверяется как `semver::VersionReq` (`^0.23` = `>=0.23.0, <0.24.0`);
+/// pre-release/build-метаданные ядра (например `0.21.0-alpha.1`) срезаются —
+/// alpha-ядро считается своим release-триплетом. См.
+/// `check_core_version` в `light-vdom/src/plugins.rs`.
 const PROGRESS_BAR: CustomElementFactory = CustomElementFactory {
     tag: "progress",
     core_version_req: "^0.23",

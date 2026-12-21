@@ -17,6 +17,9 @@ pub struct Catalog {
     offline: bool,
     registry: ComponentRegistry,
     remote: Box<dyn RemoteRegistry>,
+    /// Учитывать pre-release версии при выборе последней версии из
+    /// remote-реестра (`--pre`).
+    include_pre: bool,
 }
 
 impl Catalog {
@@ -25,12 +28,35 @@ impl Catalog {
         Self::with_remote(project_root, offline, Box::new(CratesIoRegistry))
     }
 
+    /// Создаёт каталог для проекта, автоматически находя workspace и
+    /// `vendor/`; при выборе версии из remote-реестра учитывает
+    /// pre-release (`include_pre`).
+    pub fn discover_with_pre(project_root: &Path, offline: bool, include_pre: bool) -> Self {
+        Self::with_remote_pre(
+            project_root,
+            offline,
+            Box::new(CratesIoRegistry),
+            include_pre,
+        )
+    }
+
     /// Создаёт каталог с подменяемым источником crates.io (для тестов и
     /// встраивания).
     pub fn with_remote(
         project_root: &Path,
         offline: bool,
         remote: Box<dyn RemoteRegistry>,
+    ) -> Self {
+        Self::with_remote_pre(project_root, offline, remote, false)
+    }
+
+    /// Создаёт каталог с подменяемым источником crates.io, включая
+    /// pre-release версии при выборе версии из remote-реестра.
+    pub fn with_remote_pre(
+        project_root: &Path,
+        offline: bool,
+        remote: Box<dyn RemoteRegistry>,
+        include_pre: bool,
     ) -> Self {
         let project_root = absolute(project_root);
         let vendor = project_root.join("vendor");
@@ -41,6 +67,7 @@ impl Catalog {
             offline,
             registry: ComponentRegistry::builtin(),
             remote,
+            include_pre,
         }
     }
 
@@ -161,7 +188,7 @@ impl Catalog {
         if self.offline {
             return Err(Error::Offline(name.to_string()));
         }
-        match self.remote.latest_version(name)? {
+        match self.remote.latest_version_with(name, self.include_pre)? {
             Some(version) => {
                 let (core, light_features, provides) = match info {
                     Some(i) => (
@@ -199,7 +226,7 @@ impl Catalog {
             return Ok(None);
         }
         let info = self.registry.by_name(name);
-        match self.remote.latest_version(name)? {
+        match self.remote.latest_version_with(name, self.include_pre)? {
             Some(version) => {
                 let (core, light_features, provides) = match info {
                     Some(i) => (

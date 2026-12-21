@@ -75,6 +75,8 @@ pub struct SearchOptions {
     pub yes: bool,
     /// Вывод в JSON-формате (для скриптов).
     pub json: bool,
+    /// Учитывать pre-release версии при поиске.
+    pub include_pre: bool,
 }
 
 impl Default for SearchOptions {
@@ -84,6 +86,7 @@ impl Default for SearchOptions {
             limit: 30,
             yes: false,
             json: false,
+            include_pre: false,
         }
     }
 }
@@ -596,5 +599,42 @@ mod tests {
         assert!(result.ends_with('…'));
         // Verify no broken UTF-8
         assert!(std::str::from_utf8(result.as_bytes()).is_ok());
+    }
+
+    /// Мока, который отличает stable и pre-вывод через `search_with_pre`.
+    struct MockRemoteWithPre {
+        stable: Vec<CrateSearchResult>,
+        pre: Vec<CrateSearchResult>,
+    }
+
+    impl RemoteRegistry for MockRemoteWithPre {
+        fn search(&self, _query: &str, _per_page: usize) -> Result<Vec<CrateSearchResult>> {
+            Ok(self.stable.clone())
+        }
+
+        fn search_with_pre(
+            &self,
+            _query: &str,
+            _per_page: usize,
+            include_pre: bool,
+        ) -> Result<Vec<CrateSearchResult>> {
+            Ok(if include_pre {
+                self.pre.clone()
+            } else {
+                self.stable.clone()
+            })
+        }
+    }
+
+    #[test]
+    fn search_with_pre_selects_results_by_flag() {
+        let remote = MockRemoteWithPre {
+            stable: vec![crate_result("light-fw-foo", "0.24.0", Some("Stable"))],
+            pre: vec![crate_result("light-fw-foo", "0.25.0-alpha.1", Some("Pre"))],
+        };
+        let stable = remote.search("foo", 10).expect("stable");
+        assert_eq!(stable[0].version, "0.24.0");
+        let pre = remote.search_with_pre("foo", 10, true).expect("pre");
+        assert_eq!(pre[0].version, "0.25.0-alpha.1");
     }
 }

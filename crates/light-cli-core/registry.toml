@@ -39,7 +39,7 @@ name = "light-widget-datepicker"
 kind = "element"
 display-name = "Date Picker"
 version = "0.1.0"
-core = "^0.18"
+core = "^0.23"
 elements = ["datepicker"]
 
 # Готовые виджеты (Tooltip, Toast, Dialog, Progress) поверх light-fw-core +

@@ -70,7 +70,7 @@ mod static_path_tests {
     #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
     static STAT_PROBE: CustomElementFactory = CustomElementFactory {
         tag: "stat-probe",
-        core_version_req: "^0.21",
+        core_version_req: "^0.23",
         crate_name: env!("CARGO_PKG_NAME"),
         provides: &["stat-probe"],
         factory: || Box::new(AttrProbe),
