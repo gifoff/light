@@ -14,13 +14,17 @@ pub fn apply_add(
     plan: &AddPlan,
     opts: &AddOptions,
 ) -> Result<AddOutcome> {
-    if opts.dry_run || plan.already_installed {
+    if opts.dry_run || (plan.already_installed && plan.crate_features.is_empty()) {
         return Ok(AddOutcome {
             component: plan.component.clone(),
             feature: plan.feature.clone(),
             added_components: plan.requires.iter().map(|r| r.name.clone()).collect(),
             verified: false,
         });
+    }
+
+    if plan.already_installed {
+        return apply_features_to_installed(project_root, runner, plan, opts);
     }
 
     let snapshot = backup::create(project_root)?;
@@ -31,6 +35,40 @@ pub fn apply_add(
             Err(error)
         }
     }
+}
+
+/// Добавляет фичи уже установленной зависимости: backup →
+/// `edit::add_features_to_dependency` → запись → при `!opts.no_verify`
+/// `cargo check` → restore при ошибке. `light.lock` не переписывается
+/// (состав/версии не изменились).
+fn apply_features_to_installed(
+    project_root: &Path,
+    runner: &dyn CommandRunner,
+    plan: &AddPlan,
+    opts: &AddOptions,
+) -> Result<AddOutcome> {
+    let cargo_path = project_root.join("Cargo.toml");
+    let snapshot = backup::create(project_root)?;
+    let text = read_cargo_toml(&cargo_path)?;
+    let mut doc = edit::parse(&text)?;
+    // Сохраняет строковую/табличную/workspace/path/optional форму, не
+    // перезаписывает зависимость.
+    edit::add_features_to_dependency(&mut doc, &plan.component.name, &plan.crate_features)?;
+    std::fs::write(&cargo_path, doc.to_string())?;
+
+    if !opts.no_verify
+        && let Err(error) = cargo_cmd::run_check(runner, project_root, false)
+    {
+        backup::restore(&snapshot)?;
+        return Err(error);
+    }
+
+    Ok(AddOutcome {
+        component: plan.component.clone(),
+        feature: plan.feature.clone(),
+        added_components: Vec::new(),
+        verified: !opts.no_verify,
+    })
 }
 
 fn do_add(

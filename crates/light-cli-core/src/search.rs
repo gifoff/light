@@ -5,6 +5,7 @@
 
 use crate::error::Result;
 use crate::fetch::{CrateSearchResult, RemoteRegistry};
+use crate::registry::ComponentRegistry;
 
 /// Сколько результатов запрашивать у crates.io.
 pub const SEARCH_PER_PAGE: usize = 10;
@@ -12,6 +13,7 @@ pub const SEARCH_PER_PAGE: usize = 10;
 const NAME_WIDTH: usize = 30;
 const VERSION_WIDTH: usize = 10;
 const DESCRIPTION_WIDTH: usize = 60;
+const FEATURES_WIDTH: usize = 64;
 
 /// Ищет компоненты Light по запросу.
 ///
@@ -37,15 +39,16 @@ fn is_component_result(result: &CrateSearchResult) -> bool {
 /// Форматирует результаты в текстовую таблицу.
 pub fn render_table(results: &[CrateSearchResult]) -> String {
     let mut out = format!(
-        "{:<NAME_WIDTH$} {:<VERSION_WIDTH$} {:<DESCRIPTION_WIDTH$} {}\n",
-        "NAME", "VERSION", "DESCRIPTION", "URL"
+        "{:<NAME_WIDTH$} {:<VERSION_WIDTH$} {:<DESCRIPTION_WIDTH$} {:<FEATURES_WIDTH$} {}\n",
+        "NAME", "VERSION", "DESCRIPTION", "FEATURES", "URL"
     );
     for result in results {
         out.push_str(&format!(
-            "{:<NAME_WIDTH$} {:<VERSION_WIDTH$} {:<DESCRIPTION_WIDTH$} {}\n",
+            "{:<NAME_WIDTH$} {:<VERSION_WIDTH$} {:<DESCRIPTION_WIDTH$} {:<FEATURES_WIDTH$} {}\n",
             result.name,
             result.version,
             brief(result.description.as_deref().unwrap_or("")),
+            brief(&render_feature_hints(&feature_hints_for(&result.name))),
             result.url
         ));
     }
@@ -53,11 +56,15 @@ pub fn render_table(results: &[CrateSearchResult]) -> String {
 }
 
 fn brief(text: &str) -> String {
+    brief_with(text, DESCRIPTION_WIDTH)
+}
+
+fn brief_with(text: &str, width: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= DESCRIPTION_WIDTH {
+    if text.chars().count() <= width {
         return text;
     }
-    let mut brief: String = text.chars().take(DESCRIPTION_WIDTH - 1).collect();
+    let mut brief: String = text.chars().take(width - 1).collect();
     brief.push('…');
     brief
 }
@@ -149,6 +156,82 @@ pub fn filter_by_prefix(results: &[CrateSearchResult]) -> Vec<CrateSearchResult>
         .filter(|r| is_light_crate_name(&r.name))
         .cloned()
         .collect()
+}
+
+// ─── S4 (issue #11): feature-подсказки из встроенного реестра ─────────────
+
+/// Подсказка фичи крейта из встроенного реестра.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FeatureHint {
+    /// Имя фичи крейта (например, `widget-list`).
+    pub feature: String,
+    /// Элементы, которые открывает фича.
+    pub elements: Vec<String>,
+    /// Команда установки с фичей: `light add <crate> --features <feature>`.
+    pub command: String,
+}
+
+/// Подсказки по встроенному реестру для имени крейта (пусто, если не знаем).
+///
+/// Использует [`ComponentInfo::feature_hints`]: только не-default фичи с
+/// непустыми списками элементов, в порядке по имени фичи.
+pub fn feature_hints_for(crate_name: &str) -> Vec<FeatureHint> {
+    ComponentRegistry::builtin()
+        .by_name(crate_name)
+        .map(|info| {
+            info.feature_hints()
+                .into_iter()
+                .map(|(feature, elements)| FeatureHint {
+                    feature: feature.to_string(),
+                    elements: elements.to_vec(),
+                    command: format!("light add {crate_name} --features {feature}"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Строка фиче-подсказок для вывода (таблица/терминал):
+/// `--features widget-list (list); --features widget-table (table)`.
+/// Пустая строка, если у крейта нет подсказок.
+pub fn render_feature_hints(hints: &[FeatureHint]) -> String {
+    hints
+        .iter()
+        .map(|h| format!("--features {} ({})", h.feature, h.elements.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Поиск по встроенному реестру без сети (имя, display-name, элементы;
+/// регистронезависимо). Детерминированный порядок по имени крейта.
+pub fn local_registry_matches(query: &str) -> Vec<CrateSearchResult> {
+    let query_lower = query.to_lowercase();
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    let mut matches: Vec<CrateSearchResult> = ComponentRegistry::builtin()
+        .all()
+        .iter()
+        .filter(|info| {
+            info.name.to_lowercase().contains(&query_lower)
+                || info.display_name.to_lowercase().contains(&query_lower)
+                || info
+                    .provides
+                    .elements
+                    .iter()
+                    .any(|e| e.to_lowercase().contains(&query_lower))
+        })
+        .map(|info| CrateSearchResult {
+            name: info.name.clone(),
+            version: info.latest_version.to_string(),
+            description: Some(info.display_name.clone()),
+            url: format!("https://crates.io/crates/{}", info.name),
+            downloads: 0,
+            owners: Vec::new(),
+        })
+        .collect();
+    matches.sort_by(|a, b| a.name.cmp(&b.name));
+    matches
 }
 
 /// Обрезает описание до 200 символов (Unicode-safe) с добавлением '…'.
@@ -636,5 +719,103 @@ mod tests {
         assert_eq!(stable[0].version, "0.24.0");
         let pre = remote.search_with_pre("foo", 10, true).expect("pre");
         assert_eq!(pre[0].version, "0.25.0-alpha.1");
+    }
+
+    // ─── S4: feature-подсказки и локальный реестр ─────────────────────────
+
+    #[test]
+    fn feature_hints_for_light_fw_ui() {
+        let hints = feature_hints_for("light-fw-ui");
+        assert_eq!(hints.len(), 3, "`default` не входит в подсказки: {hints:?}");
+        let by_feature: std::collections::BTreeMap<&str, Vec<String>> = hints
+            .iter()
+            .map(|h| (h.feature.as_str(), h.elements.clone()))
+            .collect();
+        assert_eq!(
+            by_feature.get("widget-list"),
+            Some(vec!["list".to_string()]).as_ref()
+        );
+        assert_eq!(
+            by_feature.get("widget-table"),
+            Some(vec!["table".to_string()]).as_ref()
+        );
+        assert_eq!(
+            by_feature.get("widget-progress"),
+            Some(vec!["progress".to_string()]).as_ref()
+        );
+        // Команда — точная строка `light add <crate> --features <feature>`.
+        for hint in &hints {
+            assert_eq!(
+                hint.command,
+                format!("light add light-fw-ui --features {}", hint.feature)
+            );
+        }
+    }
+
+    #[test]
+    fn feature_hints_for_unknown_crate_is_empty() {
+        assert!(feature_hints_for("light-fw-unknown").is_empty());
+    }
+
+    #[test]
+    fn render_feature_hints_joins_with_semicolon() {
+        let hints = feature_hints_for("light-fw-ui");
+        assert_eq!(
+            render_feature_hints(&hints),
+            "--features widget-list (list); --features widget-progress (progress); \
+             --features widget-table (table)"
+        );
+        assert_eq!(render_feature_hints(&[]), "");
+    }
+
+    #[test]
+    fn table_shows_features_column() {
+        let results = vec![result("light-fw-ui", Some("UI Widgets"))];
+        let table = render_table(&results);
+        assert!(table.contains("FEATURES"), "{table}");
+        // Первая подсказка видна полностью (до обрезки колонки).
+        assert!(table.contains("--features widget-list (list)"), "{table}");
+        assert!(table.contains("--features widget-progress"), "{table}");
+        // Существующие колонки на месте.
+        assert!(table.contains("NAME"), "{table}");
+        assert!(table.contains("VERSION"), "{table}");
+        assert!(table.contains("DESCRIPTION"), "{table}");
+        assert!(table.contains("URL"), "{table}");
+    }
+
+    #[test]
+    fn table_features_cell_empty_for_crate_not_in_registry() {
+        let results = vec![result("light-fw-unknown", Some("Unknown crate"))];
+        let table = render_table(&results);
+        assert!(table.contains("FEATURES"), "{table}");
+        assert!(!table.contains("--features"), "{table}");
+    }
+
+    #[test]
+    fn local_registry_matches_finds_light_fw_ui_by_element() {
+        let matches = local_registry_matches("list");
+        assert!(
+            matches.iter().any(|m| m.name == "light-fw-ui"),
+            "должен найтись light-fw-ui: {matches:?}"
+        );
+    }
+
+    #[test]
+    fn local_registry_matches_case_insensitive_and_sorted_by_name() {
+        let matches = local_registry_matches("FORM");
+        assert!(
+            matches.iter().any(|m| m.name == "light-fw-element-form"),
+            "должен найтись light-fw-element-form: {matches:?}"
+        );
+        // Детерминированный порядок по имени крейта.
+        let names: Vec<&str> = matches.iter().map(|m| m.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
+    fn local_registry_matches_empty_query_returns_empty() {
+        assert!(local_registry_matches("").is_empty());
     }
 }

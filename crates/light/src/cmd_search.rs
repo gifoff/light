@@ -2,10 +2,11 @@ use std::path::PathBuf;
 
 use dialoguer::Select;
 use light_fw_cli_core::fetch::{RegistryClient, RemoteRegistry};
-use light_fw_cli_core::search::{SearchOptions, SearchResult};
 use light_fw_cli_core::search::{
-    filter_by_prefix, is_already_installed, rank, truncate_description,
+    FeatureHint, feature_hints_for, filter_by_prefix, is_already_installed, rank,
+    render_feature_hints, truncate_description,
 };
+use light_fw_cli_core::search::{SearchOptions, SearchResult};
 use serde::Serialize;
 
 /// Аргументы команды `light search`.
@@ -55,6 +56,9 @@ struct JsonResult {
     downloads: u64,
     link: String,
     already_installed: bool,
+    /// Фиче-подсказки из встроенного реестра (пустой массив для
+    /// неизвестных крейтов). Аддитивно — существующие поля не меняются.
+    feature_hints: Vec<FeatureHint>,
 }
 
 /// Ищет компоненты Light в настраиваемом реестре.
@@ -151,6 +155,7 @@ fn print_json(
                 downloads: r.downloads,
                 link: r.link.clone(),
                 already_installed: r.already_installed,
+                feature_hints: feature_hints_for(&r.name),
             })
             .collect(),
     };
@@ -173,6 +178,11 @@ fn auto_select_official(
             println!("✓ Выбран {name} (официальный)", name = r.name);
             println!("  Версия: {}", r.version);
             println!("  Описание: {}", r.description);
+            // Фиче-подсказки из встроенного реестра (если есть).
+            let hints = feature_hints_for(&r.name);
+            if !hints.is_empty() {
+                println!("  features: {}", render_feature_hints(&hints));
+            }
 
             match validate_and_report(client, r, project_root) {
                 Ok(meta) => {
@@ -230,8 +240,16 @@ fn interactive_loop(
             } else {
                 ""
             };
+            let features_mark = {
+                let hints = feature_hints_for(&r.name);
+                if hints.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", render_feature_hints(&hints))
+                }
+            };
             lines.push(format!(
-                "{badge} {} v{}{err_mark}{installed_mark}",
+                "{badge} {} v{}{err_mark}{installed_mark}{features_mark}",
                 r.name, r.version
             ));
         }
@@ -288,6 +306,11 @@ fn interactive_loop(
                 }
                 if !meta.requires_components.is_empty() {
                     println!("  requires: {}", meta.requires_components.join(", "));
+                }
+                // Фиче-подсказки из встроенного реестра (если есть).
+                let hints = feature_hints_for(&chosen.name);
+                if !hints.is_empty() {
+                    println!("  features: {}", render_feature_hints(&hints));
                 }
                 println!("\nКомпонент готов к установке (Этап 2 — `light add`).");
                 return Ok(0);
@@ -407,6 +430,65 @@ mod tests {
             v["pre"],
             serde_json::json!(false),
             "JSON-поле `pre` должно быть false: {s}"
+        );
+    }
+
+    /// S4: JSON-вывод содержит аддитивное поле `feature_hints` (всегда
+    /// массив; для неизвестных крейтов пустой). Существующие поля не меняются.
+    #[test]
+    fn json_output_includes_feature_hints() {
+        let results = vec![JsonResult {
+            name: "light-fw-ui".to_string(),
+            version: "0.23.0".to_string(),
+            description: "UI Widgets".to_string(),
+            official: true,
+            downloads: 0,
+            link: "https://crates.io/crates/light-fw-ui".to_string(),
+            already_installed: false,
+            feature_hints: feature_hints_for("light-fw-ui"),
+        }];
+        let json_out = JsonOutput {
+            query: "ui".to_string(),
+            registry: "https://crates.io".to_string(),
+            pre: false,
+            results,
+        };
+        let s = serde_json::to_string(&json_out).expect("serialize");
+        let v: serde_json::Value = serde_json::from_str(&s).expect("parse");
+        let hints = v["results"][0]["feature_hints"].as_array().expect("array");
+        assert_eq!(hints.len(), 3, "три не-default фичи light-fw-ui");
+        // Порядок по имени фичи (BTreeMap).
+        assert_eq!(hints[0]["feature"], "widget-list");
+        assert_eq!(
+            hints[0]["command"],
+            "light add light-fw-ui --features widget-list"
+        );
+        // Существующие поля на месте.
+        assert_eq!(v["results"][0]["name"], "light-fw-ui");
+        assert_eq!(v["results"][0]["version"], "0.23.0");
+        assert_eq!(v["results"][0]["already_installed"], false);
+
+        // Неизвестный крейт — пустой массив.
+        let json_out = JsonOutput {
+            results: vec![JsonResult {
+                name: "light-fw-unknown".to_string(),
+                version: "0.1.0".to_string(),
+                description: "Unknown".to_string(),
+                official: false,
+                downloads: 0,
+                link: "https://crates.io/crates/light-fw-unknown".to_string(),
+                already_installed: false,
+                feature_hints: Vec::new(),
+            }],
+            ..json_out
+        };
+        let s = serde_json::to_string(&json_out).expect("serialize");
+        let v: serde_json::Value = serde_json::from_str(&s).expect("parse");
+        assert!(
+            v["results"][0]["feature_hints"]
+                .as_array()
+                .unwrap()
+                .is_empty()
         );
     }
 }
