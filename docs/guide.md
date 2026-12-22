@@ -380,6 +380,31 @@ light suggest # что стоит добавить
 предоставляет. Сопоставление «использование → компонент» строится по этому
 файлу; расширять набор можно, добавляя записи.
 
+Запись реестра может содержать карту `features` — какие Cargo-фичи крейта
+открывают его элементы:
+
+```toml
+[[components]]
+name = "light-fw-ui"
+kind = "widget"
+display-name = "UI Widgets"
+version = "0.23.0"
+core = "^0.23"
+elements = ["tooltip", "toast-container", "dialog", "progress", "table", "list"]
+features = { default = ["progress"], widget-progress = ["progress"], widget-table = ["table"], widget-list = ["list"] }
+```
+
+- Ключ `default` — элементы, доступные при включённых default-фичах зависимости
+  (у `light-fw-ui` по умолчанию включены `async-runtime` и `widget-progress`).
+- Элементы, не упомянутые в карте (`tooltip`, `toast-container`, `dialog`),
+  доступны всегда.
+- Пустая или отсутствующая карта (старые записи) — все элементы доступны всегда.
+
+CLI использует эту карту как единый источник: `light check` отличает
+выключенную фичу от неизвестного тега и подсказывает команду установки,
+`light add` автоматически добавляет нужные фичи по шаблонам, `light search`
+показывает колонку `FEATURES` (и поле `feature_hints` в JSON).
+
 ### Манифест компонента
 
 Компонент-крейт описывает себя стандартным `Cargo.toml` плюс секцией
@@ -445,12 +470,14 @@ Light doctor
 Ищет компоненты на crates.io через API. Показываются только крейты с префиксом
 `light-fw-` и крейты, в описании которых упоминается `light`. По умолчанию
 выбираются только стабильные версии; флаг `--pre` включает pre-release (в
-`--json`-выводе добавляется поле `"pre": bool`):
+`--json`-выводе добавляется поле `"pre": bool`). Колонка `FEATURES` показывает
+подсказки фич из встроенного реестра (у внешних крейтов она пустая); в
+`--json` то же доступно в аддитивном поле `results[].feature_hints`:
 
 ```
 $ light search datepicker
-NAME                           VERSION    DESCRIPTION                                                  URL
-light-fw-datepicker            0.1.0      Date picker for Light                                        https://crates.io/crates/light-fw-datepicker
+NAME                           VERSION    DESCRIPTION                                                  FEATURES                                                         URL
+light-fw-datepicker            0.1.0      Date picker for Light                                                                                                         https://crates.io/crates/light-fw-datepicker
 ```
 
 Если ничего не найдено, команда печатает
@@ -489,6 +516,22 @@ crates.io; его собственные фичи передаются флаг�
 $ light add light-fw-datepicker --features calendar,timezone --yes
 ✓ light-fw-datepicker добавлен (фича `datepicker`), сборка проверена
 ```
+
+Компонент из встроенного реестра с фиче-зависимыми элементами (например,
+`<list>` у `light-fw-ui`, фича `widget-list`) можно добавить с нужной фичей
+явно — или доверить выбор `light add`: если в шаблонах уже есть `<list>`,
+недостающая фича добавится к зависимости автоматически (`<progress>` входит в
+default-фичи и явной фичи не требует). `light check` подсказывает
+недостающую фичу, а для уже установленного крейта `light add` дописывает её в
+существующую зависимость:
+
+```bash
+light add light-fw-ui --features widget-list
+```
+
+Примечание: `<table>` — стандартный тег ядра, поэтому `light check`/`light dev`
+не требуют для него компонент (фича `widget-table` нужна самому виджету
+таблицы данных).
 
 Если новый компонент предоставляет тот же элемент (`provides.elements`), что
 и уже установленный, `light add` останавливается:
