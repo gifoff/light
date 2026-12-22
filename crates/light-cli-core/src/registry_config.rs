@@ -185,10 +185,11 @@ impl RegistryConfig {
         )
     }
 
-    /// Строит URL загрузки `.crate`: `<download_url>/<name>/<version>/download`.
+    /// Строит URL загрузки `.crate` для crates.io-совместимого static-зеркала:
+    /// `<download_url>/crates/<name>/<name>-<version>.crate`.
     pub fn download_url_for(&self, name: &str, version: &str) -> String {
         format!(
-            "{}/{name}/{version}/download",
+            "{}/crates/{name}/{name}-{version}.crate",
             self.download_url.trim_end_matches('/')
         )
     }
@@ -376,7 +377,7 @@ mod tests {
         let cfg = RegistryConfig::default_registry();
         assert_eq!(
             cfg.download_url_for("foo", "1.2.3"),
-            "https://static.crates.io/foo/1.2.3/download"
+            "https://static.crates.io/crates/foo/foo-1.2.3.crate"
         );
     }
 
@@ -404,7 +405,16 @@ mod tests {
         );
         assert_eq!(
             cfg.download_url_for("x", "1.0.0"),
-            "https://dl.local/x/1.0.0/download"
+            "https://dl.local/crates/x/x-1.0.0.crate"
+        );
+    }
+
+    #[test]
+    fn download_url_for_includes_pre_release_version() {
+        let cfg = RegistryConfig::default_registry();
+        assert_eq!(
+            cfg.download_url_for("foo", "1.2.3-alpha.1"),
+            "https://static.crates.io/crates/foo/foo-1.2.3-alpha.1.crate"
         );
     }
 
