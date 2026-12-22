@@ -580,21 +580,58 @@ mod tests {
     }
 
     #[test]
-    fn api_unreachable_falls_back_to_git_tags() {
+    fn api_unreachable_with_repo_tag_is_not_published() {
         let probe = MockProbe {
             outcome: ApiOutcome::Unavailable,
         };
         let mut tags = BTreeSet::new();
-        tags.insert("v0.2.0".to_string());
+        tags.insert("v0.24.0".to_string());
         let check = check_already_published(
             &probe,
             Some(&tags),
             "light-fw",
-            &semver::Version::new(0, 2, 0),
+            &semver::Version::new(0, 24, 0),
         );
-        assert!(check.published);
+        assert!(!check.published);
+        assert_eq!(check.warnings.len(), 1);
         assert!(
-            check.warnings[0].contains("falling back to git tags"),
+            check.warnings[0].contains("crates.io API недоступен"),
+            "{:?}",
+            check.warnings
+        );
+        assert!(
+            check.warnings[0].contains("v0.24.0"),
+            "{:?}",
+            check.warnings
+        );
+        assert!(
+            check.warnings[0].contains("не подтверждает публикацию"),
+            "{:?}",
+            check.warnings
+        );
+    }
+
+    #[test]
+    fn api_unreachable_without_tag_is_not_published() {
+        let probe = MockProbe {
+            outcome: ApiOutcome::Unavailable,
+        };
+        let tags = BTreeSet::new();
+        let check = check_already_published(
+            &probe,
+            Some(&tags),
+            "light-fw",
+            &semver::Version::new(0, 24, 0),
+        );
+        assert!(!check.published);
+        assert_eq!(check.warnings.len(), 1);
+        assert!(
+            check.warnings[0].contains("crates.io API недоступен"),
+            "{:?}",
+            check.warnings
+        );
+        assert!(
+            check.warnings[0].contains("не подтверждают публикацию"),
             "{:?}",
             check.warnings
         );
