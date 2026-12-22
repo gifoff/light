@@ -231,10 +231,12 @@ cargo test --workspace --all-features -j 2 --no-fail-fast
 
 ## CI (.github/workflows/ci.yml)
 
-15 джобов: `fmt` (Linux), `docs` (`mdbook build`), `clippy` (3 OS), `test` (3 OS,
+21 job: `fmt` (Linux), `docs` (`mdbook build`), `clippy` (3 OS), `test` (3 OS,
 + `cargo bench --no-run`), `build-default` (Windows, примеры без
 `--all-features`), `features` (Linux, 6 вариантов
-`cargo test -p light-fw --no-default-features --features "…"`).
+`cargo test -p light-fw --no-default-features --features "…"`), `cross-check`
+(6 строк матрицы: Linux/Windows/macOS compile-check и cross-clippy unix-кода
+с Windows; `fail-fast: false`, `max-parallel: 1`).
 
 Обязательные правила:
 
@@ -296,7 +298,10 @@ git -c "credential.helper=" push "https://x:$token@github.com/gifoff/light.git" 
 Токен никогда не выводить в лог (маскировать `[regex]::Replace(...)`).
 
 **Ветки.** Минорная версия — ветка `release/X.Y.0` от `master` с зелёным CI.
-Мерж — только после всех этапов версии, CI 15/15, docs + CHANGELOG + bump.
+Мерж — только после всех этапов версии, CI 21/21, docs + CHANGELOG + bump.
+Исключение — инфраструктурная отмена job’а GitHub-раннером (например, macOS
+capacity constraints): решение о пропуске принимает пользователь, причина
+фиксируется в PR/issue.
 Крупные подзадачи — `feat/X.Y.0-<тема>` от release-ветки (мерж в release, не в
 master). CI `ci.yml` запускается для PR в `master` и в `release/**` (а также
 push в `master`). Draft PR `release/X.Y.0 → master` создаётся в первый день

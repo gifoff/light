@@ -1,5 +1,23 @@
 # Известные проблемы с тестами
 
+## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
+
+- **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает
+  строку `windows-latest → x86_64-unknown-linux-gnu` для
+  `cargo clippy -p light-fw-cli-core -p light-gui --all-targets --target
+  x86_64-unknown-linux-gnu -- -D warnings`; локально на Windows его по-прежнему
+  нужно прогонять перед push для правок `#[cfg(unix)]`-кода.
+- **macOS capacity constraints.** GitHub периодически отменяет job’ы
+  `macos-latest` до старта («The job was not acquired by Runner of type hosted
+  even after multiple attempts», notice про capacity constraints). Это
+  инфраструктура, а не код: смотрите аннотации job’а и перезапускайте
+  `gh run rerun <id> --failed`; `cross-check` идёт с `max-parallel: 1`, чтобы
+  не занимать несколько macOS-раннеров одновременно.
+- **`bump-version` и semver 0.x.** Перед релизом проверяйте функциональные
+  `^0.23`/`0.23.0` ссылки (metadata `core`, фабрики, `registry.toml`, шаблоны
+  документации, фикстуры); ручные/генерируемые фабрики в `light-fw-ui` и
+  `light-fw-icons` обновляются вместе с версией ядра.
+
 ## 0.23.0 (2026-12-17): уроки релиза — bump-version, фикстуры версий, EOL
 
 - **`scripts/bump-version.{ps1,sh}`: список `known` обновлён до 18 крейтов**

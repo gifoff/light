@@ -240,7 +240,10 @@ vdom-матчере (T17), горизонтальная прокрутка та�
   static-фолбэк.
 - **Quick wins (перенесены из 0.22.0/0.23.0)**: `--pre` для `search`/`add`,
   настоящий semver в vdom-матчере (T17).
-- **Кросс-компиляция**: CI-матрицы для сборки под Linux/Windows/macOS из любой ОС.
+- **Кросс-компиляция ✅ (S5, 0.24.0)**: job `cross-check` — CI-матрица
+  compile-check под Linux (gnu/musl/aarch64), macOS (arm64/x86_64) и cross-clippy
+  unix-кода с Windows (`light-fw-cli-core`, `light-gui`); `fail-fast: false`,
+  `max-parallel: 1` (macOS capacity).
 - **Каталог компонентов**: развитие `light search` и `light check`.
 - **Фиче-зависимые подсказки реестра ✅ (S4, 0.24.0)**: в записи
   `registry.toml` добавлено поле `features` (карта «Cargo-фича → элементы»,

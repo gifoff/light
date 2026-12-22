@@ -2,6 +2,105 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.24.0] - 2026-12-22
+
+### Added
+
+- **Статические выражения в шаблонах (0.24.0, S1)**: в интерполяциях
+  `{{ … }}`, условиях `v-if`/`v-else-if` и динамических атрибутах `:attr`
+  (включая атрибуты кастомных элементов) поддерживаются литералы, пути и
+  цепочки полей, `!`/`-`, арифметика, сравнения, `&&`/`||`, скобки, вызовы
+  методов (`quantity(count)` → `self.quantity(...)`) и ленивый тернарник
+  `a ? b : c` (только верхний уровень). `null`: в тексте — пустая строка,
+  в `:attr` — атрибут не задаётся, в `v-if`/`v-else-if` и ветках тернарника —
+  ошибка компиляции. В `runtime-templates` шаблон с выражениями откатывается
+  на статическое дерево.
+- **Runtime-интерпретатор выражений (0.24.0, S2)**: в `runtime-templates`
+  выражения `{{ … }}`, `v-if`/`v-else-if` и `:attr` кастомных элементов
+  вычисляются на лету: литералы (`null`/`true`/`false`, числа, строки),
+  пути, арифметика (checked, деление на ноль — ошибка), сравнения, `!`/`-`,
+  `&&`/`||` с short-circuit, скобки, тернарник. Ошибка оценки или вызов
+  метода → `warn!` и откат на статическое дерево; `null` в `v-if` — откат,
+  в `:attr` — атрибут отбрасывается.
+- **T17 — настоящий semver и `--pre` (0.24.0, S3)**: проверка совместимости
+  ядра переведена на `semver::VersionReq`/`semver::Version` (настоящая
+  caret-семантика `^0.23` = `>=0.23.0,<0.24.0`); `#[component]` генерирует
+  требование `^<версия light-fw-macros>`; `registry.toml`, фабрики и тестовые
+  фикстуры обновляются по версии пакета. У `light search` и `light add`
+  появился флаг `--pre` (по умолчанию только stable; явный `--version` имеет
+  приоритет; yanked-версии исключаются); в JSON `light search` добавлено поле
+  `"pre": bool`.
+- **Feature-aware реестр и CLI (0.24.0, S4)**: в записях `registry.toml`
+  добавлена карта `features` («Cargo-фича → элементы», ключ `default` —
+  элементы при включённых default-фичах).
+  - `light check`: элемент, выключенный фичами зависимости (`<list>` без
+    `widget-list`, `<progress>` при `default-features = false`), попадает в
+    `available` с подсказкой `light add <crate> --features <feature>`, а не в
+    `unknown`; в JSON `available[]` добавлены `feature` и `command`.
+  - `light add`: автоматически добавляет недостающие фичи крейта по
+    использованным в шаблонах тегам (`<list>` → `widget-list`), сохраняет
+    явные `--features`; для уже установленного компонента дописывает
+    недостающие фичи в существующую зависимость (без перезаписи `light.lock`).
+  - `light search`: колонка `FEATURES` с подсказками из встроенного реестра;
+    в JSON `results[]` добавлено `feature_hints: [{feature, elements, command}]`.
+- **Кросс-компиляционная CI-матрица (0.24.0, S5)**: job `cross-check`
+  (`fail-fast: false`, `max-parallel: 1`) проверяет compile-check под
+  `ubuntu-latest` (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`,
+  `aarch64-unknown-linux-gnu`), `macos-latest` (`aarch64-apple-darwin`,
+  `x86_64-apple-darwin`), а также cross-clippy `light-fw-cli-core` и
+  `light-gui` под Linux с `windows-latest`.
+
+### Changed
+
+- `light check` больше не требует компонент для стандартных тегов ядра
+  (`<table>`, `<dialog>` и др.) после синхронизации `registry.toml` с
+  `light-fw-ui`.
+- `light add` для уже установленного компонента с недостающей фичей обновляет
+  `Cargo.toml` (строковая/табличная/`workspace`/`path`/`optional` формы
+  сохраняются) и проверяет сборку через `cargo check`; `--dry-run` диск не
+  меняет.
+- `light search` без `--pre` показывает только stable-версии; с `--pre` —
+  также pre-release.
+- `#[component]` и тестовые фабрики сверяют требование ядра с версией
+  пакета, а не с захардкоженным `^0.23`.
+
+### Fixed
+
+- `dispatch_vmodel` в `light-fw-macros` генерирует обращения к
+  `NodeKind::Checkbox`/`Radio`/`Select` только при включённых
+  соответствующих фичах — `example-data-table` снова собирается на
+  `release/0.24.0` без `--all-features`.
+- Runtime-шаблоны с выражениями в `v-if` и динамических атрибутах больше не
+  теряют значения: выражения вычисляются интерпретатором, при ошибке —
+  статический фолбэк.
+- `resolve::needed_components` пропускает стандартные теги до поиска в
+  реестре: `<table>`/`<dialog>` не требуют `light-fw-ui`; `<list>` требует.
+
+### Breaking
+
+- `light_fw_cli_core::registry::ComponentInfo` получил публичное поле
+  `features: BTreeMap<String, Vec<String>>` — конструирование структуры
+  литералом требует нового поля (чтение реестра через `ComponentRegistry`
+  не ломается; у старых реестров без `features` карта пустая).
+- В JSON `light search`/`light check` изменения только аддитивные; текстовый
+  вывод `light check` для элементов с фичами дополнен подсказкой.
+
+### Ограничения
+
+- **Данные (`<table>`/`<list>`, v1):** ячейки таблиц и элементы списков —
+  только текст (`Vec<String>`); `source` уникален в пределах UI-потока;
+  при смене фильтра скролл клампится, а не сбрасывается в начало; фичи
+  `widget-table`/`widget-list` не входят в default-набор `light-fw-ui`.
+- **UI/CLI (с 0.22.0):** `select` нельзя переключить через DevTools;
+  `aria-label` на кастомных элементах теряется;
+  `<tooltip>`/`<dialog>`/`<progress>`/`<toast-container>` игнорируют
+  `pointer-events`; `<progress>` игнорирует `width`; невалидные `size`/`color`
+  у `<icon>` молча игнорируются.
+- **Кросс-компиляция (0.24.0, S5):** только compile-check под неродные triple’ы,
+  без линковки/запуска бинарников; Windows-строка матрицы проверяет
+  `light-fw-cli-core` и `light-gui` (полный workspace check на Windows-хосте
+  требует `x86_64-linux-gnu-gcc` для C-кода `ring`).
+
 ## [0.23.0] - 2026-12-17
 
 ### Added
