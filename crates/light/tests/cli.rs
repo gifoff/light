@@ -167,6 +167,63 @@ fn check_json_reports_missing() {
     );
 }
 
+// S4 (issue #11): `<list>` — элемент `light-fw-ui`, выключенный фичей
+// (`default-features = false`, `features = []`). В песочнице и в CI
+// `cargo metadata` для фикстуры возвращает пустой installed-список, поэтому
+// `<list>` в обоих случаях классифицируется как available с фиче-подсказкой
+// (а не unknown) — поведение детерминировано.
+#[test]
+fn check_list_with_disabled_feature_is_available() {
+    light()
+        .arg("check")
+        .arg(fixture("list-project"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "light add light-fw-ui --features widget-list",
+        ));
+}
+
+#[test]
+fn check_list_with_disabled_feature_strict_fails() {
+    light()
+        .arg("check")
+        .arg("--strict")
+        .arg(fixture("list-project"))
+        .assert()
+        .failure()
+        .code(1);
+}
+
+#[test]
+fn check_json_list_has_feature_and_command() {
+    let output = light()
+        .arg("check")
+        .arg("--format")
+        .arg("json")
+        .arg(fixture("list-project"))
+        .output()
+        .expect("run light");
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid json");
+    let available = json["available"].as_array().expect("available array");
+    assert!(
+        available.iter().any(|v| v["tag"] == "list"),
+        "ожидался list в available: {json}"
+    );
+    assert!(
+        available
+            .iter()
+            .any(|v| v["tag"] == "list" && v["feature"] == "widget-list"),
+        "ожидалась feature widget-list: {json}"
+    );
+    assert!(
+        available.iter().any(|v| v["tag"] == "list"
+            && v["command"] == "light add light-fw-ui --features widget-list"),
+        "ожидалась command: {json}"
+    );
+}
+
 #[test]
 fn doctor_reports_healthy_project() {
     light()

@@ -1,0 +1,10 @@
+[package]
+name = "list-project"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+light = "0.1"
+light-fw-ui = { version = "0.23.0", default-features = false, features = [] }

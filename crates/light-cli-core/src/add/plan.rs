@@ -1,14 +1,19 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::helpers::{choose_feature, is_core_name, split_requirement};
 use super::types::{AddOptions, AddPlan, RequiredComponent};
+use crate::check::helpers::is_standard_tag;
+use crate::check::run::scan_used_tags;
 use crate::edit;
 use crate::error::{Error, Result};
 use crate::fetch::{Catalog, DependencyEntry, ResolvedComponent, SourceKind};
 use crate::manifest::{
-    collect_dependency_details, has_package_section, read_cargo_toml, resolve_dependency_version,
+    DependencyFeatures, collect_dependency_details, has_package_section, read_cargo_toml,
+    resolve_dependency_features, resolve_dependency_version,
 };
 use crate::metadata::load_installed;
+use crate::registry::ComponentInfo;
 
 /// Строит план добавления компонента `name` в проект `project_root`.
 pub fn plan_add(project_root: &Path, name: &str, opts: &AddOptions) -> Result<AddPlan> {
@@ -60,6 +65,69 @@ pub(crate) fn check_tag_conflict(
         }
     }
     Ok(priorities)
+}
+
+/// Авто-фичи: фичи, нужные, чтобы включить все использованные в шаблонах
+/// (ненормальные) элементы компонента, которые выключены в текущем состоянии
+/// зависимости (`state`). Возвращает отсортированный (алфавитный) список.
+///
+/// Стандартные теги пропускаются: они поддерживаются ядром как обычный HTML
+/// и не должны требовать фич (согласовано с `check`/`resolve`).
+fn auto_features_for_component(
+    info: &ComponentInfo,
+    used_tags: &BTreeMap<String, usize>,
+    state: &DependencyFeatures,
+) -> Vec<String> {
+    let mut features: BTreeSet<String> = BTreeSet::new();
+    for tag in used_tags.keys() {
+        if is_standard_tag(tag) {
+            continue;
+        }
+        if !info.provides.elements.iter().any(|e| e.as_str() == tag) {
+            continue;
+        }
+        if !info.is_element_enabled(tag, state.default_features, &state.features)
+            && let Some(feature) = info.feature_for_element(tag)
+        {
+            features.insert(feature.to_string());
+        }
+    }
+    features.into_iter().collect()
+}
+
+/// Фича уже активна в зависимости: явно указана в `state.features` либо все
+/// её элементы покрываются `features["default"]` при включённых default-фичах.
+/// Фича без записи в реестре (например, `async-runtime`) считается неактивной,
+/// чтобы явные `--features` пользователя не терялись.
+fn is_feature_active(info: &ComponentInfo, feature: &str, state: &DependencyFeatures) -> bool {
+    if state.features.iter().any(|f| f == feature) {
+        return true;
+    }
+    if !state.default_features {
+        return false;
+    }
+    let Some(elements) = info.features.get(feature) else {
+        return false;
+    };
+    let Some(default_elements) = info.features.get("default") else {
+        return false;
+    };
+    !elements.is_empty()
+        && elements
+            .iter()
+            .all(|el| default_elements.iter().any(|d| d == el))
+}
+
+/// Итоговый список фич крейта для плана: явные `opts.features` в порядке CLI,
+/// затем авто-фичи в алфавитном порядке, дубликаты удалены.
+fn merge_features(explicit: &[String], auto: &[String]) -> Vec<String> {
+    let mut out = explicit.to_vec();
+    for f in auto {
+        if !out.contains(f) {
+            out.push(f.clone());
+        }
+    }
+    out
 }
 
 /// Строит план с явно заданным каталогом (подменяемый crates.io для тестов).
@@ -175,11 +243,28 @@ pub fn plan_add_with_catalog(
         });
     }
 
+    // Авто-фичи: у нового компонента default-фичи считаются включёнными
+    // (`light add` не выключает default-фичи крейта), явные `--features` —
+    // уже включёнными.
+    let used_tags = scan_used_tags(project_root)?;
+    let crate_features = match catalog.registry().by_name(name) {
+        Some(info) => {
+            let state = DependencyFeatures {
+                default_features: true,
+                features: opts.features.clone(),
+            };
+            merge_features(
+                &opts.features,
+                &auto_features_for_component(info, &used_tags, &state),
+            )
+        }
+        None => opts.features.clone(),
+    };
     let light_features = component.light_features.clone();
     Ok(AddPlan {
         component,
         dependency,
-        crate_features: opts.features.clone(),
+        crate_features,
         light_features,
         feature,
         creates_feature,
@@ -234,11 +319,30 @@ fn already_installed_plan(
         Some(feature) => feature.clone(),
         None => choose_feature(text, name)?,
     };
+    // Авто-фичи для уже установленного компонента: состояние берётся из
+    // манифеста (`resolve_dependency_features`); при отсутствии/ошибке
+    // авто-фичи не добавляются (консервативно, без ложных изменений).
+    // Фичи, уже активные в зависимости, исключаются; если ничего не
+    // осталось — план остаётся идемпотентным (без изменений).
+    let used_tags = scan_used_tags(project_root)?;
+    let crate_features = match resolve_dependency_features(project_root, name)? {
+        Some(state) => match info {
+            Some(info) => merge_features(
+                &opts.features,
+                &auto_features_for_component(info, &used_tags, &state),
+            )
+            .into_iter()
+            .filter(|f| !is_feature_active(info, f, &state))
+            .collect(),
+            None => opts.features.clone(),
+        },
+        None => opts.features.clone(),
+    };
     Ok(AddPlan {
         component,
         dependency: DependencyEntry::Version(version.to_string()),
         feature,
-        crate_features: opts.features.clone(),
+        crate_features,
         light_features: info.map(|i| i.light_features.clone()).unwrap_or_default(),
         creates_feature: false,
         already_installed: true,

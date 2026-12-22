@@ -55,7 +55,13 @@ kind = "widget"
 display-name = "UI Widgets"
 version = "0.23.0"
 core = "^0.23"
-elements = ["tooltip", "toast-container", "dialog", "progress"]
+elements = ["tooltip", "toast-container", "dialog", "progress", "table", "list"]
+# Фичи крейта → элементы, которые они открывают (см. `[features]` в
+# `crates/light-fw-ui/Cargo.toml`). Ключ `default` — элементы, доступные при
+# включённых default-фичах (`default = ["async-runtime", "widget-progress"]` →
+# `["progress"]`; `async-runtime` гейтит код, но не элементы). Элементы,
+# не упомянутые ниже (`tooltip`/`toast-container`/`dialog`), доступны всегда.
+features = { default = ["progress"], widget-progress = ["progress"], widget-table = ["table"], widget-list = ["list"] }
 
 # 0.22.0: иконки. Отдельный крейт-плагин (как light-fw-ui); ядро про иконки
 # не знает, шрифт подключается generic-хуком EXTRA_FONTS.

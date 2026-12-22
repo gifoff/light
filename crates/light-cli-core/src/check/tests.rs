@@ -432,4 +432,208 @@ mod tests {
         assert!(report.conflicts.is_empty());
         assert!(!report.has_problems());
     }
+
+    // Регрессия S4 (issue #11): `<list>` присутствует во встроенном реестре
+    // (`light-fw-ui`, фича `widget-list`), поэтому без установленного компонента
+    // обязан классифицироваться как `available`, а не `unknown`. До появления
+    // `list` в реестре этот тест падал: тег попадал в `unknown`.
+    #[test]
+    fn list_tag_available_when_no_component() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("list".to_string(), 1);
+        let installed: Vec<ComponentInfo> = Vec::new();
+        let report = compare_tags(&used, &installed);
+        assert!(
+            !report.unknown.contains(&"list".to_string()),
+            "<list> должен быть available, а не unknown: {report:?}"
+        );
+        assert!(
+            report.available.iter().any(|a| a.tag == "list"),
+            "<list> должен быть в available: {report:?}"
+        );
+    }
+
+    // ─── S4 (issue #11): feature-aware классификация ───────────────────────
+
+    /// Карта фич для `light-fw-ui` (как в registry.toml).
+    fn ui_dependency_features(
+        default_features: bool,
+        features: &[&str],
+    ) -> BTreeMap<String, crate::manifest::DependencyFeatures> {
+        let mut map = BTreeMap::new();
+        map.insert(
+            "light-fw-ui".to_string(),
+            crate::manifest::DependencyFeatures {
+                features: features.iter().map(|s| s.to_string()).collect(),
+                default_features,
+            },
+        );
+        map
+    }
+
+    /// `light-fw-ui` установлен, но `widget-list` выключена → `<list>` не
+    /// считается установленным: `available` (с подсказкой), не `unknown`.
+    #[test]
+    fn check_compare_list_with_disabled_feature_is_available() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("list".to_string(), 1);
+        let installed = vec![component_info(
+            "light-fw-ui",
+            "0.23.0",
+            &["list", "dialog", "progress"],
+        )];
+        let dep_features = ui_dependency_features(true, &[]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(
+            report.available.iter().any(|a| a.tag == "list"),
+            "<list> должен быть available: {report:?}"
+        );
+        assert!(report.unknown.is_empty(), "{report:?}");
+        assert!(report.has_problems(), "--strict должен падать");
+    }
+
+    /// `light-fw-ui` установлен и `widget-list` включена → `<list>` установлен.
+    #[test]
+    fn check_compare_list_with_enabled_feature_is_installed() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("list".to_string(), 1);
+        let installed = vec![component_info(
+            "light-fw-ui",
+            "0.23.0",
+            &["list", "dialog", "progress"],
+        )];
+        let dep_features = ui_dependency_features(true, &["widget-list"]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(report.available.is_empty(), "{report:?}");
+        assert!(report.unknown.is_empty(), "{report:?}");
+        assert!(!report.has_problems());
+    }
+
+    /// `default-features = false` + `<progress>` без `widget-progress` →
+    /// available; с фичей → установлен.
+    #[test]
+    fn check_compare_progress_with_default_features_false() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("progress".to_string(), 1);
+        let installed = vec![component_info(
+            "light-fw-ui",
+            "0.23.0",
+            &["progress", "dialog"],
+        )];
+        // Без default-фич и без widget-progress → progress не установлен.
+        let dep_features = ui_dependency_features(false, &[]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(
+            report.available.iter().any(|a| a.tag == "progress"),
+            "<progress> должен быть available: {report:?}"
+        );
+        assert!(report.unknown.is_empty(), "{report:?}");
+        // С явной фичей widget-progress → установлен.
+        let dep_features = ui_dependency_features(false, &["widget-progress"]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(report.available.is_empty(), "{report:?}");
+        assert!(!report.has_problems());
+    }
+
+    /// Default-фичи включены, `progress` входит в `features["default"]` →
+    /// установлен без явной фичи.
+    #[test]
+    fn check_compare_progress_with_default_features_is_installed() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("progress".to_string(), 1);
+        let installed = vec![component_info(
+            "light-fw-ui",
+            "0.23.0",
+            &["progress", "dialog"],
+        )];
+        let dep_features = ui_dependency_features(true, &[]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(report.available.is_empty(), "{report:?}");
+        assert!(report.unknown.is_empty(), "{report:?}");
+        assert!(!report.has_problems());
+    }
+
+    /// `<table>` — стандартный тег: при установленном `light-fw-ui` без
+    /// `widget-table` он не попадает ни в available, ни в unknown (ядро
+    /// поддерживает таблицу).
+    #[test]
+    fn check_compare_table_standard_not_available_or_unknown() {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        used.insert("table".to_string(), 1);
+        let installed = vec![component_info(
+            "light-fw-ui",
+            "0.23.0",
+            &["table", "list", "dialog"],
+        )];
+        let dep_features = ui_dependency_features(true, &[]);
+        let report = compare_tags_with_features(&used, &installed, &dep_features);
+        assert!(report.available.is_empty(), "{report:?}");
+        assert!(report.unknown.is_empty(), "{report:?}");
+    }
+
+    /// JSON: доступный `<list>` несёт аддитивные поля `feature`/`command`.
+    #[test]
+    fn check_report_to_json_available_has_feature_and_command() {
+        let report = CheckReport {
+            installed: Vec::new(),
+            available: vec![AvailableComponent {
+                tag: "list".into(),
+                crate_name: "light-fw-ui".into(),
+                requirement: "light-fw-ui ^0.23".into(),
+            }],
+            unknown: Vec::new(),
+            unused: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        let json = report.to_json();
+        assert_eq!(json["available"][0]["tag"], "list");
+        assert_eq!(json["available"][0]["crate_name"], "light-fw-ui");
+        assert_eq!(json["available"][0]["requirement"], "light-fw-ui ^0.23");
+        assert_eq!(json["available"][0]["feature"], "widget-list");
+        assert_eq!(
+            json["available"][0]["command"],
+            "light add light-fw-ui --features widget-list"
+        );
+    }
+
+    /// JSON: элемент без фичи (`dialog`) → `feature`/`command` равны null.
+    #[test]
+    fn check_report_to_json_available_feature_null_when_not_gated() {
+        let report = CheckReport {
+            installed: Vec::new(),
+            available: vec![AvailableComponent {
+                tag: "dialog".into(),
+                crate_name: "light-fw-ui".into(),
+                requirement: "light-fw-ui ^0.23".into(),
+            }],
+            unknown: Vec::new(),
+            unused: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        let json = report.to_json();
+        assert_eq!(json["available"][0]["feature"], serde_json::json!(null));
+        assert_eq!(json["available"][0]["command"], serde_json::json!(null));
+    }
+
+    /// Текст: подсказка по `<list>` содержит фичу и команду установки.
+    #[test]
+    fn check_report_to_text_available_has_feature_hint() {
+        let report = CheckReport {
+            installed: Vec::new(),
+            available: vec![AvailableComponent {
+                tag: "list".into(),
+                crate_name: "light-fw-ui".into(),
+                requirement: "light-fw-ui ^0.23".into(),
+            }],
+            unknown: Vec::new(),
+            unused: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        let text = report.to_text();
+        assert!(
+            text.contains("light add light-fw-ui --features widget-list"),
+            "{text}"
+        );
+        assert!(text.contains("widget-list"), "{text}");
+    }
 }

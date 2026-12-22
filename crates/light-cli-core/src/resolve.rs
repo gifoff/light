@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::check::helpers::is_standard_tag;
 use crate::registry::ComponentRegistry;
 use crate::scan::ScanResult;
 
@@ -20,6 +21,12 @@ pub fn needed_components(
 ) -> Vec<RequiredComponent> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for tag in scan.tags.keys() {
+        // Стандартные теги — ядро, компоненты не требуют (иначе после
+        // синхронизации реестра `<table>`/`<dialog>` ложно требовали бы
+        // `light-fw-ui`).
+        if is_standard_tag(tag) {
+            continue;
+        }
         if let Some(component) = registry.component_for_element(tag) {
             names.insert(component.name.clone());
         }
@@ -90,5 +97,29 @@ mod tests {
         let scan = scan_with(&["checkbox", "radio"], &["required"]);
         let needed = needed_components(&scan, &registry);
         assert_eq!(needed.len(), 2, "form + validation, без дублей");
+    }
+
+    /// Регрессия S4 (issue #11): после синхронизации `light-fw-ui` в
+    /// реестре (`table`/`list` в `elements`) стандартные теги `<table>` и
+    /// `<dialog>` не должны требовать компонент, а `<list>` — должен
+    /// требовать `light-fw-ui`.
+    #[test]
+    fn standard_tags_do_not_require_components_but_list_does() {
+        let registry = ComponentRegistry::builtin();
+        let scan = scan_with(&["table", "dialog"], &[]);
+        let needed = needed_components(&scan, &registry);
+        assert!(
+            needed.is_empty(),
+            "standard tags не должны требовать компонент: {needed:?}"
+        );
+
+        let scan = scan_with(&["list"], &[]);
+        let needed = needed_components(&scan, &registry);
+        assert_eq!(
+            needed.len(),
+            1,
+            "<list> требует light-fw-ui (фича widget-list): {needed:?}"
+        );
+        assert_eq!(needed[0].name, "light-fw-ui");
     }
 }

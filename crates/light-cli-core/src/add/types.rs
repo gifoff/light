@@ -111,6 +111,12 @@ impl AddPlan {
         out.push_str(&format!("  версия:      {}\n", self.component.version));
         if self.already_installed {
             out.push_str("  статус:      уже установлен\n");
+            if !self.crate_features.is_empty() {
+                out.push_str(&format!(
+                    "  добавить фичи: {}\n",
+                    self.crate_features.join(", ")
+                ));
+            }
             return out;
         }
         out.push_str(&format!(
