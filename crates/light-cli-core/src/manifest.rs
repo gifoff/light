@@ -628,7 +628,7 @@ mod tests {
                 edition = "2021"
 
                 [dependencies]
-                light-fw-ui = "0.23"
+                light-fw-ui = "0.24"
             "#,
         );
         assert_eq!(
@@ -652,7 +652,7 @@ mod tests {
                 edition = "2021"
 
                 [dependencies]
-                light-fw-ui = { version = "0.23", default-features = false, features = ["widget-list"] }
+                light-fw-ui = { version = "0.24", default-features = false, features = ["widget-list"] }
             "#,
         );
         assert_eq!(
@@ -682,7 +682,7 @@ mod tests {
                 light-fw-ui = { workspace = true, features = ["widget-list"] }
 
                 [workspace.dependencies]
-                light-fw-ui = { version = "0.23", default-features = false, features = ["widget-table"] }
+                light-fw-ui = { version = "0.24", default-features = false, features = ["widget-table"] }
             "#,
         );
         assert_eq!(
@@ -705,7 +705,7 @@ mod tests {
                 edition = "2021"
 
                 [dependencies]
-                light-fw-ui = "0.23"
+                light-fw-ui = "0.24"
             "#,
         );
         assert_eq!(

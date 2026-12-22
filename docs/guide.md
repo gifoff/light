@@ -55,7 +55,7 @@ Light строится на нескольких принципах:
 
 ```toml
 [dependencies]
-light-fw = "0.23"
+light-fw = "0.24"
 
 [features]
 # Включает поддержку hot-reload и DevTools
@@ -164,7 +164,7 @@ Light собран по принципу «платите только за то
 интеграция доступности:
 
 ```toml
-light-fw = "0.23" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
+light-fw = "0.24" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
 ```
 
 Для показа через `wgpu` включите `wgpu-backend`. Если включены обе фичи,
@@ -262,7 +262,7 @@ light-fw = "0.23" # default = ["elements-basic", "window", "softbuffer-backend",
 Минимальная сборка — только базовые элементы без окна:
 
 ```toml
-light-fw = { version = "0.23", default-features = false, features = ["elements-basic"] }
+light-fw = { version = "0.24", default-features = false, features = ["elements-basic"] }
 ```
 
 Если шаблон использует элемент, для которого фича не включена, компилятор сообщит об ошибке и подскажет, какую фичу добавить. Пользовательскую валидацию включает `validation`; ограничения размера — `min-max-size`.
@@ -350,16 +350,16 @@ light suggest # что стоит добавить
 
 ```
 🟢 Установлено:
-  - light-fw-element-form 0.23.0 (elements: select, checkbox, radio, option)
+  - light-fw-element-form 0.24.0 (elements: select, checkbox, radio, option)
 
 🟡 Доступно (установить):
-  - datepicker → light-widget-datepicker ^0.23
+  - datepicker → light-widget-datepicker ^0.24
 
 🔴 Неизвестно (нужен плагин или кастомный элемент):
   - my-custom-tag
 
 🗑 Не используется (можно убрать из Cargo.toml):
-  - light-fw-behavior-validation 0.23.0
+  - light-fw-behavior-validation 0.24.0
 
 ⚠️ Конфликты:
   - datepicker: light-widget-datepicker, light-fw-datepicker
@@ -388,8 +388,8 @@ light suggest # что стоит добавить
 name = "light-fw-ui"
 kind = "widget"
 display-name = "UI Widgets"
-version = "0.23.0"
-core = "^0.23"
+version = "0.24.0"
+core = "^0.24"
 elements = ["tooltip", "toast-container", "dialog", "progress", "table", "list"]
 features = { default = ["progress"], widget-progress = ["progress"], widget-table = ["table"], widget-list = ["list"] }
 ```
@@ -462,7 +462,7 @@ Light doctor
   ⚠ light.lock отсутствует (воспроизводимость не гарантирована)
 
 Компоненты (1):
-  ✓ light-fw-element-form 0.23.0 (совместим)
+  ✓ light-fw-element-form 0.24.0 (совместим)
 ```
 
 ### `light search <запрос>`
@@ -650,7 +650,7 @@ light add light-fw-ui --features widget-list
 Для `<image>` включите фичу `image-support`:
 
 ```toml
-light-fw = { version = "0.23", features = ["image-support"] }
+light-fw = { version = "0.24", features = ["image-support"] }
 ```
 
 ```html
@@ -684,7 +684,7 @@ fn load_avatar(path: &Path) -> light_fw::Result<ImageData> {
 диалог доступен с фичей `file-dialog`:
 
 ```toml
-light-fw = { version = "0.23", features = ["image-support", "file-dialog"] }
+light-fw = { version = "0.24", features = ["image-support", "file-dialog"] }
 ```
 
 ```rust
@@ -1074,7 +1074,7 @@ generic-аргументы в пути, turbofish (`foo::<i32>()`), qself (`<i32
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.23" }
+light-fw-ui = { version = "0.24" }
 ```
 
 В `main.rs` (обязательно, иначе линкер вырежет registration из `distributed_slice`):
@@ -1126,7 +1126,7 @@ elements = ["progress"]
 
 ### Ограничения
 
-- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.24", default-features = false, features = ["async-runtime"] }`.
 
 ## Таблица и список
 
@@ -1138,8 +1138,8 @@ elements = ["progress"]
 
 ```toml
 [dependencies]
-light-fw = "0.23"
-light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }
+light-fw = "0.24"
+light-fw-ui = { version = "0.24", features = ["widget-table", "widget-list"] }
 ```
 
 (Дефолт-фичи `light-fw-ui` — `async-runtime` и `widget-progress` — сохраняются; как их вырезать — см. «Ограничения».)
@@ -1224,8 +1224,8 @@ let feed = ListHandle::new("feed", items);     // items: Vec<TextItem>
 
 ### Ограничения
 
-- Фичи `widget-table` / `widget-list` **не входят** в default — подключаются явно через `features` (в примерах: `light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }`).
-- `default-features = false` отключает дефолтные фичи (`async-runtime`, `widget-progress`), а не таблицы/список: `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+- Фичи `widget-table` / `widget-list` **не входят** в default — подключаются явно через `features` (в примерах: `light-fw-ui = { version = "0.24", features = ["widget-table", "widget-list"] }`).
+- `default-features = false` отключает дефолтные фичи (`async-runtime`, `widget-progress`), а не таблицы/список: `light-fw-ui = { version = "0.24", default-features = false, features = ["async-runtime"] }`.
 - `<list>` не поддерживает слоты (дети игнорируются).
 - Ограничения `Style` (задокументировано, не чинится): нет `font-weight` / `border-radius` / border по отдельным сторонам / `gap` / `:hover`; CSS-классы не применяются к программно собранному поддереву.
 
@@ -1578,7 +1578,7 @@ struct App {}
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.23" }
+light-fw-ui = { version = "0.24" }
 ```
 
 В `main.rs` (обязательно):
@@ -1825,7 +1825,7 @@ items.each(|item| println!("{item}"));
 // Cargo.toml
 // [dependencies]
 // light-fw-core = { path = "…", default-features = false }
-// (для crates.io-версии: light-fw-core = { version = "0.23", default-features = false })
+// (для crates.io-версии: light-fw-core = { version = "0.24", default-features = false })
 
 use light_fw_core::reactive::Property;
 use light_fw_core::watch;
@@ -2740,7 +2740,7 @@ pub struct Datepicker { /* … */ }
 ```toml
 # Cargo.toml приложения
 [dependencies]
-light-fw-icons = "0.23"
+light-fw-icons = "0.24"
 
 # Разрешает тег `<icon>` макросу `#[template]` в этом пакете.
 [package.metadata.light.provides]

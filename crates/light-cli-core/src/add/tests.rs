@@ -589,7 +589,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.23\"\n",
+             [dependencies]\nlight-fw-core = \"0.24\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");
@@ -714,7 +714,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[workspace]\nmembers = [\"app\", \"ui\"]\nresolver = \"2\"\n\n\
-             [workspace.dependencies]\nlight-fw-ui = { path = \"ui\", version = \"0.23.0\" }\n",
+             [workspace.dependencies]\nlight-fw-ui = { path = \"ui\", version = \"0.24.0\" }\n",
         )
         .expect("root manifest");
         let app = root.join("app");
@@ -730,8 +730,8 @@ mod tests {
         std::fs::write(ui.join("src/lib.rs"), "").expect("ui lib");
         std::fs::write(
             ui.join("Cargo.toml"),
-            "[package]\nname = \"light-fw-ui\"\nversion = \"0.23.0\"\nedition = \"2021\"\n\n\
-             [package.metadata.light]\nkind = \"widget\"\ndisplay-name = \"UI\"\ncore = \"^0.23\"\n\n\
+            "[package]\nname = \"light-fw-ui\"\nversion = \"0.24.0\"\nedition = \"2021\"\n\n\
+             [package.metadata.light]\nkind = \"widget\"\ndisplay-name = \"UI\"\ncore = \"^0.24\"\n\n\
              [package.metadata.light.provides]\nelements = [\"list\", \"dialog\", \"progress\", \"table\"]\n",
         )
         .expect("ui manifest");
@@ -839,7 +839,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.23\"\n",
+             [dependencies]\nlight-fw-core = \"0.24\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");

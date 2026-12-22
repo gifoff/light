@@ -479,7 +479,7 @@ mod tests {
         used.insert("list".to_string(), 1);
         let installed = vec![component_info(
             "light-fw-ui",
-            "0.23.0",
+            "0.24.0",
             &["list", "dialog", "progress"],
         )];
         let dep_features = ui_dependency_features(true, &[]);
@@ -499,7 +499,7 @@ mod tests {
         used.insert("list".to_string(), 1);
         let installed = vec![component_info(
             "light-fw-ui",
-            "0.23.0",
+            "0.24.0",
             &["list", "dialog", "progress"],
         )];
         let dep_features = ui_dependency_features(true, &["widget-list"]);
@@ -517,7 +517,7 @@ mod tests {
         used.insert("progress".to_string(), 1);
         let installed = vec![component_info(
             "light-fw-ui",
-            "0.23.0",
+            "0.24.0",
             &["progress", "dialog"],
         )];
         // Без default-фич и без widget-progress → progress не установлен.
@@ -543,7 +543,7 @@ mod tests {
         used.insert("progress".to_string(), 1);
         let installed = vec![component_info(
             "light-fw-ui",
-            "0.23.0",
+            "0.24.0",
             &["progress", "dialog"],
         )];
         let dep_features = ui_dependency_features(true, &[]);
@@ -562,7 +562,7 @@ mod tests {
         used.insert("table".to_string(), 1);
         let installed = vec![component_info(
             "light-fw-ui",
-            "0.23.0",
+            "0.24.0",
             &["table", "list", "dialog"],
         )];
         let dep_features = ui_dependency_features(true, &[]);
@@ -579,7 +579,7 @@ mod tests {
             available: vec![AvailableComponent {
                 tag: "list".into(),
                 crate_name: "light-fw-ui".into(),
-                requirement: "light-fw-ui ^0.23".into(),
+                requirement: "light-fw-ui ^0.24".into(),
             }],
             unknown: Vec::new(),
             unused: Vec::new(),
@@ -588,7 +588,7 @@ mod tests {
         let json = report.to_json();
         assert_eq!(json["available"][0]["tag"], "list");
         assert_eq!(json["available"][0]["crate_name"], "light-fw-ui");
-        assert_eq!(json["available"][0]["requirement"], "light-fw-ui ^0.23");
+        assert_eq!(json["available"][0]["requirement"], "light-fw-ui ^0.24");
         assert_eq!(json["available"][0]["feature"], "widget-list");
         assert_eq!(
             json["available"][0]["command"],
@@ -604,7 +604,7 @@ mod tests {
             available: vec![AvailableComponent {
                 tag: "dialog".into(),
                 crate_name: "light-fw-ui".into(),
-                requirement: "light-fw-ui ^0.23".into(),
+                requirement: "light-fw-ui ^0.24".into(),
             }],
             unknown: Vec::new(),
             unused: Vec::new(),
@@ -623,7 +623,7 @@ mod tests {
             available: vec![AvailableComponent {
                 tag: "list".into(),
                 crate_name: "light-fw-ui".into(),
-                requirement: "light-fw-ui ^0.23".into(),
+                requirement: "light-fw-ui ^0.24".into(),
             }],
             unknown: Vec::new(),
             unused: Vec::new(),

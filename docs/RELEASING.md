@@ -11,8 +11,8 @@
    ядра задаётся **в трёх местах**, и все три нужно поднять одновременно:
    `[package.metadata.light] core` в `Cargo.toml`, `core_version_req` в
    фабрике (`src/lib.rs`) и `core`/`version` в `crates/light-cli-core/registry.toml`.
-   Например, для 0.23.0: `core = "^0.23"`, `core_version_req: "^0.23"`,
-   `version = "0.23.0"` в реестре.
+   Например, для 0.24.0: `core = "^0.24"`, `core_version_req: "^0.24"`,
+   `version = "0.24.0"` в реестре.
 3. Обновите `CHANGELOG.md` и `docs/ROADMAP.md`.
 4. Прогоните проверки:
 

@@ -7,4 +7,4 @@ edition = "2021"
 
 [dependencies]
 light = "0.1"
-light-fw-ui = { version = "0.23.0", default-features = false, features = [] }
+light-fw-ui = { version = "0.24.0", default-features = false, features = [] }

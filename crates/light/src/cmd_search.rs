@@ -439,7 +439,7 @@ mod tests {
     fn json_output_includes_feature_hints() {
         let results = vec![JsonResult {
             name: "light-fw-ui".to_string(),
-            version: "0.23.0".to_string(),
+            version: "0.24.0".to_string(),
             description: "UI Widgets".to_string(),
             official: true,
             downloads: 0,
@@ -465,7 +465,7 @@ mod tests {
         );
         // Существующие поля на месте.
         assert_eq!(v["results"][0]["name"], "light-fw-ui");
-        assert_eq!(v["results"][0]["version"], "0.23.0");
+        assert_eq!(v["results"][0]["version"], "0.24.0");
         assert_eq!(v["results"][0]["already_installed"], false);
 
         // Неизвестный крейт — пустой массив.

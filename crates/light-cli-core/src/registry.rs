@@ -279,8 +279,8 @@ mod tests {
             name = "light-fw-ui"
             kind = "widget"
             display-name = "UI Widgets"
-            version = "0.23.0"
-            core = "^0.23"
+            version = "0.24.0"
+            core = "^0.24"
             elements = ["tooltip", "progress"]
         "#;
         let r = ComponentRegistry::from_toml(toml).expect("parse old registry");
@@ -303,8 +303,8 @@ mod tests {
             name = "light-fw-ui"
             kind = "widget"
             display-name = "UI Widgets"
-            version = "0.23.0"
-            core = "^0.23"
+            version = "0.24.0"
+            core = "^0.24"
             elements = ["tooltip", "progress", "table", "list"]
             features = { default = ["progress"], widget-progress = ["progress"], widget-table = ["table"], widget-list = ["list"] }
         "#;
@@ -348,7 +348,7 @@ mod tests {
     /// обязаны трекить версию рабочего пространства: `version` равен версии
     /// крейта cli-core (`env!("CARGO_PKG_VERSION")`), а `core` — `^0.<minor>`.
     /// `light-widget-datepicker` — внешний крейт (examples/plugin-demo,
-    /// 0.1.0/^0.23): его version/core зеркалят собственный манифест, поэтому
+    /// 0.1.0/^0.24): его version/core зеркалят собственный манифест, поэтому
     /// он исключён из assert-ов ниже.
     #[test]
     fn bundled_registry_versions_track_workspace() {

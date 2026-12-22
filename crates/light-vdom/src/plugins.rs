@@ -34,7 +34,7 @@
 //! #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
 //! static DATEPICKER: CustomElementFactory = CustomElementFactory {
 //!     tag: "datepicker",
-//!     core_version_req: "^0.23",
+//!     core_version_req: "^0.24",
 //!     crate_name: "my-datepicker-plugin",
 //!     provides: &["datepicker"],
 //!     factory: || Box::new(Datepicker { selected: None }),
@@ -178,10 +178,10 @@ impl<'a> EventCtx<'a> {
 pub struct CustomElementFactory {
     /// Тег, под которым элемент ищется (`lookup`).
     pub tag: &'static str,
-    /// Требуемая версия ядра в semver-формате (например `^0.23`). Проверяется
+    /// Требуемая версия ядра в semver-формате (например `^0.24`). Проверяется
     /// [`check_core_version`] перед созданием экземпляра; поддерживаются
-    /// любые требования [`semver::VersionReq`], а «голые» версии (`0.23`)
-    /// semver трактует как caret (`^0.23`).
+    /// любые требования [`semver::VersionReq`], а «голые» версии (`0.24`)
+    /// semver трактует как caret (`^0.24`).
     pub core_version_req: &'static str,
     /// Название крейта-плагина (для диагностики).
     pub crate_name: &'static str,
@@ -212,15 +212,15 @@ pub fn lookup(tag: &str) -> Option<&'static CustomElementFactory> {
 ///
 /// Требование разбирается как [`semver::VersionReq`]: поддерживаются любые
 /// требования semver (`^`, `~`, `=`, `>=`, `<=`, `>`, `<`, диапазоны), а так же
-/// «голые» версии без оператора (например `0.23`) — semver трактует их как
-/// caret-требование (`^0.23`).
+/// «голые» версии без оператора (например `0.24`) — semver трактует их как
+/// caret-требование (`^0.24`).
 ///
 /// **Единое правило pre-release**: pre-release (`-…`) и build-метаданные
 /// (`+…`) текущей версии ядра игнорируются при проверке — ядро
-/// `0.23.0-alpha.1` считается `0.23.0`. Требование применяется как есть.
+/// `0.24.0-alpha.1` считается `0.24.0`. Требование применяется как есть.
 /// Известное ограничение: точное pre-release-требование
-/// (`=0.23.0-alpha.1`) не матчит нормализованную текущую версию
-/// (`0.23.0`); в манифестах компонентов используются caret-требования.
+/// (`=0.24.0-alpha.1`) не матчит нормализованную текущую версию
+/// (`0.24.0`); в манифестах компонентов используются caret-требования.
 ///
 /// Возвращает `Ok(())`, если требование выполнено, иначе `Err` с причиной.
 pub fn check_core_version(req: &str) -> Result<(), String> {
@@ -237,7 +237,7 @@ pub fn check_core_version(req: &str) -> Result<(), String> {
 /// Чистая проверка требования `req` против версии ядра `current`.
 ///
 /// - Требование разбирается как [`semver::VersionReq`] (голые версии,
-///   например `0.23`, semver трактует как caret-требование); ошибка
+///   например `0.24`, semver трактует как caret-требование); ошибка
 ///   разбора — `Err`.
 /// - Текущая версия разбирается как [`semver::Version`]; ошибка разбора —
 ///   `Err`.
@@ -481,19 +481,19 @@ mod tests {
     /// версии pre/build срезаются, requirement — как есть.
     #[test]
     fn matches_core_boundary_table() {
-        // `^0.23` принимает 0.23.0, 0.23.9, 0.23.0-alpha.1, 0.23.9+build.
-        assert!(matches_core("^0.23", "0.23.0").unwrap());
-        assert!(matches_core("^0.23", "0.23.9").unwrap());
-        assert!(matches_core("^0.23", "0.23.0-alpha.1").unwrap());
-        assert!(matches_core("^0.23", "0.23.9+build").unwrap());
-        // `^0.23` отклоняет 0.22.9, 0.24.0, 1.0.0.
-        assert!(!matches_core("^0.23", "0.22.9").unwrap());
-        assert!(!matches_core("^0.23", "0.24.0").unwrap());
-        assert!(!matches_core("^0.23", "1.0.0").unwrap());
-        // `^0.23.5` принимает 0.23.5, 0.23.9; отклоняет 0.23.4.
-        assert!(matches_core("^0.23.5", "0.23.5").unwrap());
-        assert!(matches_core("^0.23.5", "0.23.9").unwrap());
-        assert!(!matches_core("^0.23.5", "0.23.4").unwrap());
+        // `^0.24` принимает 0.24.0, 0.24.9, 0.24.0-alpha.1, 0.24.9+build.
+        assert!(matches_core("^0.24", "0.24.0").unwrap());
+        assert!(matches_core("^0.24", "0.24.9").unwrap());
+        assert!(matches_core("^0.24", "0.24.0-alpha.1").unwrap());
+        assert!(matches_core("^0.24", "0.24.9+build").unwrap());
+        // `^0.24` отклоняет 0.23.9, 0.25.0, 1.0.0.
+        assert!(!matches_core("^0.24", "0.23.9").unwrap());
+        assert!(!matches_core("^0.24", "0.25.0").unwrap());
+        assert!(!matches_core("^0.24", "1.0.0").unwrap());
+        // `^0.24.5` принимает 0.24.5, 0.24.9; отклоняет 0.24.4.
+        assert!(matches_core("^0.24.5", "0.24.5").unwrap());
+        assert!(matches_core("^0.24.5", "0.24.9").unwrap());
+        assert!(!matches_core("^0.24.5", "0.24.4").unwrap());
         // `^1.2.3` принимает 1.2.3, 1.9.0; отклоняет 1.2.2, 2.0.0.
         assert!(matches_core("^1.2.3", "1.2.3").unwrap());
         assert!(matches_core("^1.2.3", "1.9.0").unwrap());
@@ -502,22 +502,22 @@ mod tests {
         // `^0.0.3` принимает 0.0.3; отклоняет 0.0.4.
         assert!(matches_core("^0.0.3", "0.0.3").unwrap());
         assert!(!matches_core("^0.0.3", "0.0.4").unwrap());
-        // `0.23` (без `^`) — валидный caret-эквивалент: принимает 0.23.0.
-        assert!(matches_core("0.23", "0.23.0").unwrap());
+        // `0.24` (без `^`) — валидный caret-эквивалент: принимает 0.24.0.
+        assert!(matches_core("0.24", "0.24.0").unwrap());
         // Неверные требования — Err.
-        assert!(matches_core("", "0.23.0").is_err());
-        assert!(matches_core("^", "0.23.0").is_err());
-        assert!(matches_core("not-a-version", "0.23.0").is_err());
-        assert!(matches_core(">=", "0.23.0").is_err());
+        assert!(matches_core("", "0.24.0").is_err());
+        assert!(matches_core("^", "0.24.0").is_err());
+        assert!(matches_core("not-a-version", "0.24.0").is_err());
+        assert!(matches_core(">=", "0.24.0").is_err());
         // Битая текущая версия — Err.
-        assert!(matches_core("^0.23", "not-a-version").is_err());
-        // `^0.23.0-alpha.1` + текущая `0.23.0` — true (release выше pre).
-        assert!(matches_core("^0.23.0-alpha.1", "0.23.0").unwrap());
-        // Точное `=0.23.0-alpha.1` + текущая `0.23.0-alpha.1` — false:
+        assert!(matches_core("^0.24", "not-a-version").is_err());
+        // `^0.24.0-alpha.1` + текущая `0.24.0` — true (release выше pre).
+        assert!(matches_core("^0.24.0-alpha.1", "0.24.0").unwrap());
+        // Точное `=0.24.0-alpha.1` + текущая `0.24.0-alpha.1` — false:
         // это известное ограничение единого правила pre-release (текущая
         // версия нормализуется до release, а точное pre-требование к ней
         // не матчит). В манифестах компонентов используются caret-требования.
-        assert!(!matches_core("=0.23.0-alpha.1", "0.23.0-alpha.1").unwrap());
+        assert!(!matches_core("=0.24.0-alpha.1", "0.24.0-alpha.1").unwrap());
     }
 
     /// `check_core_version` на текущей `CARGO_PKG_VERSION`: caret-требование
@@ -546,8 +546,8 @@ mod tests {
 
     /// Регресс-тест на старый самописный матчер (T17/S3): он сравнивал для
     /// 0.x только `cur_minor >= req_minor`, поэтому предыдущий minor
-    // (`^0.22` на ядре 0.23.0) ошибочно проходил. Настоящий semver должен
-    /// отклонять его: `^0.22` := `>=0.22.0, <0.23.0`.
+    /// (`^0.23` на ядре 0.24.0) ошибочно проходил. Настоящий semver должен
+    /// отклонять его: `^0.23` := `>=0.23.0, <0.24.0`.
     #[test]
     fn check_core_version_rejects_previous_minor() {
         let (cur_major, cur_minor, _) = cur_version_triple();
@@ -564,8 +564,8 @@ mod tests {
     }
 
     /// Регресс-тест на старый матчер: для 0.x он игнорировал patch, поэтому
-    /// `^0.23.1` на ядре 0.23.0 ошибочно проходил. Настоящий semver:
-    /// `^0.23.1` := `>=0.23.1, <0.24.0` — отклоняется.
+    /// `^0.24.1` на ядре 0.24.0 ошибочно проходил. Настоящий semver:
+    /// `^0.24.1` := `>=0.24.1, <0.25.0` — отклоняется.
     #[test]
     fn check_core_version_rejects_patch_above_current() {
         let (_, cur_minor, cur_patch) = cur_version_triple();

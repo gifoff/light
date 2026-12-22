@@ -200,10 +200,10 @@ fn handle_click(handle: &TableHandle, target: &str) {
 /// Фабрика плагина: регистрирует кастомный элемент `table`
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 ///
-/// `core_version_req: "^0.23"` — согласовано с другими виджетами light-fw-ui.
+/// `core_version_req: "^0.24"` — согласовано с другими виджетами light-fw-ui.
 const TABLE: CustomElementFactory = CustomElementFactory {
     tag: "table",
-    core_version_req: "^0.23",
+    core_version_req: "^0.24",
     crate_name: "light-fw-ui",
     provides: &["table"],
     factory: || Box::new(Table::new()),
