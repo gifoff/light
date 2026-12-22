@@ -810,9 +810,16 @@ try {
             # элементов — "icon"), поэтому собираем все по ключу.
             $iconNodes = Get-AllByKey $layout "icon"
             Check "15.2" "icon nodes in layout" 9 $iconNodes.Count
+            # Высота текста измеряется с учётом DPI окна (ScaledMetrics):
+            # при масштабе 200% иконка size=28 имеет h=56. Базовый диапазон
+            # [20,40] задан для 100% и умножается на фактический scale окна.
+            $dpiScale = [Math]::Round([double]$layout.w / 1200.0, 2)
+            if ($dpiScale -le 0.0) { $dpiScale = 1.0 }
+            $minIconH = 20.0 * $dpiScale
+            $maxIconH = 40.0 * $dpiScale
             $okH = $true
-            foreach ($n in $iconNodes) { if (-not ([double]$n.h -ge 20.0 -and [double]$n.h -le 40.0)) { $okH = $false; break } }
-            Check "15.2" "icon h in [20,40]" $true $okH
+            foreach ($n in $iconNodes) { if (-not ([double]$n.h -ge $minIconH -and [double]$n.h -le $maxIconH)) { $okH = $false; break } }
+            Check "15.2" ("icon h in [{0},{1}] (scale={2})" -f $minIconH, $maxIconH, $dpiScale) $true $okH
             $okW = $true
             foreach ($n in $iconNodes) { if (-not ([double]$n.w -gt 0)) { $okW = $false; break } }
             Check "15.3" "icon w>0" $true $okW
