@@ -106,6 +106,14 @@ tags = ["date", "input", "calendar"]
 elements = ["datepicker"]
 ```
 
+Если часть элементов доступна только за Cargo-фичами крейта (пример —
+`<table>`/`<list>` у `light-fw-ui` за `widget-table`/`widget-list`), объявите
+фичи в `[features]` и укажите карту `features` в записи встроенного реестра
+`crates/light-cli-core/registry.toml` (ключ — имя фичи, значение — элементы;
+`default` — элементы при включённых default-фичах). Тогда `light check`
+подскажет недостающую фичу вместо ложного «неизвестный тег», `light add`
+добавит её автоматически, а `light search` покажет в колонке `FEATURES`.
+
 ## 5. Проверка перед публикацией
 
 ```bash

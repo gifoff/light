@@ -128,4 +128,14 @@ official = false
 tags = ["form", "date", "input", "calendar"]
 ```
 
+Если часть элементов `provides.elements` доступна только при включённых
+Cargo-фичах крейта (как `<table>`/`<list>` у `light-fw-ui` за фичами
+`widget-table`/`widget-list`), для встроенного реестра это фиксируется картой
+`features` в записи `crates/light-cli-core/registry.toml`: ключ — имя фичи,
+значение — элементы, которые она открывает (`default` — элементы при
+включённых default-фичах). Карта синхронизируется с `[features]` и
+`provides.elements` манифеста drift-guard-тестом; `light check`, `light add` и
+`light search` используют её для подсказок (подробнее — в
+[руководстве](guide.md#реестр-компонентов)).
+
 **Важно**: Для использования DevTools и горячей перезагрузки в проекте пользователя должна быть включена фича `dev-mode` (она транслируется в `light-fw/dev-mode`), а в `main.rs` должен использоваться `light_fw::run_with_config("light.config.json", App::new())`.
