@@ -169,6 +169,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # macOS arm64 runners периодически не выдаются под нагрузкой (job
+      # отменяется до старта). Строки матрицы идут последовательно, чтобы не
+      # занимать несколько macOS-раннеров одновременно; Linux/Windows-строки
+      # тоже выполняются по очереди, это приемлемо для compile-check.
+      max-parallel: 1
       matrix:
         include:
           - os: ubuntu-latest
