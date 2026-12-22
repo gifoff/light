@@ -123,7 +123,10 @@ pub struct InitOptions {
     pub name: String,
     /// Каталог проекта; по умолчанию — `./<name>`.
     pub path: Option<PathBuf>,
-    /// Только `Cargo.toml` и `src/main.rs` (без `.gitignore` и `light.lock`).
+    /// Не создавать `.gitignore` и `light.lock`; остальной скелет создаётся
+    /// как обычно (`Cargo.toml`, `src/main.rs`, `.cargo/config.toml`,
+    /// `light.config.json`, `AGENTS.md`, `templates/...`). Для `--headless`
+    /// набор свой (без GUI-файлов).
     pub minimal: bool,
     /// Дополнительные компоненты (`--with`).
     pub components: Vec<InitComponent>,
