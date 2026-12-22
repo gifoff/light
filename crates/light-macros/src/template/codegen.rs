@@ -7,6 +7,7 @@ use syn::{Ident, LitStr};
 
 use super::attrs::escape_format;
 use super::css::StaticElement;
+use super::expressions::compile_expression;
 use super::keys::KeyExpr;
 use super::keys::{child_key, condition_token, element_directive, has_attr, parse_for, static_key};
 use super::parser::Generator;
@@ -183,6 +184,13 @@ impl Generator {
                 let expr = self.path_expr(path)?;
                 Ok(quote!(::std::string::ToString::to_string(&(#expr))))
             }
+            [Segment::Expression(expression)] => {
+                // `null` → пустая строка.
+                match compile_expression(self, &expression.raw, Some(&expression.position))? {
+                    Some(expr) => Ok(quote!(::std::string::ToString::to_string(&(#expr)))),
+                    None => Ok(quote!(::std::string::String::new())),
+                }
+            }
             _ => {
                 let mut format_string = String::new();
                 let mut args = Vec::new();
@@ -194,6 +202,17 @@ impl Generator {
                         Segment::Path(path) => {
                             format_string.push_str("{}");
                             args.push(self.path_expr(path)?);
+                        }
+                        Segment::Expression(expression) => {
+                            // `null` → в тексте пусто (заглушка не добавляется).
+                            if let Some(expr) = compile_expression(
+                                self,
+                                &expression.raw,
+                                Some(&expression.position),
+                            )? {
+                                format_string.push_str("{}");
+                                args.push(quote!(::std::string::ToString::to_string(&(#expr))));
+                            }
                         }
                     }
                 }
@@ -440,12 +459,15 @@ impl Generator {
                 continue;
             }
             if let Some(base) = name.strip_prefix(':') {
-                // `:name="path"` — значение берётся из поля компонента.
+                // `:name="expr"` — значение вычисляется на этапе компиляции.
+                // `null` → атрибут пропущен.
                 let base = base.to_owned();
-                let value = self.path_expr(&attr.value)?;
-                pairs.push(quote! {
-                    (#base, ::std::string::ToString::to_string(&(#value)))
-                });
+                let value = compile_expression(self, &attr.value, None)?;
+                if let Some(value) = value {
+                    pairs.push(quote! {
+                        (#base, ::std::string::ToString::to_string(&(#value)))
+                    });
+                }
             } else if let Some(field) = extract_attr_interpolation(&attr.value) {
                 // `name="{{ field }}"` — интерполяция с сохранением префикса
                 // и суффикса вокруг блока (как `a{{ val }}b` → `a<val>b`).
@@ -769,5 +791,79 @@ mod is_skipped_plugin_attr_tests {
         assert!(!is_skipped_plugin_attr(":validator"));
         assert!(!is_skipped_plugin_attr("season"));
         assert!(!is_skipped_plugin_attr("name"));
+    }
+}
+
+#[cfg(test)]
+mod content_expr_tests {
+    use super::super::parser::Generator;
+    use light_fw_html::{Expression, Position, Segment};
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    fn norm(tokens: &TokenStream) -> String {
+        tokens
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn expr(raw: &str) -> Segment {
+        Segment::Expression(Expression {
+            raw: raw.to_owned(),
+            position: Position {
+                byte_offset: 0,
+                line: 1,
+                col: 1,
+            },
+        })
+    }
+
+    #[test]
+    fn null_expression_is_empty_string() {
+        let tokens = Generator::default().content_expr(&[expr("null")]).unwrap();
+        assert_eq!(norm(&tokens), norm(&quote!(::std::string::String::new())));
+    }
+
+    #[test]
+    fn expression_is_to_string() {
+        let tokens = Generator::default()
+            .content_expr(&[expr("count + 1")])
+            .unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(::std::string::ToString::to_string(
+                &(self.count() + 1)
+            )))
+        );
+    }
+
+    #[test]
+    fn literal_and_expression() {
+        let tokens = Generator::default()
+            .content_expr(&[Segment::Literal("Count: ".to_owned()), expr("count")])
+            .unwrap();
+        assert_eq!(
+            norm(&tokens),
+            norm(&quote!(::std::format!(
+                "Count: {}",
+                ::std::string::ToString::to_string(&(self.count()))
+            )))
+        );
+    }
+
+    #[test]
+    fn null_in_mixed_is_skipped() {
+        let tokens = Generator::default()
+            .content_expr(&[
+                Segment::Literal("a ".to_owned()),
+                expr("null"),
+                Segment::Literal("b".to_owned()),
+            ])
+            .unwrap();
+        // `null` не добавляет заглушку: "a " + "" + "b" = "a b"
+        // (заключительная запятая в `format!` — допустимая, токены идентичны).
+        assert_eq!(norm(&tokens), norm(&quote!(::std::format!("a b",))));
     }
 }

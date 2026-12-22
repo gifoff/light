@@ -179,10 +179,234 @@ mod v_if_tests {
     #[test]
     fn v_if_unknown_field_defaults_visible() {
         let comp = EmptyComp;
-        let el = div_with_v_if("some_method()");
+        let el = div_with_v_if("some_field");
         assert!(
             build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
-            "непонятное условие в runtime не должно прятать узел (compile-time: показать)"
+            "непонятное простое имя в runtime не должно прятать узел (compile-time: показать)"
+        );
+    }
+
+    /// Выражение в `v-if` (`some_method()`) → откат на static (`None`),
+    /// не «показывай» и не «скрывай».
+    #[test]
+    fn v_if_expression_falls_back_to_static() {
+        let comp = EmptyComp;
+        let el = div_with_v_if("some_method()");
+        assert!(
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "выражение в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// Выражение в `v-if` (`count > 0`) → откат на static (`None`).
+    #[test]
+    fn v_if_comparison_expression_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let el = div_with_v_if("count > 0");
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "выражение с оператором в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// Dotted path в `v-if` (`state.count`) → откат на static (`None`).
+    #[test]
+    fn v_if_dotted_path_falls_back_to_static() {
+        let comp = BoolComp { show: true };
+        let el = div_with_v_if("state.count");
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "dotted path в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// Компонент с числовым полем `count` — для S2-тестов выражений.
+    struct CountComp {
+        count: i64,
+    }
+
+    impl Component for CountComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+
+        fn eval_field(&self, name: &str) -> Option<String> {
+            (name == "count").then(|| self.count.to_string())
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// S2 (0.24.0): `v-if="count > 0"` — сложное выражение интерпретируется;
+    /// при count=5 узел строится.
+    #[test]
+    fn v_if_expression_true_builds_node() {
+        let comp = CountComp { count: 5 };
+        let el = div_with_v_if("count > 0");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
+            "v-if=\"count > 0\" при count=5 обязан построить узел"
+        );
+    }
+
+    /// S2 (0.24.0): `v-if="count > 0"` при count=0 → узел скрывается.
+    #[test]
+    fn v_if_expression_false_hides_node() {
+        let comp = CountComp { count: 0 };
+        let el = div_with_v_if("count > 0");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "v-if=\"count > 0\" при count=0 обязан скрыть узел"
+        );
+    }
+
+    /// S2 (0.24.0): логическая конъюнкция в v-if.
+    #[test]
+    fn v_if_expression_logical_and() {
+        let comp = CountComp { count: 5 };
+        let el = div_with_v_if("count > 0 && count < 10");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
+            "count > 0 && count < 10 при count=5 — узел виден"
+        );
+        let comp = CountComp { count: 10 };
+        let el = div_with_v_if("count > 0 && count < 10");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "count > 0 && count < 10 при count=10 — узел скрыт"
+        );
+    }
+
+    /// S2 (0.24.0): вызов метода в v-if → UnsupportedCall → откат (`None`).
+    #[test]
+    fn v_if_expression_call_falls_back() {
+        let comp = CountComp { count: 5 };
+        let el = div_with_v_if("is_home()");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "вызов метода в v-if → None (откат на статическое дерево)"
+        );
+    }
+
+    /// S2 (0.24.0): неизвестное поле в сложном выражении → откат (`None`).
+    #[test]
+    fn v_if_expression_unknown_field_falls_back() {
+        let comp = CountComp { count: 5 };
+        let el = div_with_v_if("nope > 0");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "неизвестное поле в v-if-выражении → None (откат)"
+        );
+    }
+
+    /// S2 (0.24.0): деление на ноль в v-if → откат без паники.
+    #[test]
+    fn v_if_expression_div_by_zero_falls_back() {
+        let comp = CountComp { count: 5 };
+        let el = div_with_v_if("count / 0");
+        assert!(
+            build_element::<CountComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "деление на ноль в v-if → None без паники"
+        );
+    }
+
+    /// S2 (0.24.0): `v-if="true"` — литерал интерпретируется → узел строится.
+    #[test]
+    fn v_if_literal_true_builds_node() {
+        let comp = EmptyComp;
+        let el = div_with_v_if("true");
+        assert!(
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_some(),
+            "v-if=\"true\" обязан построить узел"
+        );
+    }
+
+    /// S2 (0.24.0): `v-if="false"` — литерал интерпретируется → узел скрыт.
+    #[test]
+    fn v_if_literal_false_hides_node() {
+        let comp = EmptyComp;
+        let el = div_with_v_if("false");
+        assert!(
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "v-if=\"false\" обязан скрыть узел"
+        );
+    }
+
+    /// S2 (0.24.0): `v-if="!true"` — инвертированный литерал → узел скрыт.
+    #[test]
+    fn v_if_literal_not_true_hides_node() {
+        let comp = EmptyComp;
+        let el = div_with_v_if("!true");
+        assert!(
+            build_element::<EmptyComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "v-if=\"!true\" обязан скрыть узел"
+        );
+    }
+
+    /// S2 (0.24.0): `v-if="null"` — не булевой результат → откат на static
+    /// (`parse_template` возвращает `None`).
+    #[test]
+    fn v_if_null_falls_back_to_static() {
+        let comp = EmptyComp;
+        assert!(
+            parse_template(r#"<div v-if="null"></div>"#, &comp).is_none(),
+            "v-if=\"null\" → None (откат на статическое дерево)"
+        );
+    }
+
+    /// S2 (0.24.0): `{{ true }}` / `{{ false }}` в тексте — литералы, а не
+    /// пути: рендерятся как `true`/`false`.
+    #[test]
+    fn text_bool_literals_render() {
+        let comp = CountComp { count: 5 };
+        let root = parse_template(r#"<div>{{ true }} {{ false }}</div>"#, &comp)
+            .expect("текстовые литералы true/false оцениваются в runtime");
+        assert!(
+            matches!(
+                &root.children[0].children[0].kind,
+                NodeKind::Text { content } if content == "true false"
+            ),
+            "текст вычислен: true false"
+        );
+    }
+
+    /// S2 (0.24.0): текст `{{ count + 1 }}` вычисляется в runtime.
+    #[test]
+    fn text_expression_is_evaluated() {
+        let comp = CountComp { count: 5 };
+        let root = parse_template(r#"<div>{{ count + 1 }}</div>"#, &comp)
+            .expect("текстовое выражение оценивается в runtime");
+        assert_eq!(root.children[0].children.len(), 1, "один текстовый узел");
+        assert!(
+            matches!(
+                &root.children[0].children[0].kind,
+                NodeKind::Text { content } if content == "6"
+            ),
+            "текст вычислен: 5 + 1 = 6"
+        );
+    }
+
+    /// S2 (0.24.0): `{{ null }}` в тексте → пустая строка → узел не создаётся.
+    #[test]
+    fn text_null_renders_empty() {
+        let comp = CountComp { count: 5 };
+        let root = parse_template(r#"<div>{{ null }}</div>"#, &comp)
+            .expect("{{ null }} не ломает парсинг");
+        assert!(
+            root.children[0].children.is_empty(),
+            "пустой текст не создаёт узел"
+        );
+    }
+
+    /// S2 (0.24.0): деление на ноль в тексте → откат на static без паники.
+    #[test]
+    fn text_div_by_zero_falls_back() {
+        let comp = CountComp { count: 5 };
+        assert!(
+            parse_template(r#"<div>{{ count / 0 }}</div>"#, &comp).is_none(),
+            "деление на ноль в тексте → None (откат)"
         );
     }
 
@@ -377,6 +601,154 @@ mod v_if_tests {
             root.children[0].children.len(),
             1,
             "скрыта только кнопка, сосед остался"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // `:disabled` / `:type` с выражением → откат на static (None)
+    // -----------------------------------------------------------------------
+
+    /// `:disabled="count > 0"` (выражение) → None (откат на static), а не
+    /// `false` (button remains enabled).
+    #[test]
+    fn resolve_disabled_expression_returns_none() {
+        use crate::runtime::style::resolve_disabled;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            resolve_disabled::<BoolComp>(&el.attrs, &comp).is_none(),
+            ":disabled с выражением → None (откат на static)"
+        );
+    }
+
+    /// `:disabled="show"` (простой путь) → Some (runtime разрешает).
+    #[test]
+    fn resolve_disabled_simple_path_stays_runtime() {
+        use crate::runtime::style::resolve_disabled;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "show".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert_eq!(
+            resolve_disabled::<BoolComp>(&el.attrs, &comp),
+            Some(true),
+            ":disabled=\"show\" при show=true → Some(true)"
+        );
+    }
+
+    /// `:type="count > 0"` (выражение) → None (откат на static), а не
+    /// `ButtonType::Submit` (дефолт по пустой строке).
+    #[test]
+    fn resolve_button_type_expression_returns_none() {
+        use crate::runtime::style::resolve_button_type;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            resolve_button_type::<BoolComp>(&el.attrs, &comp).is_none(),
+            ":type с выражением → None (откат на static)"
+        );
+    }
+
+    /// `:type="submit"` (простой путь, но значение не совпадает с полем) →
+    /// дефолт `ButtonType::Submit` через `eval_simple` → `""` → `Submit`.
+    /// Это корректное поведение для простого имени (не выражение).
+    #[test]
+    fn resolve_button_type_simple_path_stays_runtime() {
+        use crate::runtime::style::resolve_button_type;
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "submit".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert_eq!(
+            resolve_button_type::<BoolComp>(&el.attrs, &comp),
+            Some(crate::vdom::ButtonType::Submit),
+            ":type=\"submit\" → Some(Submit) (не выражение, остаётся runtime)"
+        );
+    }
+
+    /// `:disabled` на теге вне контроля (`<div>`) — runtime не может его
+    /// разрешить → откат на статическое дерево (`None`), а не silent drop.
+    /// Регрессия: `build_style` раньше пропускал `:disabled`/`:type` на всех
+    /// тегах.
+    #[test]
+    fn non_control_tag_disabled_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "count > 0".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :disabled=\"count > 0\"> → None (откат на static)"
+        );
+    }
+
+    /// `:type` на не-кнопочном теге (`<div>`) — откат на статическое дерево
+    /// (`None`), а не silent drop.
+    #[test]
+    fn non_control_tag_type_falls_back() {
+        let el = light_fw_html::Element {
+            name: "div".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":type".to_string(),
+                value: "submit".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        assert!(
+            build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new()).is_none(),
+            "<div :type=\"submit\"> → None (откат на static)"
+        );
+    }
+
+    /// `:disabled` на контрольном теге (`<button>`) со простым идентификатором
+    /// — остаётся в runtime (не откат): контрольная регрессия к предыдущему
+    /// тесту.
+    #[test]
+    fn control_tag_disabled_stays_runtime() {
+        let el = light_fw_html::Element {
+            name: "button".to_string(),
+            attrs: vec![light_fw_html::Attr {
+                name: ":disabled".to_string(),
+                value: "show".to_string(),
+            }],
+            children: Vec::new(),
+        };
+        let comp = BoolComp { show: true };
+        let element = build_element::<BoolComp>(&el, "0.0", None, &comp, None, &mut Vec::new())
+            .expect("<button :disabled=\"show\"> остаётся в runtime");
+        assert!(
+            matches!(&element.kind, NodeKind::Button { disabled: true, .. }),
+            "<button :disabled=\"show\"> при show=true → disabled=true"
         );
     }
 }
@@ -854,8 +1226,9 @@ mod custom_attr_interpolation_tests {
     static TEST_PROGRESS: crate::plugins::CustomElementFactory =
         crate::plugins::CustomElementFactory {
             tag: "test-progress",
-            // Обновлять при major-bump (release checklist): текущий core 0.23.
-            core_version_req: "^0.23",
+            // Выводится из CARGO_PKG_VERSION, чтобы не ломаться при bump
+            // (true semver: caret запирает minor для 0.x).
+            core_version_req: concat!("^", env!("CARGO_PKG_VERSION")),
             crate_name: "test-progress",
             provides: &["test-progress"],
             factory: || Box::new(TestProgress),
@@ -1135,6 +1508,371 @@ mod custom_attr_interpolation_tests {
         assert!(!is_skipped_plugin_attr(":validator"));
         assert!(!is_skipped_plugin_attr("season"));
         assert!(!is_skipped_plugin_attr("name"));
+    }
+
+    /// (4.1.7) S2 (0.24.0): `:attr="expr"` — сложное выражение интерпретируется.
+    #[test]
+    fn colon_attr_expression_resolved() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress :kind="val * 2"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect(":attr с выражением парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().any(|(n, v)| *n == "kind" && v == "84"),
+            ":kind=\"val * 2\" → \"84\"; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.8) S2 (0.24.0): `:attr="null"` → атрибут отбрасывается (compile-time
+    /// паритет).
+    #[test]
+    fn colon_attr_null_dropped() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress :kind="null"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect(":attr=\"null\" парсится");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received.iter().all(|(n, _)| *n != "kind"),
+            ":kind=\"null\" → атрибут отбрасывается; got {received:?}"
+        );
+        let _ = tree;
+    }
+
+    /// (4.1.9) S2 (0.24.0): `:attr="foo()"` — вызов → откат (`None`).
+    #[test]
+    fn colon_attr_call_returns_none() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        assert!(
+            parse_template(
+                r#"<test-progress :kind="some_method()"></test-progress>"#,
+                &comp
+            )
+            .is_none(),
+            ":attr с вызовом метода → None (откат)"
+        );
+    }
+
+    /// (4.1.10) S2 (0.24.0): обычный атрибут НЕ расширяется — `{{ expr }}`
+    /// проходит транзитом как raw (parity с compile-time): интерполируется
+    /// только простой идентификатор (см. `interp_replaces_field_in_attr`).
+    #[test]
+    fn plain_attr_expression_stays_raw() {
+        use crate::runtime::custom::drain_custom_instances;
+        drain_custom_instances();
+        let comp = AttrComp {
+            val: 42.0,
+            empty: "x".to_string(),
+        };
+        let html = r#"<test-progress value="{{ val + 1 }}"></test-progress>"#;
+        let tree = parse_template(html, &comp).expect("обычный атрибут парсится (raw)");
+        let received = RECEIVED_ATTRS.with(|m| m.borrow().clone());
+        assert!(
+            received
+                .iter()
+                .any(|(n, v)| *n == "value" && v == "{{ val + 1 }}"),
+            "value=\"{{ val + 1 }}\" остаётся raw; got {received:?}"
+        );
+        assert_eq!(
+            interpolate_attr_value(&comp, "{{ foo() }}"),
+            "{{ foo() }}",
+            "вызов в обычном атрибуте → raw"
+        );
+        assert_eq!(
+            interpolate_attr_value(&comp, "{{ null }}"),
+            "{{ null }}",
+            "null в обычном атрибуте → raw"
+        );
+        let _ = tree;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// S2 (0.24.0): интерпретатор выражений — [`super::expr::eval_expression`]
+// ---------------------------------------------------------------------------
+mod expr_tests {
+    use crate::component::Component;
+    use crate::runtime::expr::{ExprError, ExprValue, eval_expression};
+    use crate::vdom::{NodeKind, VElement, intern_key};
+
+    /// Компонент с числовым полем `count`.
+    struct CountComp {
+        count: i64,
+    }
+
+    impl Component for CountComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+        fn eval_field(&self, name: &str) -> Option<String> {
+            (name == "count").then(|| self.count.to_string())
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Оценивает выражение против `CountComp { count: 5 }`, ожидая успех.
+    fn val(expr: &str) -> ExprValue {
+        eval_expression(&CountComp { count: 5 }, expr).expect("выражение должно оцениться")
+    }
+
+    /// Литералы.
+    #[test]
+    fn literals() {
+        assert_eq!(val("null"), ExprValue::Null);
+        assert_eq!(val("true"), ExprValue::Bool(true));
+        assert_eq!(val("false"), ExprValue::Bool(false));
+        assert_eq!(val("42"), ExprValue::Number(42));
+        assert_eq!(val("-5"), ExprValue::Number(-5));
+        assert_eq!(val("\"hello\""), ExprValue::String("hello".to_string()));
+    }
+
+    /// S2 (0.24.0): строковое поле с ведущими нулями остаётся строкой
+    /// (parity со static `Display` для строковых полей); каноническое целое
+    /// остаётся числом.
+    #[test]
+    fn string_field_keeps_leading_zeros() {
+        struct CodeComp;
+        impl Component for CodeComp {
+            fn render(&self) -> VElement {
+                VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+            }
+            fn eval_field(&self, name: &str) -> Option<String> {
+                match name {
+                    "code" => Some("007".to_string()),
+                    "n" => Some("42".to_string()),
+                    _ => None,
+                }
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+        assert_eq!(
+            eval_expression(&CodeComp, "code"),
+            Ok(ExprValue::String("007".to_string())),
+            "\"007\" остаётся строкой с ведущими нулями"
+        );
+        assert_eq!(
+            eval_expression(&CodeComp, "n"),
+            Ok(ExprValue::Number(42)),
+            "\"42\" — каноническое целое остаётся Number"
+        );
+    }
+
+    /// Арифметика и приоритеты (как в Rust).
+    #[test]
+    fn arithmetic_precedence() {
+        assert_eq!(val("1 + 2"), ExprValue::Number(3));
+        assert_eq!(val("10 - 4"), ExprValue::Number(6));
+        assert_eq!(val("3 * 4"), ExprValue::Number(12));
+        assert_eq!(val("10 / 3"), ExprValue::Number(3));
+        assert_eq!(val("10 % 3"), ExprValue::Number(1));
+        assert_eq!(val("1 + 2 * 3"), ExprValue::Number(7));
+        assert_eq!(val("10 - 2 - 3"), ExprValue::Number(5));
+        assert_eq!(val("(1 + 2) * 3"), ExprValue::Number(9));
+        assert_eq!(val("-3 + 10"), ExprValue::Number(7));
+        assert_eq!(val("count / 2"), ExprValue::Number(2));
+    }
+
+    /// Деление/остаток на ноль → ошибка, а не паника.
+    #[test]
+    fn div_by_zero() {
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "10 / 0"),
+            Err(ExprError::DivisionByZero)
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "10 % 0"),
+            Err(ExprError::DivisionByZero)
+        );
+    }
+
+    /// Переполнение арифметики → ошибка.
+    #[test]
+    fn overflow() {
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "9223372036854775807 + 1"),
+            Err(ExprError::Overflow)
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "9223372036854775808"),
+            Err(ExprError::Overflow)
+        );
+    }
+
+    /// Сравнения: числовые, булевы, строковые; несовместимые типы → ошибка.
+    #[test]
+    fn comparisons() {
+        assert_eq!(val("1 < 2"), ExprValue::Bool(true));
+        assert_eq!(val("2 > 2"), ExprValue::Bool(false));
+        assert_eq!(val("2 >= 2"), ExprValue::Bool(true));
+        assert_eq!(val("1 == 1"), ExprValue::Bool(true));
+        assert_eq!(val("1 != 1"), ExprValue::Bool(false));
+        assert_eq!(val("\"a\" == \"a\""), ExprValue::Bool(true));
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "1 < \"a\""),
+            Err(ExprError::TypeMismatch)
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "1 == \"1\""),
+            Err(ExprError::TypeMismatch)
+        );
+    }
+
+    /// Логические операторы с коротким замыканием.
+    #[test]
+    fn logical_short_circuit() {
+        assert_eq!(val("true && false"), ExprValue::Bool(false));
+        assert_eq!(val("false || true"), ExprValue::Bool(true));
+        // Правая сторона не оценивается при коротком замыкании:
+        // неизвестное поле в ней не даёт ошибку.
+        assert_eq!(val("false && nope"), ExprValue::Bool(false));
+        assert_eq!(val("true || nope"), ExprValue::Bool(true));
+    }
+
+    /// Унарные операторы: `!` только для bool, `-` только для numbers.
+    #[test]
+    fn unary() {
+        assert_eq!(val("!true"), ExprValue::Bool(false));
+        assert_eq!(val("!false"), ExprValue::Bool(true));
+        assert_eq!(val("-(2 + 3)"), ExprValue::Number(-5));
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "!1"),
+            Err(ExprError::TypeMismatch)
+        );
+    }
+
+    /// Тернарник: ленивость, правосторонняя ассоциативность, `null`.
+    #[test]
+    fn ternary() {
+        assert_eq!(val("true ? 1 : 2"), ExprValue::Number(1));
+        assert_eq!(val("false ? 1 : 2"), ExprValue::Number(2));
+        // Правосторонняя ассоциативность: `false ? 1 : true ? 2 : 3` → 2.
+        assert_eq!(val("false ? 1 : true ? 2 : 3"), ExprValue::Number(2));
+        // Ленивость: then не оценивается при ложном условии.
+        assert_eq!(val("false ? nope : 1"), ExprValue::Number(1));
+        // then оценивается при истинном: неизвестное поле → ошибка.
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "true ? nope : 1"),
+            Err(ExprError::UnknownField("nope".to_string()))
+        );
+        // null в условии или ветке → ошибка.
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "null ? 1 : 2"),
+            Err(ExprError::NullInConditional)
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "true ? null : 2"),
+            Err(ExprError::NullInConditional)
+        );
+    }
+
+    /// Тернарник внутри скобок — ошибка разбора (как в макросе).
+    #[test]
+    fn ternary_in_parens_rejected() {
+        assert!(matches!(
+            eval_expression(&CountComp { count: 5 }, "(true ? 1 : 2)"),
+            Err(ExprError::Malformed(_))
+        ));
+    }
+
+    /// Вызовы распознаются, но не исполняются → UnsupportedCall.
+    #[test]
+    fn calls_unsupported() {
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "get_label()"),
+            Err(ExprError::UnsupportedCall)
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "count.get()"),
+            Err(ExprError::UnsupportedCall)
+        );
+    }
+
+    /// Неизвестные поля (включая dotted) → UnknownField.
+    #[test]
+    fn unknown_field() {
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "nope"),
+            Err(ExprError::UnknownField("nope".to_string()))
+        );
+        assert_eq!(
+            eval_expression(&CountComp { count: 5 }, "a.b"),
+            Err(ExprError::UnknownField("a.b".to_string()))
+        );
+    }
+
+    /// Некорректный синтаксис → Malformed.
+    #[test]
+    fn malformed_input() {
+        let comp = CountComp { count: 5 };
+        assert!(matches!(
+            eval_expression(&comp, ""),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "1 +"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "1 =="),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "&"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "|"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "="),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "1 2"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "self.count"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "\"unterminated"),
+            Err(ExprError::Malformed(_))
+        ));
+        assert!(matches!(
+            eval_expression(&comp, "\"\\q\""),
+            Err(ExprError::Malformed(_))
+        ));
+    }
+
+    /// Строковые литералы с экранированием.
+    #[test]
+    fn string_escapes() {
+        assert_eq!(val("\"a\\nb\""), ExprValue::String("a\nb".to_string()));
+        assert_eq!(val("\"a\\tb\""), ExprValue::String("a\tb".to_string()));
+        assert_eq!(val("\"a\\\"b\""), ExprValue::String("a\"b".to_string()));
+        assert_eq!(val("\"a\\\\b\""), ExprValue::String("a\\b".to_string()));
+        assert_eq!(val("\"\\u{43}\""), ExprValue::String("C".to_string()));
     }
 }
 

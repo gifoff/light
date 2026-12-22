@@ -24,6 +24,7 @@ use super::custom::{build_children, finish_custom_render};
 /// `crate::runtime::parse::build_element` оставался стабильным (используется в
 /// тестах и в [`super::custom`]).
 pub(crate) use super::element::build_element;
+use super::expr::{ExprError, ExprValue, eval_expression};
 use super::fields::ROOT_KEY;
 #[cfg(feature = "runtime-templates")]
 use super::include::resolve_file;
@@ -128,13 +129,29 @@ pub(crate) fn is_plain_event_handler(handler: &str) -> bool {
 }
 
 /// ASCII-идентификатор: начинается буквой или `_`, далее буквы/цифры/`_`.
-fn is_plain_ident(text: &str) -> bool {
+pub(crate) fn is_plain_ident(text: &str) -> bool {
     let mut chars = text.chars();
     match chars.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Значение `v-if` — простой путь (`show`) или его инверсия (`!show`).
+///
+/// Литералы (`true`, `false`, `null`) и `self` — не поля: они идут к
+/// интерпретатору, который оценивает их как литералы (`true` → видно,
+/// `false` → скрыто, `null`/`self` → откат на статическое дерево).
+///
+/// Всё остальное (`count > 0`, `state.count`, `foo()`) — сложное выражение,
+/// которое в S2 (0.24.0) эвалюируется интерпретатором
+/// [`super::expr::eval_expression`]: булевой результат даёт видимость, ошибка —
+/// откат на статическое дерево.
+pub(crate) fn is_simple_v_if(value: &str) -> bool {
+    let v = value.trim();
+    let v = v.strip_prefix('!').unwrap_or(v).trim();
+    is_plain_ident(v) && !matches!(v, "true" | "false" | "null" | "self")
 }
 
 /// Читает HTML-шаблон с диска и разбирает его в [`VElement`], используя mtime-кэш.
@@ -387,7 +404,12 @@ fn wrap_nodes<'a, C: Component + ?Sized>(
 
 /// Эвалюирует директиву `v-if` в runtime-режиме.
 ///
-/// Поддерживаются два синтаксиса (как и в compile-time макро):
+/// Возвращает `Some(true)` — показать узел, `Some(false)` — скрыть, `None` —
+/// условие не удалось оценить (неизвестное поле в сложном выражении, вызов
+/// метода, некорректный синтаксис, арифметическая ошибка) → откат на
+/// статическое дерево.
+///
+/// Поддерживаются три синтаксиса:
 /// 1. **Простое булево поле** (`v-if="show"`, `v-if="!show"`): значение
 ///    читается через [`Component::eval_field`] / [`eval_simple`](super::style::eval_simple),
 ///    нормализуется булевыми токенами `true/1/yes/on` по правилу
@@ -398,42 +420,48 @@ fn wrap_nodes<'a, C: Component + ?Sized>(
 ///    метода, возвращающего `bool`, он вызывается через
 ///    [`Component::eval_bool_field`]. Это позволяет использовать пользовательские
 ///    методы для условной видимости в runtime.
-///
-/// Любой более сложный синтаксис (точки, аргументы, логические операторы)
-/// **не** распознаётся — трактуется как «показать», чтобы узел не исчезал из-за
-/// неподдерживаемой записи. Возвращаем `false` (скрыть) только когда условие
-/// **явно** ложно.
+/// 3. **Сложное выражение** (S2, 0.24.0): интерпретируется
+///    [`eval_expression`](super::expr::eval_expression) — арифметика,
+///    сравнения, `!`, `&&`/`||`, скобки и тернарник. Только булевой результат
+///    определяет видимость; любая ошибка — откат (`None`).
 #[cfg_attr(not(feature = "runtime-templates"), allow(dead_code))]
-pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> bool {
+pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> Option<bool> {
     let v = value.trim();
-    let (negate, name) = match v.strip_prefix('!') {
-        Some(rest) => (true, rest.trim()),
-        None => (false, v),
-    };
-    // 1) Простое булево поле (`eval_field`) — базовый путь.
-    let raw = eval_simple(component, name).unwrap_or_default();
-    if !raw.is_empty() {
-        let recognized = matches!(
-            raw.to_ascii_lowercase().as_str(),
-            "true" | "1" | "yes" | "on" | "false" | "0"
-        );
-        let value_bool = if recognized {
-            crate::vdom::parse::parse_bool(&raw)
-        } else {
-            true
-        };
-        return if negate { !value_bool } else { value_bool };
+    if is_simple_v_if(v) {
+        // 1) Простое булево поле (`eval_field`) — базовый путь.
+        let negate = v.starts_with('!');
+        let name = v.strip_prefix('!').unwrap_or(v).trim();
+        let raw = eval_simple(component, name).unwrap_or_default();
+        if !raw.is_empty() {
+            let recognized = matches!(
+                raw.to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on" | "false" | "0"
+            );
+            let value_bool = if recognized {
+                crate::vdom::parse::parse_bool(&raw)
+            } else {
+                true
+            };
+            return Some(if negate { !value_bool } else { value_bool });
+        }
+        // 2) Метод-геттер (`v-if="is_home"`, `v-if="!is_home"`): `eval_field`
+        //    возвращает None для методов (пустая строка в `eval_simple`), поэтому
+        //    пробуем `eval_bool_field` — он вызывает ноль-аргументный метод, если
+        //    имя совпадает с именем такого метода на компоненте.
+        if let Some(value_bool) = component.eval_bool_field(name) {
+            return Some(if negate { !value_bool } else { value_bool });
+        }
+        // 3) Не удалось ни как поле, ни как метод → «показывай» (compile-time
+        //    семантика: статическое дерево уже содержит правильную видимость).
+        return Some(true);
     }
-    // 2) Метод-геттер (`v-if="is_home"`, `v-if="!is_home"`): `eval_field`
-    //    возвращает None для методов (пустая строка в `eval_simple`), поэтому
-    //    пробуем `eval_bool_field` — он вызвает ноль-аргументный метод, если
-    //    имя совпадает с именем такого метода на компоненте.
-    if let Some(value_bool) = component.eval_bool_field(name) {
-        return if negate { !value_bool } else { value_bool };
+    // 4) Сложное выражение (S2, 0.24.0): интерпретатор. Только булевой результат
+    //    определяет видимость; ошибка (вызов метода, неизвестное поле, ...) —
+    //    откат на статическое дерево.
+    match eval_expression(component, v) {
+        Ok(ExprValue::Bool(b)) => Some(b),
+        _ => None,
     }
-    // 3) Не удалось ни как поле, ни как метод → «показывай» (compile-time
-    //    семантика: статическое дерево уже содержит правильную видимость).
-    true
 }
 
 /// Строит кастомный элемент, зарегистрированный плагином (Plugin API, Этап 3).
@@ -489,24 +517,30 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
     // Атрибуты, передаваемые плагину (единое правило с compile-time путём —
     // `codegen::gen_custom_element`):
     //  - директивы каркаса отбрасываются (`is_skipped_plugin_attr`);
-    //  - `:name="поле"` резолвится как значение поля — как `path_expr` в макросе;
-    //  - `{{ поле }}` интерполируется с сохранением префикса/суффикса.
-    // Не удалось резолвить `:`-атрибут (нет такого поля) — `parse_fail` и
-    // `None`: дерево откатится на статическое, где значение гарантированно
-    // корректно (сгенерировано на этапе компиляции).
+    //  - `:name="expr"` резолвится как значение выражения (S2: интерпретатор,
+    //    простой идентификатор — как значение поля в макросе);
+    //  - обычный атрибут с `{{ поле }}` интерполируется только для простого
+    //    идентификатора (legacy); сложное выражение проходит как raw, как в
+    //    compile-time — parity статического и runtime-дерев.
+    // Не удалось резолвить `:`-атрибут (неизвестное поле, вызов, ошибка) —
+    // `parse_fail` и `None`: дерево откатится на статическое, где значение
+    // гарантированно корректно (сгенерировано на этапе компиляции).
     let mut attrs: Vec<(&'static str, String)> = Vec::with_capacity(element.attrs.len());
     for attr in &element.attrs {
         if is_skipped_plugin_attr(&attr.name) {
             continue;
         }
         match attr.name.strip_prefix(':') {
-            Some(base) => {
-                let Some(value) = resolve_plugin_attr(component, &attr.value) else {
+            Some(base) => match resolve_plugin_attr(component, &attr.value) {
+                Ok(Some(value)) => attrs.push((intern_key(base), value)),
+                // `null` — атрибут отбрасывается (compile-time: атрибут
+                // для `null` не генерируется).
+                Ok(None) => {}
+                Err(_) => {
                     parse_fail(&element.name, &attr.name, &attr.value);
                     return None;
-                };
-                attrs.push((intern_key(base), value));
-            }
+                }
+            },
             None => attrs.push((
                 intern_key(&attr.name),
                 interpolate_attr_value(component, &attr.value),
@@ -558,18 +592,30 @@ pub(crate) fn is_skipped_plugin_attr(name: &str) -> bool {
         || name == ":class"
 }
 
-/// Резолвит `:attr="поле"` кастомного элемента — значение поля компонента.
+/// Резолвит `:attr="expr"` кастомного элемента — значение выражения.
 ///
 /// **Не** [`eval_simple`]: она отдаёт `Some("")` для несуществующего поля
 /// (это сделано для нативных `:style-*`, где пустая строка — валидное
 /// «не задано»), и опечатка в имени молча превратилась бы в пустой атрибут.
-/// Здесь `None` означает «поля нет» → откат на статическое дерево.
-fn resolve_plugin_attr<C: Component + ?Sized>(component: &C, name: &str) -> Option<String> {
+///
+/// С S2 (0.24.0) значение — произвольное выражение, интерпретируемое
+/// [`eval_expression`]: простой идентификатор резолвится как поле, сложное
+/// выражение вычисляется. `Ok(None)` — значение `null` → атрибут отбрасывается
+/// (compile-time генерирует такое атрибут не даёт); `Err` — «атрибут не
+/// резолвится» → откат на статическое дерево.
+fn resolve_plugin_attr<C: Component + ?Sized>(
+    component: &C,
+    name: &str,
+) -> Result<Option<String>, ExprError> {
     let name = name.trim();
-    if name.is_empty() || name.contains('.') {
-        return None;
+    if name.is_empty() {
+        return Err(ExprError::Malformed("пустое значение `:attr`".to_owned()));
     }
-    component.eval_field(name)
+    match eval_expression(component, name) {
+        Ok(ExprValue::Null) => Ok(None),
+        Ok(value) => Ok(Some(value.to_string())),
+        Err(err) => Err(err),
+    }
 }
 
 // ---------------------------------------------------------------------------

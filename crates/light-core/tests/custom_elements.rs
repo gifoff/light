@@ -25,6 +25,10 @@ use light_fw::component::Component;
 use light_fw::plugins::{CustomElement, REGISTERED_COMPONENTS, downcast_custom, lookup};
 use light_fw::vdom::{Event, NodeKind, ScrollInfo, VElement};
 
+/// Требование к версии ядра для тестовых фабрик: выводится из
+/// `CARGO_PKG_VERSION`, чтобы не ломаться при bump (true semver).
+const TEST_CORE_REQ: &str = concat!("^", env!("CARGO_PKG_VERSION"));
+
 /// Тестовый компонент без полей и реактивности.
 struct NullComponent;
 
@@ -74,7 +78,7 @@ impl CustomElement for FakeDatepicker {
 static FAKE_DATEPICKER_ENTRY: light_fw::plugins::CustomElementFactory =
     light_fw::plugins::CustomElementFactory {
         tag: "datepicker",
-        core_version_req: "^0.20",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "fake-datepicker-test",
         provides: &["datepicker"],
         factory: || Box::new(FakeDatepicker),
@@ -91,7 +95,7 @@ fn lookup_finds_fake_datepicker() {
     assert_eq!(factory.tag, "datepicker");
     assert_eq!(factory.crate_name, "fake-datepicker-test");
     assert_eq!(factory.provides, &["datepicker"]);
-    assert_eq!(factory.core_version_req, "^0.20");
+    assert_eq!(factory.core_version_req, TEST_CORE_REQ);
 }
 
 /// Незарегистрированный тег → None.
@@ -246,7 +250,7 @@ impl CustomElement for ClickCounter {
 static CLICK_COUNTER_ENTRY: light_fw::plugins::CustomElementFactory =
     light_fw::plugins::CustomElementFactory {
         tag: "click-counter",
-        core_version_req: "^0.20",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "click-counter-test",
         provides: &["click-counter"],
         factory: || Box::new(ClickCounter::new()),
@@ -434,7 +438,7 @@ impl CustomElement for ScrollCounter {
 static SCROLL_COUNTER_ENTRY: light_fw::plugins::CustomElementFactory =
     light_fw::plugins::CustomElementFactory {
         tag: "scroll-counter",
-        core_version_req: "^0.20",
+        core_version_req: TEST_CORE_REQ,
         crate_name: "scroll-counter-test",
         provides: &["scroll-counter"],
         factory: || Box::new(ScrollCounter::new()),

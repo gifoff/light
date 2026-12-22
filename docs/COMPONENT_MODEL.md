@@ -39,12 +39,13 @@
 **Единое правило pre-release (FIX7):** при проверке `core`-требования компонента
 против текущей версии ядра pre-release (`-…`) и build-метаданные (`+…`) версии
 *ядра* игнорируются. Альфа-ядро `0.21.0-alpha.1` считается `0.21.0`, поэтому
-`^0.21` совместимо с ним. Правило едино для CLI-валидации (`light-fw-cli-core`
-`check_core`) и runtime-матчера (`light-vdom::plugins::check_core_version` /
-`parse_triple`, FIX1). Известное ограничение: требование с конкретной
-pre-release (например `>=0.21.0-alpha.1 <0.21.0`) не сравнивается поточечно —
-pre-release части требования тоже игнорируются, так как формальный semver 2.0
-запрещает матч pre-release-версии release-requirement'ом без pre-release.
+`^0.21` совместимо с ним. Правило едино: CLI-валидация (`light-fw-cli-core`
+`check_core`) и runtime-матчер (`light-vdom::plugins::check_core_version`)
+применяют `semver::VersionReq` к текущей версии ядра, у которой срезаны
+pre-release и build-метаданные; требование применяется как есть.
+Известное ограничение: точное pre-release-требование (`=0.21.0-alpha.1`)
+не матчит нормализованную текущую версию (`0.21.0`); в манифестах компонентов
+используются caret-требования.
 
 ---
 
@@ -101,15 +102,15 @@ description = "Календарь для выбора даты"
 repository = "https://github.com/user/light-widget-datepicker"
 
 [dependencies]
-light-fw = { version = "0.23", default-features = false, features = ["elements-basic", "elements-form"] }
-light-fw-element-form = { version = "0.23" }
+light-fw = { version = "0.24", default-features = false, features = ["elements-basic", "elements-form"] }
+light-fw-element-form = { version = "0.24" }
 
 [package.metadata.light]
 # Тип компонента: element | behavior | widget | integration | subsystem | dev
 kind = "widget"
 display-name = "Date Picker"
 # Совместимость с ядром — semver-range
-core = "^0.23"
+core = "^0.24"
 
 [package.metadata.light.provides]
 elements = ["datepicker"]              # новые теги
@@ -119,12 +120,22 @@ directives = []                        # новые директивы (v-*)
 [package.metadata.light.requires]
 # Компоненты, которые обязательны
 components = [
-    "light-fw-element-form ^0.23",
+    "light-fw-element-form ^0.24",
 ]
 
 [package.metadata.light.registry]
 official = false
 tags = ["form", "date", "input", "calendar"]
 ```
+
+Если часть элементов `provides.elements` доступна только при включённых
+Cargo-фичах крейта (как `<table>`/`<list>` у `light-fw-ui` за фичами
+`widget-table`/`widget-list`), для встроенного реестра это фиксируется картой
+`features` в записи `crates/light-cli-core/registry.toml`: ключ — имя фичи,
+значение — элементы, которые она открывает (`default` — элементы при
+включённых default-фичах). Карта синхронизируется с `[features]` и
+`provides.elements` манифеста drift-guard-тестом; `light check`, `light add` и
+`light search` используют её для подсказок (подробнее — в
+[руководстве](guide.md#реестр-компонентов)).
 
 **Важно**: Для использования DevTools и горячей перезагрузки в проекте пользователя должна быть включена фича `dev-mode` (она транслируется в `light-fw/dev-mode`), а в `main.rs` должен использоваться `light_fw::run_with_config("light.config.json", App::new())`.

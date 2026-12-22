@@ -65,15 +65,23 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<VElement> {
     // Директива `v-if` (compile-time и runtime): если условие явно ложно — узел
-    // не строится вообще (видимость «скрываем»). Поддерживается простое поле
-    // (`v-if="is_maximized"`) либо его инверсия (`v-if="!is_maximized"`); см.
-    // [`eval_v_if`]. Если `v-if` задан — он **не** считается «неподдерживаемой»
+    // не строится вообще (видимость «скрываем»). Поддерживаются простое поле
+    // (`v-if="is_maximized"`), его инверсия (`v-if="!is_maximized"`) и
+    // сложное выражение (`v-if="count > 0"`, S2 0.24.0) — см. [`eval_v_if`].
+    // Если условие не удалось оценить (вызов метода, неизвестное поле, ошибка)
+    // — откат на статическое дерево, где выражение скомпилировано и работает.
+    // Если `v-if` задан — он **не** считается «неподдерживаемой»
     // директивой ниже (в отличие от `v-else-if`/`v-else`/`v-for`/`:attr`/
     // `@focus` и т.п. — их по-прежнему нельзя использовать в runtime).
-    if let Some(cond) = attr_value(&element.attrs, "v-if")
-        && !eval_v_if(component, cond)
-    {
-        return None;
+    if let Some(cond) = attr_value(&element.attrs, "v-if") {
+        match eval_v_if(component, cond) {
+            Some(false) => return None,
+            Some(true) => {}
+            None => {
+                parse_fail(&element.name, "v-if", cond);
+                return None;
+            }
+        }
     }
     // Литеральный `key="..."` делает статический арм `if __key == "<key>"`
     // рабочим и в runtime-дереве (ключи совпадают), поэтому сложный обработчик

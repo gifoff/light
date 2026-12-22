@@ -240,17 +240,20 @@ vdom-матчере (T17), горизонтальная прокрутка та�
   static-фолбэк.
 - **Quick wins (перенесены из 0.22.0/0.23.0)**: `--pre` для `search`/`add`,
   настоящий semver в vdom-матчере (T17).
-- **Кросс-компиляция**: CI-матрицы для сборки под Linux/Windows/macOS из любой ОС.
+- **Кросс-компиляция ✅ (S5, 0.24.0)**: job `cross-check` — CI-матрица
+  compile-check под Linux (gnu/musl/aarch64), macOS (arm64/x86_64) и cross-clippy
+  unix-кода с Windows (`light-fw-cli-core`, `light-gui`); `fail-fast: false`,
+  `max-parallel: 1` (macOS capacity).
 - **Каталог компонентов**: развитие `light search` и `light check`.
-- **Фиче-зависимые подсказки реестра (`table`/`list` в `registry.toml`)**:
-  добавить в записи реестра поле `features` и учитывать его в `light check`/
-  `light add`/`light search`; для `light-fw-ui` указать `widget-table`/
-  `widget-list` (сейчас они не входят в `default`, поэтому `table`/`list`
-  намеренно не перечислены в `registry.toml`, а `<list>` без `light-fw-ui`
-  не получает подсказку; `<table>` при этом уже в `STANDARD_TAGS`). Заодно
-  синхронизировать `registry.toml` с `[package.metadata.light.provides]`
-  в `light-fw-ui/Cargo.toml`, где `table`/`list` уже перечислены для
-  макроса `#[template]`.
+- **Фиче-зависимые подсказки реестра ✅ (S4, 0.24.0)**: в записи
+  `registry.toml` добавлено поле `features` (карта «Cargo-фича → элементы»,
+  ключ `default` — элементы при включённых default-фичах); `light check`,
+  `light add` и `light search` используют его как единый источник
+  (выключенная фича → `available` с подсказкой `--features`, авто-фичи по
+  шаблонам и дополнение уже установленной зависимости, колонка `FEATURES` и
+  `feature_hints` в JSON). `registry.toml` синхронизирован с
+  `provides.elements` `light-fw-ui` (`table`/`list`), drift-guard проверяет
+  карту фич и элементов.
 
 ---
 

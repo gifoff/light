@@ -26,7 +26,7 @@ light-fw-ui = { workspace = true, features = [
 ] }
 
 [package.metadata.light]
-core = "^0.22"
+core = "^0.24"
 
 # Теги плагинов, которые использует шаблон. Макрос `#[template]` берёт их из
 # манифеста ТЕКУЩЕГО пакета (прецедент — examples/icons-demo с "icon").

@@ -6,6 +6,7 @@ use quote::quote;
 
 use super::attrs::dynamic_value;
 use super::css::StaticElement;
+use super::expressions::compile_expression;
 use super::keys::KeyExpr;
 use super::parser::Generator;
 use super::style::style_token;
@@ -31,10 +32,12 @@ impl Generator {
             }
             if let Some(base) = name.strip_prefix(':') {
                 let base = base.to_owned();
-                let value = self.path_expr(&attr.value)?;
-                pairs.push(quote! {
-                    (#base, ::std::string::ToString::to_string(&(#value)))
-                });
+                // `null` → динамический атрибут не задан: пропустить.
+                if let Some(value) = compile_expression(self, &attr.value, None)? {
+                    pairs.push(quote! {
+                        (#base, ::std::string::ToString::to_string(&(#value)))
+                    });
+                }
             } else {
                 let name = name.to_owned();
                 let value = &attr.value;
@@ -206,10 +209,11 @@ impl Generator {
             ],
         )?;
         let disabled = match attr_value(&element.attrs, ":disabled") {
-            Some(disabled) => {
-                let expr = self.path_expr(disabled)?;
-                quote!(#expr)
-            }
+            Some(disabled) => match compile_expression(self, disabled, None)? {
+                Some(expr) => quote!(#expr),
+                // `null` → элемент не заблокирован.
+                None => quote!(false),
+            },
             None => quote!(false),
         };
         let button_type = match dynamic_value(self, element, "type")? {
@@ -302,10 +306,11 @@ impl Generator {
             }
         };
         let disabled = match attr_value(&element.attrs, ":disabled") {
-            Some(disabled) => {
-                let expr = self.path_expr(disabled)?;
-                quote!(#expr)
-            }
+            Some(disabled) => match compile_expression(self, disabled, None)? {
+                Some(expr) => quote!(#expr),
+                // `null` → элемент не заблокирован.
+                None => quote!(false),
+            },
             None => quote!(false),
         };
         let multiline = if masked {
@@ -394,7 +399,11 @@ impl Generator {
     /// Выражение флага `:disabled` (по умолчанию `false`).
     pub(super) fn disabled_token(&self, element: &Element) -> syn::Result<TokenStream> {
         Ok(match attr_value(&element.attrs, ":disabled") {
-            Some(disabled) => self.path_expr(disabled)?,
+            Some(disabled) => match compile_expression(self, disabled, None)? {
+                Some(expr) => expr,
+                // `null` → флаг не задан: по умолчанию `false`.
+                None => quote!(false),
+            },
             None => quote!(false),
         })
     }

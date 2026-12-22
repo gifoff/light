@@ -231,10 +231,12 @@ cargo test --workspace --all-features -j 2 --no-fail-fast
 
 ## CI (.github/workflows/ci.yml)
 
-15 джобов: `fmt` (Linux), `docs` (`mdbook build`), `clippy` (3 OS), `test` (3 OS,
+21 job: `fmt` (Linux), `docs` (`mdbook build`), `clippy` (3 OS), `test` (3 OS,
 + `cargo bench --no-run`), `build-default` (Windows, примеры без
 `--all-features`), `features` (Linux, 6 вариантов
-`cargo test -p light-fw --no-default-features --features "…"`).
+`cargo test -p light-fw --no-default-features --features "…"`), `cross-check`
+(6 строк матрицы: Linux/Windows/macOS compile-check и cross-clippy unix-кода
+с Windows; `fail-fast: false`, `max-parallel: 1`).
 
 Обязательные правила:
 
@@ -255,7 +257,7 @@ hotfix).
 pre-existing/окружение»:
 
 ```bash
-gh run list --branch release/0.23.0 --limit 3
+gh run list --branch release/0.24.0 --limit 3
 gh run view <run-id>
 gh run view <run-id> --log-failed   # главная команда
 ```
@@ -296,11 +298,15 @@ git -c "credential.helper=" push "https://x:$token@github.com/gifoff/light.git" 
 Токен никогда не выводить в лог (маскировать `[regex]::Replace(...)`).
 
 **Ветки.** Минорная версия — ветка `release/X.Y.0` от `master` с зелёным CI.
-Мерж — только после всех этапов версии, CI 15/15, docs + CHANGELOG + bump.
+Мерж — только после всех этапов версии, CI 21/21, docs + CHANGELOG + bump.
+Исключение — инфраструктурная отмена job’а GitHub-раннером (например, macOS
+capacity constraints): решение о пропуске принимает пользователь, причина
+фиксируется в PR/issue.
 Крупные подзадачи — `feat/X.Y.0-<тема>` от release-ветки (мерж в release, не в
-master). CI `ci.yml` реагирует только на `master`, поэтому Draft PR
-`release/X.Y.0 → master` создаётся в первый день (название
-`Release X.Y.0: <краткое описание>`), push в release-ветку обновляет PR.
+master). CI `ci.yml` запускается для PR в `master` и в `release/**` (а также
+push в `master`). Draft PR `release/X.Y.0 → master` создаётся в первый день
+(название `Release X.Y.0: <краткое описание>`), push в release-ветку обновляет
+PR.
 
 ## Pre-existing failures: чинить, а не игнорировать
 
@@ -355,7 +361,7 @@ master). CI `ci.yml` реагирует только на `master`, поэтом
   (`C:\Temp\light-plugin-e2e\<stage>\`). Отчёты `REPORT-*.md`, дампы логов и
   скрипты в корне, `crates/`, `docs/`, `examples/` — запрещены.
 
-## Ловушки, проверенные на практике (0.20–0.23)
+## Ловушки, проверенные на практике (0.20–0.24)
 
 1. **Стухший прок-макрос.** Cargo может переиспользовать старую экспансию
    `light-macros`: тест падает на исправленном коде или «зеленеет» на старом.
@@ -444,7 +450,7 @@ light dev --stop                         # остановить supervisor + п�
 - **Web UI** — `http://127.0.0.1:9228` (`--no-web`, `--web-port`), SSE каждые
   500 мс; без приложения — «Ожидание приложения…».
 
-### Известные ограничения 0.23.0
+### Известные ограничения 0.24.0
 
 **Данные (`<table>`/`<list>`, v1):** ячейки таблиц и элементы списков — только
 текст (`Vec<String>`); `source` уникален в пределах UI-потока (в multi-window —

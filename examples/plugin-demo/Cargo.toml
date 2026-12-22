@@ -26,7 +26,7 @@ linkme = "0.3"
 # Plugin metadata for CLI (`light build` / `light check`).
 # `provides.elements` — tags that get registered in `REGISTERED_COMPONENTS`.
 [package.metadata.light]
-core = "^0.18"
+core = "^0.24"
 
 [package.metadata.light.provides]
 elements = ["datepicker", "stat-probe"]

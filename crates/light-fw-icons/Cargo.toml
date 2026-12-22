@@ -19,7 +19,7 @@ name = "light_fw_icons"
 [package.metadata.light]
 kind = "widget"
 display-name = "Light Icons"
-core = "^0.23"
+core = "^0.24"
 
 [package.metadata.light.provides]
 elements = ["icon"]

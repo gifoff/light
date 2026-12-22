@@ -663,3 +663,187 @@ fn runtime_complex_handler_with_explicit_key_stays_runtime() {
     .expect("parse");
     assert_eq!(el.children[0].key, "k", "явный ключ сохраняется");
 }
+
+// ---------------------------------------------------------------------------
+// S1: runtime-откат на static для выражений в `v-if`, `:disabled`, `:type`
+// ---------------------------------------------------------------------------
+#[cfg(feature = "runtime-templates")]
+mod s1_expression_fallback_tests {
+    use super::*;
+
+    /// Компонент с полем `count` (i64 → строка).
+    struct CountComp {
+        count: i64,
+    }
+    impl Component for CountComp {
+        fn render(&self) -> VElement {
+            VElement::container(
+                light_fw::vdom::intern_key(""),
+                light_fw::vdom::NodeKind::Column,
+                Vec::new(),
+            )
+        }
+        fn eval_field(&self, name: &str) -> Option<String> {
+            (name == "count").then(|| self.count.to_string())
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// `v-if="count > 0"` — сложное выражение: runtime эвалюирует его
+    /// (S2, 0.24.0) → при count=5 узел «Visible» на месте.
+    #[test]
+    fn v_if_expression_is_evaluated() {
+        let comp = CountComp { count: 5 };
+        let result = light_fw::runtime::parse_template(
+            r#"<window title="t" width="100" height="80"><div v-if="count > 0">Visible</div></window>"#,
+            &comp,
+        )
+        .expect("v-if с выражением оценивается в runtime (S2)");
+        // result.children[0] — div с v-if; его ребёнок — Text "Visible".
+        assert!(
+            result.children[0].children.iter().any(|c| {
+                matches!(&c.kind, light_fw::vdom::NodeKind::Text { content } if content == "Visible")
+            }),
+            "при count=5 узел 'Visible' на месте"
+        );
+    }
+
+    /// `v-if="count > 0"` при count=0 → условие ложно → узел «Visible» скрыт.
+    #[test]
+    fn v_if_expression_false_hides_node() {
+        let comp = CountComp { count: 0 };
+        let result = light_fw::runtime::parse_template(
+            r#"<window title="t" width="100" height="80"><div v-if="count > 0">Visible</div></window>"#,
+            &comp,
+        )
+        .expect("v-if с выражением оценивается в runtime (S2)");
+        assert!(
+            result.children.is_empty(),
+            "при count=0 узел 'Visible' скрыт"
+        );
+    }
+
+    /// `v-if="show"` — простой путь, runtime может эвалюировать → `Some`.
+    #[test]
+    fn v_if_simple_path_stays_runtime() {
+        struct ShowComp {
+            show: bool,
+        }
+        impl Component for ShowComp {
+            fn render(&self) -> VElement {
+                VElement::container(
+                    light_fw::vdom::intern_key(""),
+                    light_fw::vdom::NodeKind::Column,
+                    Vec::new(),
+                )
+            }
+            fn eval_field(&self, name: &str) -> Option<String> {
+                (name == "show").then(|| self.show.to_string())
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+        let comp = ShowComp { show: true };
+        let result = light_fw::runtime::parse_template(
+            r#"<window title="t" width="100" height="80"><div v-if="show">Visible</div></window>"#,
+            &comp,
+        )
+        .expect("простой v-if остаётся runtime");
+        assert!(
+            result.children[0].children.iter().any(|c| {
+                matches!(&c.kind, light_fw::vdom::NodeKind::Text { content } if content == "Visible")
+            }),
+            "при show=true узел на месте"
+        );
+    }
+
+    /// `:disabled="count > 0"` на button — выражение → `None` (откат на static).
+    #[test]
+    fn button_disabled_expression_returns_none() {
+        let comp = CountComp { count: 5 };
+        let result = light_fw::runtime::parse_template(
+            r#"<div><button :disabled="count > 0">Btn</button></div>"#,
+            &comp,
+        );
+        assert!(
+            result.is_none(),
+            ":disabled с выражением → None (откат на static)"
+        );
+    }
+
+    /// `:disabled="show"` на button — простой путь → `Some` (runtime).
+    #[test]
+    fn button_disabled_simple_path_stays_runtime() {
+        struct ShowComp {
+            show: bool,
+        }
+        impl Component for ShowComp {
+            fn render(&self) -> VElement {
+                VElement::container(
+                    light_fw::vdom::intern_key(""),
+                    light_fw::vdom::NodeKind::Column,
+                    Vec::new(),
+                )
+            }
+            fn eval_field(&self, name: &str) -> Option<String> {
+                (name == "show").then(|| self.show.to_string())
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+        let comp = ShowComp { show: true };
+        let result = light_fw::runtime::parse_template(
+            r#"<window title="t" width="100" height="80"><button :disabled="show">Btn</button></window>"#,
+            &comp,
+        )
+        .expect("простой :disabled остаётся runtime");
+        let button = &result.children[0];
+        assert!(
+            matches!(
+                &button.kind,
+                light_fw::vdom::NodeKind::Button { disabled: true, .. }
+            ),
+            ":disabled=\"show\" при show=true → disabled=true"
+        );
+    }
+
+    /// `:type="count > 0"` на button — выражение → `None` (откат на static).
+    #[test]
+    fn button_type_expression_returns_none() {
+        let comp = CountComp { count: 5 };
+        let result = light_fw::runtime::parse_template(
+            r#"<div><button :type="count > 0">Btn</button></div>"#,
+            &comp,
+        );
+        assert!(
+            result.is_none(),
+            ":type с выражением → None (откат на static)"
+        );
+    }
+
+    /// Полный шаблон с выражениями → `None` (откат на static). С S2 (0.24.0)
+    /// `v-if` и `{{ }}`-выражения оцениваются в runtime; откат здесь вызван
+    /// именно `:disabled="count > 0"` (намеренно не расширено до выражений —
+    /// см. ТЗ S2). Сам по себе тест проверяет только что runtime-парсер
+    /// отклоняет `:disabled` с выражением; факт отката `render_dynamic` на
+    /// static-дерево подтверждается сквозным тестом `expressions_runtime.rs`
+    /// (через `Component::render`).
+    #[test]
+    fn full_template_with_expressions_falls_back() {
+        let comp = CountComp { count: 5 };
+        let html = r#"<div>
+            <div>Count: {{ count + 1 }}</div>
+            <div v-if="count > 0">Visible</div>
+            <button :disabled="count > 0">Btn</button>
+        </div>"#;
+        let result = light_fw::runtime::parse_template(html, &comp);
+        assert!(
+            result.is_none(),
+            "шаблон с выражениями → None (runtime не поддерживает, откат на static)"
+        );
+    }
+}

@@ -5,6 +5,32 @@ pub enum Segment {
     Literal(String),
     /// Путь к реактивному свойству (например, `state.count`).
     Path(String),
+    /// Выражение (литералы, арифметика, тернарник, вызовы методов).
+    ///
+    /// Разрешается на этапе компиляции макросом (`light-fw-macros`); в runtime
+    /// интерпретируется интерпретатором light-vdom (S2 0.24.0), а вызовы
+    /// методов и ошибки оценки — откат на статическое дерево.
+    Expression(Expression),
+}
+
+/// Выражение внутри `{{ … }}`: текст с позиции в источнике.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expression {
+    /// Текст выражения в источнике (без `{{`/`}}`, обрезанный).
+    pub raw: String,
+    /// Позиция начала интерполяции (`{{`) в источнике.
+    pub position: Position,
+}
+
+/// Позиция в источнике шаблона.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    /// Смещение от начала источника (0-based, в байтах).
+    pub byte_offset: usize,
+    /// Номер строки (1-based).
+    pub line: usize,
+    /// Номер колонки (1-based, в байтах).
+    pub col: usize,
 }
 
 /// Атрибут элемента шаблона.

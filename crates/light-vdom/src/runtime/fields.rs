@@ -27,6 +27,16 @@ pub(crate) fn render_segments<C: Component + ?Sized>(
                 };
                 out.push_str(&value);
             }
+            light_fw_html::Segment::Expression(expr) => {
+                // S2 (0.24.0): выражение интерпретируется в runtime; ошибка
+                // оценки (вызов метода, деление на ноль и т.д.) — откат на
+                // статическое дерево.
+                let value = match super::expr::eval_expression(component, &expr.raw) {
+                    Ok(v) => v,
+                    Err(_) => return None,
+                };
+                out.push_str(&value.to_string());
+            }
         }
     }
     Some(out)

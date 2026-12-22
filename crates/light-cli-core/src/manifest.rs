@@ -170,6 +170,10 @@ pub struct DepDetail {
     pub workspace: bool,
     /// Необязательная зависимость (`optional = true`).
     pub optional: bool,
+    /// Фичи зависимости из `features = [...]` (строковой формы — пусто).
+    pub features: Vec<String>,
+    /// `default-features` (по умолчанию true; false только при явном false).
+    pub default_features: bool,
 }
 
 fn details_from_table(table: &dyn toml_edit::TableLike, base_dir: &Path) -> Vec<DepDetail> {
@@ -182,6 +186,8 @@ fn details_from_table(table: &dyn toml_edit::TableLike, base_dir: &Path) -> Vec<
                 path: None,
                 workspace: false,
                 optional: false,
+                features: Vec::new(),
+                default_features: true,
             });
             continue;
         }
@@ -204,12 +210,30 @@ fn details_from_table(table: &dyn toml_edit::TableLike, base_dir: &Path) -> Vec<
             .get("optional")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // Фичи: массив строк (нестроковые значения и отсутствие → пусто).
+        let features = tbl
+            .get("features")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // `default-features` — bool, по умолчанию true.
+        let default_features = tbl
+            .get("default-features")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         out.push(DepDetail {
             name: name.to_string(),
             version,
             path,
             workspace,
             optional,
+            features,
+            default_features,
         });
     }
     out
@@ -406,6 +430,57 @@ fn resolve_detail_version(dep: &DepDetail) -> Result<Option<semver::Version>> {
     Ok(None)
 }
 
+/// Фичи зависимости компонента из `Cargo.toml` (или `workspace.dependencies`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyFeatures {
+    /// Явно включённые фичи крейта (`features = [...]`).
+    pub features: Vec<String>,
+    /// Включены ли default-фичи (`default-features`, по умолчанию true).
+    pub default_features: bool,
+}
+
+/// Разрешает фичи зависимости `name` в проекте `project_dir`.
+///
+/// Читает `[dependencies]` проекта; если зависимость — `workspace = true`,
+/// читает `[workspace.dependencies]` корня workspace и объединяет `features`
+/// (без дубликатов), а `default_features` ставит в false, если хотя бы один из
+/// двух источников явно выключил default. Возвращает `Ok(None)`, если
+/// зависимость отсутствует (транзитивная/непонятная).
+pub fn resolve_dependency_features(
+    project_dir: &Path,
+    name: &str,
+) -> Result<Option<DependencyFeatures>> {
+    let cargo = project_dir.join("Cargo.toml");
+    let text = read_cargo_toml(&cargo)?;
+    let details = collect_dependency_details(&text, project_dir)?;
+    let Some(dep) = details.into_iter().find(|d| d.name == name) else {
+        return Ok(None);
+    };
+    if dep.workspace
+        && let Some(root) = find_workspace_root(project_dir)
+    {
+        let ws = read_workspace_dependencies(&root)?;
+        if let Some(ws_dep) = ws.into_iter().find(|d| d.name == name) {
+            // Объединение project + workspace: features без дублей,
+            // default_features — false, если хотя бы один источник отключил.
+            let mut features = dep.features.clone();
+            for f in &ws_dep.features {
+                if !features.contains(f) {
+                    features.push(f.clone());
+                }
+            }
+            return Ok(Some(DependencyFeatures {
+                features,
+                default_features: dep.default_features && ws_dep.default_features,
+            }));
+        }
+    }
+    Ok(Some(DependencyFeatures {
+        features: dep.features,
+        default_features: dep.default_features,
+    }))
+}
+
 /// Версия ядра Light в проекте: явный `light-fw-core` или мета-крейт `light`.
 ///
 /// Разрешает `path`-/`workspace`-зависимости, поэтому корректно работает и в
@@ -530,5 +605,120 @@ mod tests {
         assert_eq!(min_version(&req).unwrap().to_string(), "0.3.0");
         let req = semver::VersionReq::parse("1").unwrap();
         assert_eq!(min_version(&req).unwrap().to_string(), "1.0.0");
+    }
+
+    // ─── S4: resolve_dependency_features ─────────────────────────────────
+
+    /// Временный проект с заданным `Cargo.toml`.
+    fn temp_project(cargo_toml: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("Cargo.toml"), cargo_toml).expect("write Cargo.toml");
+        dir
+    }
+
+    /// Строковая зависимость (`name = "0.1"`): `features = []`,
+    /// `default_features = true`.
+    #[test]
+    fn resolve_dependency_features_string_dep() {
+        let dir = temp_project(
+            r#"
+                [package]
+                name = "app"
+                version = "0.1.0"
+                edition = "2021"
+
+                [dependencies]
+                light-fw-ui = "0.24"
+            "#,
+        );
+        assert_eq!(
+            resolve_dependency_features(dir.path(), "light-fw-ui").expect("resolve"),
+            Some(DependencyFeatures {
+                features: Vec::new(),
+                default_features: true,
+            })
+        );
+    }
+
+    /// Табличная зависимость: `features`-массив и `default-features = false`
+    /// читаются из манифеста.
+    #[test]
+    fn resolve_dependency_features_table_dep() {
+        let dir = temp_project(
+            r#"
+                [package]
+                name = "app"
+                version = "0.1.0"
+                edition = "2021"
+
+                [dependencies]
+                light-fw-ui = { version = "0.24", default-features = false, features = ["widget-list"] }
+            "#,
+        );
+        assert_eq!(
+            resolve_dependency_features(dir.path(), "light-fw-ui").expect("resolve"),
+            Some(DependencyFeatures {
+                features: vec!["widget-list".to_string()],
+                default_features: false,
+            })
+        );
+    }
+
+    /// `workspace = true` — чтение из `[workspace.dependencies]`:
+    /// объединение `features` (без дублей, проект первый), `default_features` —
+    /// false, если хотя бы один источник явно отключил default.
+    #[test]
+    fn resolve_dependency_features_workspace_merge() {
+        let dir = temp_project(
+            r#"
+                [package]
+                name = "app"
+                version = "0.1.0"
+                edition = "2021"
+
+                [workspace]
+
+                [dependencies]
+                light-fw-ui = { workspace = true, features = ["widget-list"] }
+
+                [workspace.dependencies]
+                light-fw-ui = { version = "0.24", default-features = false, features = ["widget-table"] }
+            "#,
+        );
+        assert_eq!(
+            resolve_dependency_features(dir.path(), "light-fw-ui").expect("resolve"),
+            Some(DependencyFeatures {
+                features: vec!["widget-list".to_string(), "widget-table".to_string()],
+                default_features: false,
+            })
+        );
+    }
+
+    /// Зависимость отсутствует (транзитивная) → `Ok(None)`.
+    #[test]
+    fn resolve_dependency_features_missing_dependency_returns_none() {
+        let dir = temp_project(
+            r#"
+                [package]
+                name = "app"
+                version = "0.1.0"
+                edition = "2021"
+
+                [dependencies]
+                light-fw-ui = "0.24"
+            "#,
+        );
+        assert_eq!(
+            resolve_dependency_features(dir.path(), "not-a-dependency").expect("resolve"),
+            None
+        );
+    }
+
+    /// Битый манифест — ошибка (вызывающий код использует консервативный
+    /// fallback: элементы считаются доступными).
+    #[test]
+    fn resolve_dependency_features_broken_manifest_is_error() {
+        let dir = temp_project("[dependencies]\nlight-fw-ui = { version = ");
+        assert!(resolve_dependency_features(dir.path(), "light-fw-ui").is_err());
     }
 }

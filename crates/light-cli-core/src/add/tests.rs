@@ -528,4 +528,334 @@ mod tests {
         .expect("plan with fresh version");
         assert_eq!(plan.dependency, DependencyEntry::Version(fresh.to_string()));
     }
+
+    /// S3/T17: мока, которая отличает stable и pre-выбор через
+    /// `latest_version_with` (новый метод `--pre`).
+    struct PreRemote {
+        name: &'static str,
+        stable: semver::Version,
+        pre: semver::Version,
+    }
+
+    impl RemoteRegistry for PreRemote {
+        fn latest_version(&self, name: &str) -> Result<Option<semver::Version>, Error> {
+            self.latest_version_with(name, false)
+        }
+
+        fn latest_version_with(
+            &self,
+            name: &str,
+            include_pre: bool,
+        ) -> Result<Option<semver::Version>, Error> {
+            if name == self.name {
+                Ok(Some(if include_pre {
+                    self.pre.clone()
+                } else {
+                    self.stable.clone()
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn pre_remote() -> PreRemote {
+        PreRemote {
+            name: "light-fw-datepicker",
+            stable: semver::Version::new(1, 2, 3),
+            pre: semver::Version::parse("1.3.0-alpha.1").expect("parse pre"),
+        }
+    }
+
+    /// Минимальный проект-приложение: только `[package]` и зависимость `light`.
+    fn app_fixture(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\n",
+        )
+        .expect("app manifest");
+        root
+    }
+
+    /// S4 (issue #11): шаблон с `<list>` + новый `light-fw-ui` обязан содержать
+    /// авто-фичу `widget-list` в `crate_features`: `default`-фичи компонента не
+    /// включают `<list>`. До фикса план брал только явные `--features`, и
+    /// `crate_features` было пусто.
+    #[test]
+    fn plan_add_with_catalog_auto_feature_for_list() {
+        let root = temp_dir("auto-feature-list");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw-core = \"0.24\"\n",
+        )
+        .expect("app manifest");
+        std::fs::create_dir_all(root.join("templates")).expect("templates");
+        std::fs::write(
+            root.join("templates/index.html"),
+            "<window>\n  <div>\n    <list>\n    </list>\n  </div>\n</window>\n",
+        )
+        .expect("template");
+
+        let catalog = Catalog::with_remote(&root, false, Box::new(NoNetwork));
+        let opts = AddOptions::default();
+        let plan = plan_add_with_catalog(&root, "light-fw-ui", &opts, &catalog).expect("plan");
+        assert!(
+            plan.crate_features.iter().any(|f| f == "widget-list"),
+            "ожидалась авто-фича widget-list для <list>, crate_features: {:?}",
+            plan.crate_features
+        );
+    }
+
+    #[test]
+    fn plan_add_with_catalog_stable_by_default() {
+        let app = app_fixture("pre-stable");
+        let catalog = Catalog::with_remote(&app, false, Box::new(pre_remote()));
+        let plan = plan_add_with_catalog(
+            &app,
+            "light-fw-datepicker",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan");
+        assert_eq!(plan.component.version, semver::Version::new(1, 2, 3));
+    }
+
+    #[test]
+    fn plan_add_with_catalog_include_pre_selects_pre() {
+        let app = app_fixture("pre-include");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+    }
+
+    #[test]
+    fn plan_add_with_catalog_explicit_version_wins_over_pre() {
+        let app = app_fixture("pre-explicit");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        // Явная pre-версия: используется, даже если `include_pre` отключено.
+        let opts = AddOptions {
+            version: Some("1.3.0-alpha.1".to_string()),
+            include_pre: false,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+        // Явная stable-версия: `--pre` её не переопределяет.
+        let opts = AddOptions {
+            version: Some("1.2.3".to_string()),
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(plan.component.version, semver::Version::new(1, 2, 3));
+    }
+
+    #[test]
+    fn plan_add_with_catalog_dry_run_does_not_touch_disk() {
+        let app = app_fixture("pre-dry-run");
+        let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read before");
+        let catalog = Catalog::with_remote_pre(&app, false, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            dry_run: true,
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan =
+            plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog).expect("plan");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("1.3.0-alpha.1").expect("parse pre")
+        );
+        assert!(
+            !app.join("light.lock").exists(),
+            "dry-run не создаёт light.lock"
+        );
+        let after = std::fs::read_to_string(app.join("Cargo.toml")).expect("read after");
+        assert_eq!(before, after, "dry-run не меняет Cargo.toml");
+    }
+
+    #[test]
+    fn plan_add_with_catalog_offline_does_not_crash() {
+        let app = app_fixture("pre-offline");
+        // Компонент не в реестре и не в workspace: offline → чистая ошибка,
+        // а не паника.
+        let catalog = Catalog::with_remote_pre(&app, true, Box::new(pre_remote()), true);
+        let opts = AddOptions {
+            offline: true,
+            include_pre: true,
+            ..Default::default()
+        };
+        let err = plan_add_with_catalog(&app, "light-fw-datepicker", &opts, &catalog)
+            .expect_err("offline должен вернуть ошибку, а не пасть");
+        assert!(matches!(err, Error::Offline(_)), "получено {err:?}");
+    }
+
+    // ─── S4 (issue #11): feature-aware add ─────────────────────────────────
+
+    /// Мини-workspace с компонентом `light-fw-ui` (workspace-зависимость).
+    fn workspace_fixture_ui(name: &str) -> PathBuf {
+        let root = temp_dir(name);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"app\", \"ui\"]\nresolver = \"2\"\n\n\
+             [workspace.dependencies]\nlight-fw-ui = { path = \"ui\", version = \"0.24.0\" }\n",
+        )
+        .expect("root manifest");
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).expect("app");
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\nlight-fw-ui = { workspace = true, optional = true }\n",
+        )
+        .expect("app manifest");
+        let ui = root.join("ui");
+        std::fs::create_dir_all(ui.join("src")).expect("ui src");
+        std::fs::write(ui.join("src/lib.rs"), "").expect("ui lib");
+        std::fs::write(
+            ui.join("Cargo.toml"),
+            "[package]\nname = \"light-fw-ui\"\nversion = \"0.24.0\"\nedition = \"2021\"\n\n\
+             [package.metadata.light]\nkind = \"widget\"\ndisplay-name = \"UI\"\ncore = \"^0.24\"\n\n\
+             [package.metadata.light.provides]\nelements = [\"list\", \"dialog\", \"progress\", \"table\"]\n",
+        )
+        .expect("ui manifest");
+        app
+    }
+
+    /// Уже установленный `light-fw-ui` (workspace-форма) + шаблон с `<list>`:
+    /// план получает авто-фичу `widget-list`; применение сохраняет workspace/
+    /// optional форму и не трогает `light.lock`.
+    #[test]
+    fn add_already_installed_ui_auto_feature_for_list() {
+        let app = workspace_fixture_ui("installed-ui-list");
+        std::fs::create_dir_all(app.join("templates")).expect("templates");
+        std::fs::write(
+            app.join("templates/index.html"),
+            "<window>\n  <div>\n    <list>\n    </list>\n  </div>\n</window>\n",
+        )
+        .expect("template");
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("plan");
+        assert!(plan.already_installed);
+        assert_eq!(plan.crate_features, vec!["widget-list".to_string()]);
+
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            text.contains(
+                "light-fw-ui = { workspace = true, optional = true, features = [\"widget-list\"] }"
+            ),
+            "{text}"
+        );
+        assert!(
+            !app.join("light.lock").exists(),
+            "light.lock не должен появиться"
+        );
+    }
+
+    /// Явные `--features` неактивной фичи попадают в план и добавляются к
+    /// уже установленной зависимости.
+    #[test]
+    fn add_already_installed_ui_explicit_feature_added() {
+        let app = workspace_fixture_ui("installed-ui-explicit");
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            features: vec!["widget-list".to_string()],
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("plan");
+        assert!(plan.already_installed);
+        assert_eq!(plan.crate_features, vec!["widget-list".to_string()]);
+
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(text.contains("features = [\"widget-list\"]"), "{text}");
+    }
+
+    /// Фича уже активна в зависимости (в `features`) — план идемпотентен,
+    /// диск не меняется.
+    #[test]
+    fn add_already_installed_ui_idempotent_when_feature_active() {
+        let app = workspace_fixture_ui("installed-ui-active");
+        std::fs::create_dir_all(app.join("templates")).expect("templates");
+        std::fs::write(
+            app.join("templates/index.html"),
+            "<window>\n  <div>\n    <list>\n    </list>\n  </div>\n</window>\n",
+        )
+        .expect("template");
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\n\
+             light-fw-ui = { workspace = true, optional = true, features = [\"widget-list\"] }\n",
+        )
+        .expect("app manifest");
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("plan");
+        assert!(plan.already_installed);
+        assert!(
+            plan.crate_features.is_empty(),
+            "фича уже активна: {:?}",
+            plan.crate_features
+        );
+        let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        assert_eq!(
+            std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
+            before
+        );
+    }
+
+    /// Новый компонент с `<progress>`: `progress` входит в `features["default"]`,
+    /// а default-фичи включены — лишней `widget-progress` быть не должно.
+    #[test]
+    fn plan_add_with_catalog_progress_default_does_not_require_feature() {
+        let root = temp_dir("progress-default");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw-core = \"0.24\"\n",
+        )
+        .expect("app manifest");
+        std::fs::create_dir_all(root.join("templates")).expect("templates");
+        std::fs::write(
+            root.join("templates/index.html"),
+            "<window>\n  <div>\n    <progress value=\"50\">\n    </progress>\n  </div>\n</window>\n",
+        )
+        .expect("template");
+        let catalog = Catalog::with_remote(&root, false, Box::new(NoNetwork));
+        let plan = plan_add_with_catalog(&root, "light-fw-ui", &AddOptions::default(), &catalog)
+            .expect("plan");
+        assert!(!plan.already_installed);
+        assert!(
+            plan.crate_features.is_empty(),
+            "progress в default: {:?}",
+            plan.crate_features
+        );
+    }
 }

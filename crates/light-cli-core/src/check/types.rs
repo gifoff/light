@@ -1,4 +1,5 @@
 use crate::manifest::Provides;
+use crate::registry::ComponentRegistry;
 
 /// Компонент-элемент, найденный в проекте (из `cargo metadata`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,8 +67,20 @@ impl CheckReport {
         }
         if !self.available.is_empty() {
             out.push_str("\n🟡 Доступно (установить):\n");
+            // Фиче-подсказка вычисляется из встроенного реестра
+            // (см. §4 ТЗ S4): `--features` — фичи крейта-компонента.
+            let registry = ComponentRegistry::builtin();
             for a in &self.available {
-                out.push_str(&format!("  - <{}> → {}\n", a.tag, a.requirement));
+                let feature = registry
+                    .by_name(&a.crate_name)
+                    .and_then(|c| c.feature_for_element(&a.tag));
+                match feature {
+                    Some(feature) => out.push_str(&format!(
+                        "  - <{}> → {} (фича `{}`: light add {} --features {})\n",
+                        a.tag, a.requirement, feature, a.crate_name, feature
+                    )),
+                    None => out.push_str(&format!("  - <{}> → {}\n", a.tag, a.requirement)),
+                }
             }
         }
         if !self.unknown.is_empty() {
@@ -93,6 +106,7 @@ impl CheckReport {
 
     /// Машиночитаемый отчёт (JSON) для CI.
     pub fn to_json(&self) -> serde_json::Value {
+        let registry = ComponentRegistry::builtin();
         serde_json::json!({
             "installed": self
                 .installed
@@ -108,11 +122,20 @@ impl CheckReport {
             "available": self
                 .available
                 .iter()
-                .map(|a| serde_json::json!({
-                    "tag": a.tag,
-                    "crate_name": a.crate_name,
-                    "requirement": a.requirement,
-                }))
+                .map(|a| {
+                    // Аддитивные поля: `feature`/`command` (null, если элемент
+                    // не привязан к фиче). Существующие поля не меняются.
+                    let feature = registry
+                        .by_name(&a.crate_name)
+                        .and_then(|c| c.feature_for_element(&a.tag));
+                    serde_json::json!({
+                        "tag": a.tag,
+                        "crate_name": a.crate_name,
+                        "requirement": a.requirement,
+                        "feature": feature,
+                        "command": feature.map(|f| format!("light add {} --features {}", a.crate_name, f)),
+                    })
+                })
                 .collect::<Vec<_>>(),
             "unknown": &self.unknown,
             "unused": self

@@ -49,6 +49,10 @@ pub struct AddArgs {
     /// `[plugins]` файла `light.lock`.
     #[arg(long)]
     pub force: bool,
+
+    /// Разрешить автоматический выбор pre-release версии (по умолчанию stable).
+    #[arg(long)]
+    pub pre: bool,
 }
 
 /// Устанавливает компонент в проект.
@@ -85,6 +89,9 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
         features: args.features.clone(),
         no_verify: args.no_verify,
         force: args.force,
+        // Явная `--version` имеет приоритет над `--pre`: `include_pre` влияет
+        // только на автоматический выбор из реестра (см. `plan_add_with_catalog`).
+        include_pre: args.pre,
         // ТЗ 0.17.2: ручной `light add` никогда не отключает дефолтные фичи
         // `light-fw`; прописываем явно, чтобы опция была видимой в месте вызова.
         default_features: true,
@@ -98,7 +105,10 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
             "Компонент {} уже установлен (версия {}).",
             plan.component.name, plan.component.version
         );
-        return Ok(0);
+        // Если фич не нужно добавлять — ничего не меняем (идемпотентность).
+        if plan.crate_features.is_empty() {
+            return Ok(0);
+        }
     }
 
     if opts.dry_run {
@@ -107,10 +117,18 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
     }
 
     if !opts.yes && !opts.force {
-        let prompt = format!(
-            "Добавить {} в фичу `{}`?",
-            plan.component.name, plan.feature
-        );
+        let prompt = if plan.already_installed {
+            format!(
+                "Добавить фичи `{}` к {}?",
+                plan.crate_features.join(", "),
+                plan.component.name
+            )
+        } else {
+            format!(
+                "Добавить {} в фичу `{}`?",
+                plan.component.name, plan.feature
+            )
+        };
         let confirmed = Confirm::new()
             .with_prompt(prompt)
             .default(true)
@@ -122,16 +140,29 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
     }
 
     let outcome = apply_add(&args.path, &SystemRunner, &plan, &opts)?;
-    println!(
-        "✓ {} добавлен (фича `{}`){}",
-        outcome.component.name,
-        outcome.feature,
-        if outcome.verified {
-            ", сборка проверена"
-        } else {
-            " (без проверки сборки)"
-        }
-    );
+    if plan.already_installed {
+        println!(
+            "✓ Фичи {} добавлены к {}{}",
+            plan.crate_features.join(", "),
+            plan.component.name,
+            if outcome.verified {
+                ", сборка проверена"
+            } else {
+                " (без проверки сборки)"
+            }
+        );
+    } else {
+        println!(
+            "✓ {} добавлен (фича `{}`){}",
+            outcome.component.name,
+            outcome.feature,
+            if outcome.verified {
+                ", сборка проверена"
+            } else {
+                " (без проверки сборки)"
+            }
+        );
+    }
     for extra in &outcome.added_components {
         println!("  также добавлен {extra}");
     }

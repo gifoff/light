@@ -28,7 +28,7 @@ description = "Date picker component for Light"
 repository = "https://github.com/<user>/light-fw-datepicker"
 
 [dependencies]
-light-fw = "0.23"
+light-fw = "0.24"
 
 # Для поддержки локальной разработки с Hot Reload
 [features]
@@ -39,8 +39,8 @@ dev-mode = ["light-fw/dev-mode"]
 
 ```toml
 [dependencies]
-light-fw = { version = "0.23", features = ["elements-form"] }
-light-fw-element-form = "0.23"
+light-fw = { version = "0.24", features = ["elements-form"] }
+light-fw-element-form = "0.24"
 ```
 
 ## 3. Минимальный компонент
@@ -92,7 +92,7 @@ fn main() -> light_fw::Result<()> {
 [package.metadata.light]
 kind = "widget"
 display-name = "Date Picker"
-core = "^0.23"
+core = "^0.24"
 
 [package.metadata.light.registry]
 official = false
@@ -105,6 +105,14 @@ tags = ["date", "input", "calendar"]
 [package.metadata.light.provides]
 elements = ["datepicker"]
 ```
+
+Если часть элементов доступна только за Cargo-фичами крейта (пример —
+`<table>`/`<list>` у `light-fw-ui` за `widget-table`/`widget-list`), объявите
+фичи в `[features]` и укажите карту `features` в записи встроенного реестра
+`crates/light-cli-core/registry.toml` (ключ — имя фичи, значение — элементы;
+`default` — элементы при включённых default-фичах). Тогда `light check`
+подскажет недостающую фичу вместо ложного «неизвестный тег», `light add`
+добавит её автоматически, а `light search` покажет в колонке `FEATURES`.
 
 ## 5. Проверка перед публикацией
 

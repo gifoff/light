@@ -4,6 +4,7 @@ use std::path::Path;
 
 use super::helpers::{attr_used, extract_tag_names, is_interactive, is_standard_tag, meta_to_info};
 use super::types::{AvailableComponent, CheckReport, ComponentInfo, Conflict};
+use crate::manifest::DependencyFeatures;
 use crate::metadata::load_installed;
 use crate::project::analyze_project;
 use crate::registry::ComponentRegistry;
@@ -160,25 +161,60 @@ pub fn scan_used_tags(project_root: &Path) -> crate::Result<BTreeMap<String, usi
 
 /// Чистое сопоставление использованных тегов с установленными компонентами.
 /// Используется как ядро [`build_check_report`] и для unit-тестов.
+///
+/// Эквивалент [`compare_tags_with_features`] с пустой картой фич: фичи
+/// неизвестны, все элементы установленных компонентов считаются включёнными
+/// (старое поведение — существующие тесты не ломаются).
 pub fn compare_tags(used: &BTreeMap<String, usize>, installed: &[ComponentInfo]) -> CheckReport {
+    compare_tags_with_features(used, installed, &BTreeMap::new())
+}
+
+/// Чистое сопоставление использованных тегов с установленными компонентами,
+/// с учётом фич зависимостей (`dependency_features`).
+///
+/// Тег считается «установленным», только если компонент, предоставляющий его,
+/// включает этот элемент фичами зависимости (см.
+/// [`crate::registry::ComponentInfo::is_element_enabled`]). Если фичи
+/// зависимости неизвестны (нет записи в карте) или у записи реестра пустая
+/// `features` — элемент считается включённым (консервативный fallback: лучше
+/// не показать подсказку, чем выдать ложную).
+pub fn compare_tags_with_features(
+    used: &BTreeMap<String, usize>,
+    installed: &[ComponentInfo],
+    dependency_features: &BTreeMap<String, DependencyFeatures>,
+) -> CheckReport {
     let registry = ComponentRegistry::builtin();
 
-    // Тег → обладатели (установленные компоненты, предоставляющие этот тег).
+    // Тег → обладатели (установленные компоненты, предоставляющие этот тег
+    // с включённым элементом).
     let mut tag_owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for comp in installed {
         for tag in &comp.provides.elements {
-            tag_owners
-                .entry(tag.clone())
-                .or_default()
-                .push(comp.crate_name.clone());
+            let enabled = registry
+                .by_name(&comp.crate_name)
+                .map(|info| match dependency_features.get(&comp.crate_name) {
+                    Some(state) => {
+                        info.is_element_enabled(tag, state.default_features, &state.features)
+                    }
+                    None => true,
+                })
+                .unwrap_or(true);
+            if enabled {
+                tag_owners
+                    .entry(tag.clone())
+                    .or_default()
+                    .push(comp.crate_name.clone());
+            }
         }
     }
     let installed_tags: std::collections::HashSet<&str> =
         tag_owners.keys().map(String::as_str).collect();
 
     // Классификация использованных тегов.
-    let mut available: Vec<AvailableComponent> = Vec::new();
+    let mut available: Vec<(AvailableComponent, Option<String>)> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, Option<String>)> =
+        std::collections::BTreeSet::new();
     for tag in used.keys() {
         if is_standard_tag(tag) {
             continue;
@@ -188,18 +224,36 @@ pub fn compare_tags(used: &BTreeMap<String, usize>, installed: &[ComponentInfo])
         }
         // Недостает: ищем в реестре.
         if let Some(info) = registry.component_for_element(tag) {
-            available.push(AvailableComponent {
-                tag: tag.clone(),
-                crate_name: info.name.clone(),
-                requirement: info.requirement(),
-            });
+            // Фича, открывающая тег (None — элемент доступен всегда).
+            // Дедупликация по (crate_name, feature): `<dialog>` (без фичи) и
+            // `<list>` (фича `widget-list`) одного крейта — разные подсказки;
+            // одинаковые (crate, feature) схлопываются (как раньше для
+            // `checkbox`/`radio`).
+            let feature = info.feature_for_element(tag).map(str::to_string);
+            if seen.insert((info.name.clone(), feature.clone())) {
+                available.push((
+                    AvailableComponent {
+                        tag: tag.clone(),
+                        crate_name: info.name.clone(),
+                        requirement: info.requirement(),
+                    },
+                    feature,
+                ));
+            }
         } else {
             unknown.push(tag.clone());
         }
     }
-    // Дедупликация: если несколько тегов ведут к одному крейту — один раз.
-    available.sort_by(|a, b| a.crate_name.cmp(&b.crate_name));
-    available.dedup_by(|a, b| a.crate_name == b.crate_name);
+    // Дедупликация по (crate_name, feature); сортировка по (crate_name,
+    // feature, tag).
+    available.sort_by(|a, b| {
+        (a.0.crate_name.as_str(), a.1.as_deref(), a.0.tag.as_str()).cmp(&(
+            b.0.crate_name.as_str(),
+            b.1.as_deref(),
+            b.0.tag.as_str(),
+        ))
+    });
+    let available: Vec<AvailableComponent> = available.into_iter().map(|(a, _)| a).collect();
 
     // Неиспользуемые: установлены, но их элементы/атрибуты/директивы не
     // встречены в шаблонах (атрибуты могут иметь префиксы `:`, `@`, `v-`).
@@ -213,7 +267,7 @@ pub fn compare_tags(used: &BTreeMap<String, usize>, installed: &[ComponentInfo])
         .cloned()
         .collect();
 
-    // Конфликты: тег, у которого ≥ 2 обладателей.
+    // Конфликты: тег, у которого ≥ 2 обладателей (только по включённым).
     let mut conflicts: Vec<Conflict> = Vec::new();
     for (tag, mut owners) in tag_owners {
         if owners.len() >= 2 {
@@ -241,5 +295,24 @@ pub fn build_check_report(project_root: &Path) -> crate::Result<CheckReport> {
     let used = scan_used_tags(project_root)?;
     let installed_raw = load_installed(project_root)?;
     let installed: Vec<ComponentInfo> = installed_raw.into_iter().map(meta_to_info).collect();
-    Ok(compare_tags(&used, &installed))
+    // Фичи установленных зависимостей из `Cargo.toml`: только для компонентов
+    // с записью в реестре; при `None`/ошибке не добавляем (консервативный
+    // fallback — см. [`compare_tags_with_features`]).
+    let registry = ComponentRegistry::builtin();
+    let mut dependency_features: BTreeMap<String, DependencyFeatures> = BTreeMap::new();
+    for comp in &installed {
+        if registry.by_name(&comp.crate_name).is_none() {
+            continue;
+        }
+        if let Ok(Some(state)) =
+            crate::manifest::resolve_dependency_features(project_root, &comp.crate_name)
+        {
+            dependency_features.insert(comp.crate_name.clone(), state);
+        }
+    }
+    Ok(compare_tags_with_features(
+        &used,
+        &installed,
+        &dependency_features,
+    ))
 }

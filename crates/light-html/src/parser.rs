@@ -1,5 +1,5 @@
 use super::helpers::split_interpolation;
-use super::types::{Attr, Element, Node};
+use super::types::{Attr, Element, Node, Position};
 
 /// Разбирает источник HTML-шаблона в список корневых узлов.
 ///
@@ -35,6 +35,20 @@ impl Parser<'_> {
 
     fn rest(&self) -> &str {
         &self.source[self.pos..]
+    }
+
+    /// Позиция текущего смещения `pos` в строке: номер строки и колонки
+    /// (обе 1-based). Колонка считается в байтах от начала строки.
+    fn position(&self) -> Position {
+        let line_start = self.source[..self.pos]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        Position {
+            byte_offset: self.pos,
+            line: self.line,
+            col: self.pos - line_start + 1,
+        }
     }
 
     fn starts_with(&self, prefix: &str) -> bool {
@@ -244,8 +258,8 @@ impl Parser<'_> {
     fn parse_text(&mut self) -> Result<Option<Node>, String> {
         let end = self.rest().find('<').unwrap_or(self.rest().len());
         let raw = &self.rest()[..end];
-        let start_line = self.line;
-        let segments = split_interpolation(raw, start_line)?;
+        let start = self.position();
+        let segments = split_interpolation(raw, start)?;
         self.bump_bytes(end);
         Ok(segments)
     }

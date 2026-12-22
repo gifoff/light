@@ -55,7 +55,7 @@ Light строится на нескольких принципах:
 
 ```toml
 [dependencies]
-light-fw = "0.23"
+light-fw = "0.24"
 
 [features]
 # Включает поддержку hot-reload и DevTools
@@ -164,7 +164,7 @@ Light собран по принципу «платите только за то
 интеграция доступности:
 
 ```toml
-light-fw = "0.23" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
+light-fw = "0.24" # default = ["elements-basic", "window", "softbuffer-backend", "a11y-winit"]
 ```
 
 Для показа через `wgpu` включите `wgpu-backend`. Если включены обе фичи,
@@ -262,7 +262,7 @@ light-fw = "0.23" # default = ["elements-basic", "window", "softbuffer-backend",
 Минимальная сборка — только базовые элементы без окна:
 
 ```toml
-light-fw = { version = "0.23", default-features = false, features = ["elements-basic"] }
+light-fw = { version = "0.24", default-features = false, features = ["elements-basic"] }
 ```
 
 Если шаблон использует элемент, для которого фича не включена, компилятор сообщит об ошибке и подскажет, какую фичу добавить. Пользовательскую валидацию включает `validation`; ограничения размера — `min-max-size`.
@@ -350,16 +350,16 @@ light suggest # что стоит добавить
 
 ```
 🟢 Установлено:
-  - light-fw-element-form 0.23.0 (elements: select, checkbox, radio, option)
+  - light-fw-element-form 0.24.0 (elements: select, checkbox, radio, option)
 
 🟡 Доступно (установить):
-  - datepicker → light-widget-datepicker ^0.18
+  - datepicker → light-widget-datepicker ^0.24
 
 🔴 Неизвестно (нужен плагин или кастомный элемент):
   - my-custom-tag
 
 🗑 Не используется (можно убрать из Cargo.toml):
-  - light-fw-behavior-validation 0.23.0
+  - light-fw-behavior-validation 0.24.0
 
 ⚠️ Конфликты:
   - datepicker: light-widget-datepicker, light-fw-datepicker
@@ -379,6 +379,31 @@ light suggest # что стоит добавить
 имя, версию, требование к ядру) и то, какие теги, атрибуты и директивы он
 предоставляет. Сопоставление «использование → компонент» строится по этому
 файлу; расширять набор можно, добавляя записи.
+
+Запись реестра может содержать карту `features` — какие Cargo-фичи крейта
+открывают его элементы:
+
+```toml
+[[components]]
+name = "light-fw-ui"
+kind = "widget"
+display-name = "UI Widgets"
+version = "0.24.0"
+core = "^0.24"
+elements = ["tooltip", "toast-container", "dialog", "progress", "table", "list"]
+features = { default = ["progress"], widget-progress = ["progress"], widget-table = ["table"], widget-list = ["list"] }
+```
+
+- Ключ `default` — элементы, доступные при включённых default-фичах зависимости
+  (у `light-fw-ui` по умолчанию включены `async-runtime` и `widget-progress`).
+- Элементы, не упомянутые в карте (`tooltip`, `toast-container`, `dialog`),
+  доступны всегда.
+- Пустая или отсутствующая карта (старые записи) — все элементы доступны всегда.
+
+CLI использует эту карту как единый источник: `light check` отличает
+выключенную фичу от неизвестного тега и подсказывает команду установки,
+`light add` автоматически добавляет нужные фичи по шаблонам, `light search`
+показывает колонку `FEATURES` (и поле `feature_hints` в JSON).
 
 ### Манифест компонента
 
@@ -437,18 +462,22 @@ Light doctor
   ⚠ light.lock отсутствует (воспроизводимость не гарантирована)
 
 Компоненты (1):
-  ✓ light-fw-element-form 0.23.0 (совместим)
+  ✓ light-fw-element-form 0.24.0 (совместим)
 ```
 
 ### `light search <запрос>`
 
 Ищет компоненты на crates.io через API. Показываются только крейты с префиксом
-`light-fw-` и крейты, в описании которых упоминается `light`:
+`light-fw-` и крейты, в описании которых упоминается `light`. По умолчанию
+выбираются только стабильные версии; флаг `--pre` включает pre-release (в
+`--json`-выводе добавляется поле `"pre": bool`). Колонка `FEATURES` показывает
+подсказки фич из встроенного реестра (у внешних крейтов она пустая); в
+`--json` то же доступно в аддитивном поле `results[].feature_hints`:
 
 ```
 $ light search datepicker
-NAME                           VERSION    DESCRIPTION                                                  URL
-light-fw-datepicker            0.1.0      Date picker for Light                                        https://crates.io/crates/light-fw-datepicker
+NAME                           VERSION    DESCRIPTION                                                  FEATURES                                                         URL
+light-fw-datepicker            0.1.0      Date picker for Light                                                                                                         https://crates.io/crates/light-fw-datepicker
 ```
 
 Если ничего не найдено, команда печатает
@@ -465,6 +494,7 @@ light-fw-datepicker            0.1.0      Date picker for Light                 
 | Флаг                | Значение                                                        |
 | ------------------- | ---------------------------------------------------------------- |
 | `--version <ver>`   | Зафиксировать конкретную версию (по умолчанию — из реестра).     |
+| `--pre`             | Разрешить автоматический выбор pre-release версии (по умолчанию только stable); явный `--version` имеет приоритет. |
 | `--feature <имя>`   | Какую фичу включить (по умолчанию — выведенную из имени).        |
 | `--features <список>` | Фичи самого добавляемого крейта (через запятую).               |
 | `--no-verify`       | Не запускать `cargo check` после изменения.                       |
@@ -486,6 +516,22 @@ crates.io; его собственные фичи передаются флаг�
 $ light add light-fw-datepicker --features calendar,timezone --yes
 ✓ light-fw-datepicker добавлен (фича `datepicker`), сборка проверена
 ```
+
+Компонент из встроенного реестра с фиче-зависимыми элементами (например,
+`<list>` у `light-fw-ui`, фича `widget-list`) можно добавить с нужной фичей
+явно — или доверить выбор `light add`: если в шаблонах уже есть `<list>`,
+недостающая фича добавится к зависимости автоматически (`<progress>` входит в
+default-фичи и явной фичи не требует). `light check` подсказывает
+недостающую фичу, а для уже установленного крейта `light add` дописывает её в
+существующую зависимость:
+
+```bash
+light add light-fw-ui --features widget-list
+```
+
+Примечание: `<table>` — стандартный тег ядра, поэтому `light check`/`light dev`
+не требуют для него компонент (фича `widget-table` нужна самому виджету
+таблицы данных).
 
 Если новый компонент предоставляет тот же элемент (`provides.elements`), что
 и уже установленный, `light add` останавливается:
@@ -604,7 +650,7 @@ $ light add light-fw-datepicker --features calendar,timezone --yes
 Для `<image>` включите фичу `image-support`:
 
 ```toml
-light-fw = { version = "0.23", features = ["image-support"] }
+light-fw = { version = "0.24", features = ["image-support"] }
 ```
 
 ```html
@@ -638,7 +684,7 @@ fn load_avatar(path: &Path) -> light_fw::Result<ImageData> {
 диалог доступен с фичей `file-dialog`:
 
 ```toml
-light-fw = { version = "0.23", features = ["image-support", "file-dialog"] }
+light-fw = { version = "0.24", features = ["image-support", "file-dialog"] }
 ```
 
 ```rust
@@ -797,11 +843,72 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 - `required` — булево (`true`/`1`/`yes`/`on`);
 - `required-indicator` — `none`, `*` или цвет.
 
+> Значение динамического атрибута может быть не только путём к свойству, но и статическим выражением (см. раздел «Статические выражения»). Отдельное выражение `null` означает отсутствие динамической привязки: для встроенных атрибутов применяется статическое значение или дефолт (у встроенных управляющих элементов `:disabled` → `false`, у `<button>` `:type` → статический `type`/дефолт), собственный атрибут (включая кастомные элементы) не передаётся.
+
 Некорректное динамическое значение в debug-сборке вызывает `debug_assert!` (ошибка разработчика), а в release молча берётся значение по умолчанию.
 
 Динамические привязки работают и у типов узлов: `:type` у `<button>` (`submit`/`button`/`reset`), `:placeholder`/`:textarea`/`:resize` у полей ввода, `:value` у `<radio>` и `<option>`. Атрибуты, которые читаются во время выполнения (`:cursor`, `:tabindex`, `:class`, `:role`, `:aria-*`, собственные атрибуты), и так поддерживают `:` — их значение попадает в дерево как строка.
 
 > У `<window>` размеры читаются только при создании окна, поэтому динамические `:width`/`:height` там не применяются.
+
+### Статические выражения (0.24.0)
+
+В шаблонах можно использовать выражения. Они парсятся и компилируются в Rust-код
+на этапе компиляции и вычисляются в момент рендеринга (статический путь). В
+runtime-режиме (`runtime-templates`, то есть `light dev`) выражения
+интерпретируются на лету (0.24.0) — с ограничениями, см. ниже. Выражения
+разрешены в интерполяциях `{{ … }}`, условиях `v-if`/`v-else-if` и динамических
+атрибутах `:attr` (включая атрибуты кастомных элементов). У встроенных элементов
+специальные привязки `:visible`, `:z`, `:src` и `:validator` выражения не
+принимают; у кастомных элементов `:id`/`:class` плагину не передаются.
+
+**Поддерживается:**
+- литералы;
+- пути и цепочки полей (`count`, `state.count`);
+- унарные `!` и `-`;
+- арифметика `+ - * / %`;
+- сравнения `== != < > <= >=`;
+- логические `&&` и `||`;
+- скобки;
+- вызовы методов без точки (`quantity(count)` → `self.quantity(...)`);
+- вызовы методов по пути с точкой (`state.count()` → `self.state().count()`);
+- тернарник `a ? b : c` (переводится в `if a { b } else { c }`; только на верхнем уровне, правосторонняя ассоциативность — вложенные тернарники разрешены в обеих ветках).
+
+**Отдельное выражение `null`:** в тексте/интерполяции — пустая строка; в
+`v-if`/`v-else-if` и в ветках тернарника — ошибка компиляции; в `:attr` —
+динамическая привязка не задана: для встроенных атрибутов применяется
+статическое значение или дефолт (у встроенных управляющих элементов
+`:disabled` — `false`, у `<button>` `:type` — статический `type` или дефолт);
+собственный атрибут (включая атрибуты кастомных элементов) не передаётся.
+
+**Не поддерживается:** замыкания, блоки, присваивания, циклы, макросы, явный
+`self`, модульные/абсолютные пути (`foo::bar`, `::foo`) и вызовы через них,
+generic-аргументы в пути, turbofish (`foo::<i32>()`), qself (`<i32>::foo`,
+`Vec::<i32>::new()`), индексация, операторы `?`/`await`, вызов локальной
+переменной `v-for` как функции (`item()`), тернарник не на верхнем уровне
+(`(a ? b : c)`, `foo(a ? b : c)`), отдельное выражение `null` в ветках
+тернарника и в `v-if`/`v-else-if`.
+
+**Ограничения:**
+- `v-for` остаётся «простой путь + ident»;
+- `v-model` и имена обработчиков событий (`@click` и др.) не принимают выражения;
+- `:visible`/`:z`, `:src`, `:validator` у встроенных элементов и интерполяция
+  `name="{{ … }}"` у кастомных элементов остаются вне статических выражений
+  (`:id`/`:class` у кастомных элементов не передаются плагину);
+- тернарник поддерживается только на верхнем уровне выражения (правосторонне ассоциативен);
+- в runtime-режиме (`runtime-templates`) выражения интерпретируются на лету:
+  простые пути, арифметика, сравнения, `&&`/`||`, унарные `!`/`-`, скобки,
+  верхнеуровневый тернарник. Не интерпретируются: вызовы методов (откат на
+  статическое дерево с однократной диагностикой), точечные пути (`state.count`),
+  float-литералы, char-литералы, raw-строки. При ошибке оценки (неизвестное
+  поле, деление на ноль, переполнение, несовместимые типы, `null` в условии)
+  рендер шаблона целиком откатывается на статическое дерево.
+
+**Пример:**
+```html
+<div v-if="count > 0">Пунктов: {{ count + 1 }}</div>
+<button :width="count * 10">…</button>
+```
 
 ### Выравнивание содержимого (`align-items` / `justify-content`)
 
@@ -967,7 +1074,7 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.23" }
+light-fw-ui = { version = "0.24" }
 ```
 
 В `main.rs` (обязательно, иначе линкер вырежет registration из `distributed_slice`):
@@ -1019,7 +1126,7 @@ elements = ["progress"]
 
 ### Ограничения
 
-- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+- Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.24", default-features = false, features = ["async-runtime"] }`.
 
 ## Таблица и список
 
@@ -1031,8 +1138,8 @@ elements = ["progress"]
 
 ```toml
 [dependencies]
-light-fw = "0.23"
-light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }
+light-fw = "0.24"
+light-fw-ui = { version = "0.24", features = ["widget-table", "widget-list"] }
 ```
 
 (Дефолт-фичи `light-fw-ui` — `async-runtime` и `widget-progress` — сохраняются; как их вырезать — см. «Ограничения».)
@@ -1117,8 +1224,8 @@ let feed = ListHandle::new("feed", items);     // items: Vec<TextItem>
 
 ### Ограничения
 
-- Фичи `widget-table` / `widget-list` **не входят** в default — подключаются явно через `features` (в примерах: `light-fw-ui = { version = "0.23", features = ["widget-table", "widget-list"] }`).
-- `default-features = false` отключает дефолтные фичи (`async-runtime`, `widget-progress`), а не таблицы/список: `light-fw-ui = { version = "0.23", default-features = false, features = ["async-runtime"] }`.
+- Фичи `widget-table` / `widget-list` **не входят** в default — подключаются явно через `features` (в примерах: `light-fw-ui = { version = "0.24", features = ["widget-table", "widget-list"] }`).
+- `default-features = false` отключает дефолтные фичи (`async-runtime`, `widget-progress`), а не таблицы/список: `light-fw-ui = { version = "0.24", default-features = false, features = ["async-runtime"] }`.
 - `<list>` не поддерживает слоты (дети игнорируются).
 - Ограничения `Style` (задокументировано, не чинится): нет `font-weight` / `border-radius` / border по отдельным сторонам / `gap` / `:hover`; CSS-классы не применяются к программно собранному поддереву.
 
@@ -1182,7 +1289,7 @@ let feed = ListHandle::new("feed", items);     // items: Vec<TextItem>
 | Директива    | Назначение                                                      |
 | ------------ | -------------------------------------------------------------- |
 | `{{ path }}` | Интерполяция значения свойства в текстовом узле (`Привет, {{ name }}`). |
-| `v-if`       | Узел создаётся, только если условие истинно. Поддерживает `!`. **Если условие ложно, узел пропускается — соседи в том же контейнере продолжают рендериться независимо.** |
+| `v-if`       | Узел создаётся, только если условие истинно. Поддерживает статические выражения (арифметика, сравнения, `&&`/`||`, тернарник, вызовы методов — см. раздел «Статические выражения»). **Если условие ложно, узел пропускается — соседи в том же контейнере продолжают рендериться независимо.** |
 | `v-else-if`  | Следующая ветка цепочки `v-if` (без `v-if` — ошибка сборки).   |
 | `v-else`     | Финальная ветка цепочки (без предшествующего `v-if` — ошибка сборки). |
 | `v-for`      | Повторяет узел для каждого элемента коллекции.                 |
@@ -1471,7 +1578,7 @@ struct App {}
 ```toml
 [dependencies]
 light-fw = { path = "crates/light-fw", features = ["softbuffer-backend"] }
-light-fw-ui = { version = "0.23" }
+light-fw-ui = { version = "0.24" }
 ```
 
 В `main.rs` (обязательно):
@@ -1718,7 +1825,7 @@ items.each(|item| println!("{item}"));
 // Cargo.toml
 // [dependencies]
 // light-fw-core = { path = "…", default-features = false }
-// (для crates.io-версии: light-fw-core = { version = "0.23", default-features = false })
+// (для crates.io-версии: light-fw-core = { version = "0.24", default-features = false })
 
 use light_fw_core::reactive::Property;
 use light_fw_core::watch;
@@ -2633,7 +2740,7 @@ pub struct Datepicker { /* … */ }
 ```toml
 # Cargo.toml приложения
 [dependencies]
-light-fw-icons = "0.23"
+light-fw-icons = "0.24"
 
 # Разрешает тег `<icon>` макросу `#[template]` в этом пакете.
 [package.metadata.light.provides]

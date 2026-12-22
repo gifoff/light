@@ -153,10 +153,10 @@ impl CustomElement for List {
 /// Фабрика плагина: регистрирует кастомный элемент `list`
 /// (distributed-slice). `const`: все поля — `&'static`/`fn pointer`.
 ///
-/// `core_version_req: "^0.23"` — согласовано с другими виджетами light-fw-ui.
+/// `core_version_req: "^0.24"` — согласовано с другими виджетами light-fw-ui.
 const LIST: CustomElementFactory = CustomElementFactory {
     tag: "list",
-    core_version_req: "^0.23",
+    core_version_req: "^0.24",
     crate_name: "light-fw-ui",
     provides: &["list"],
     factory: || Box::new(List::new()),
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(factory.tag, "list");
         assert_eq!(factory.crate_name, "light-fw-ui");
         assert_eq!(factory.provides, &["list"]);
-        assert_eq!(factory.core_version_req, "^0.23");
+        assert_eq!(factory.core_version_req, "^0.24");
     }
 
     /// B-UI-3: тема — корень: ширина 100%, фон ROW_BG, рамка 1px BORDER.

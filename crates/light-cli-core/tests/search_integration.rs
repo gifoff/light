@@ -394,3 +394,224 @@ components = []
         other => panic!("expected Fatal(IncompatibleCore), got {other:?}"),
     }
 }
+
+/// Регресс-тест (T17/S3): старый `fetch_crates_io` брал
+/// `max_stable_version` (без учёта `versions[]`), поэтому yanked-версию
+/// возвращал как последнюю. Новый код считает верхнеуровневый `versions[]`,
+/// пропуская yanked и (без `--pre`) pre-release.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_crates_io_excludes_yanked_and_pre() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/light-widget-test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/json")
+                .set_body_string(
+                    r#"{
+                        "crate": {
+                            "max_stable_version": "0.26.0",
+                            "max_version": "0.26.0"
+                        },
+                        "versions": [
+                            { "num": "0.24.0", "yanked": false },
+                            { "num": "0.25.0-alpha.1", "yanked": false },
+                            { "num": "0.26.0", "yanked": true }
+                        ]
+                    }"#,
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let version = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        client
+            .latest_version("light-widget-test")
+            .expect("latest_version")
+    })
+    .await
+    .expect("spawn_blocking join")
+    .expect("version found");
+    assert_eq!(
+        version.to_string(),
+        "0.24.0",
+        "yanked 0.26.0 должно быть исключено, pre без --pre не выбрано"
+    );
+}
+
+/// S3/T17: `fetch_crates_io_with` — выбор версии через верхнеуровневый
+/// `versions[]` с учётом `include_pre` (`--pre`). Yanked исключается всегда.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_crates_io_with_selects_by_pre_flag() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/light-widget-test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/json")
+                .set_body_string(
+                    r#"{
+                        "crate": {
+                            "max_stable_version": "0.24.0",
+                            "max_version": "0.25.0-alpha.1"
+                        },
+                        "versions": [
+                            { "num": "0.24.0", "yanked": false },
+                            { "num": "0.25.0-alpha.1", "yanked": false },
+                            { "num": "0.26.0", "yanked": true }
+                        ]
+                    }"#,
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let (stable, pre) = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        (
+            client
+                .latest_version_with("light-widget-test", false)
+                .expect("latest_version_with stable"),
+            client
+                .latest_version_with("light-widget-test", true)
+                .expect("latest_version_with pre"),
+        )
+    })
+    .await
+    .expect("spawn_blocking join");
+    assert_eq!(
+        stable.as_ref().map(|v| v.to_string()),
+        Some("0.24.0".to_string()),
+        "без --pre должна выбираться stable, а не yanked/pre"
+    );
+    assert_eq!(
+        pre.as_ref().map(|v| v.to_string()),
+        Some("0.25.0-alpha.1".to_string()),
+        "с --pre должна выбираться pre, yanked 0.26.0 исключено"
+    );
+}
+
+/// S3/T17: `fetch_crates_io_with` — fallback на `max_*`, когда верхнеуровневый
+/// `versions[]` отсутствует.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_crates_io_with_fallback_to_max_fields() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/light-widget-test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/json")
+                .set_body_string(
+                    r#"{
+                        "crate": {
+                            "max_stable_version": "0.24.0",
+                            "max_version": "0.25.0-alpha.1"
+                        }
+                    }"#,
+                ),
+        )
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let (stable, pre) = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        (
+            client
+                .latest_version_with("light-widget-test", false)
+                .expect("latest_version_with stable"),
+            client
+                .latest_version_with("light-widget-test", true)
+                .expect("latest_version_with pre"),
+        )
+    })
+    .await
+    .expect("spawn_blocking join");
+    assert_eq!(
+        stable.as_ref().map(|v| v.to_string()),
+        Some("0.24.0".to_string()),
+        "fallback без --pre: max_stable"
+    );
+    assert_eq!(
+        pre.as_ref().map(|v| v.to_string()),
+        Some("0.25.0-alpha.1".to_string()),
+        "fallback с --pre: max_version"
+    );
+}
+
+/// S3/T17: `fetch_crates_io_with` — 404 → `None`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_crates_io_with_not_found_returns_none() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates/light-widget-missing"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let version = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        client
+            .latest_version_with("light-widget-missing", true)
+            .expect("latest_version_with")
+    })
+    .await
+    .expect("spawn_blocking join");
+    assert_eq!(version, None, "404 → None");
+}
+
+/// S3/T17: `fetch_crates_io_search_with` — версия в поиске выбирается с учётом
+/// `include_pre`; без флага pre не показывать молча.
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_crates_io_search_with_selects_by_pre_flag() {
+    let server = MockServer::start().await;
+    let search_body = serde_json::json!({
+        "crates": [
+            {
+                "name": "light-widget-test",
+                "max_stable_version": "0.24.0",
+                "max_version": "0.25.0-alpha.1",
+                "description": "Test widget",
+                "downloads": 10
+            }
+        ]
+    })
+    .to_string();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/crates"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/json")
+                .set_body_string(search_body),
+        )
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let (stable, pre) = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        (
+            client
+                .search_with_pre("test", 30, false)
+                .expect("search_with_pre stable"),
+            client
+                .search_with_pre("test", 30, true)
+                .expect("search_with_pre pre"),
+        )
+    })
+    .await
+    .expect("spawn_blocking join");
+    assert_eq!(stable.len(), 1);
+    assert_eq!(stable[0].version, "0.24.0");
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0].version, "0.25.0-alpha.1");
+}
