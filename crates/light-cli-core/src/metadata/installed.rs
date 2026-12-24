@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -6,45 +7,60 @@ use crate::process::{CommandRunner, SystemRunner};
 
 use super::types::{ComponentMetadata, LIGHT_CORE_VERSION, ValidationError};
 use crate::manifest::{Provides, parse_manifest_from_text};
+use crate::registry::ComponentRegistry;
 
 /// Собирает метаданные ВСЕХ установленных Light-компонентов в проекте
 /// (published, path, git) через `cargo metadata`.
 ///
-/// Вызываемый **без** `--no-deps`: при этом в `packages` попадают не только
-/// root-пакет, но и транзитивные зависимости (включая опциональные, активные
-/// в текущей feature-конфигурации). Именно так становится видимым
-/// `light-fw-element-form` (`checkbox`/`radio`/`select`/`option`) — при
-/// `--no-deps` он пропал бы, и `light dev`/`light check` объявляли `<checkbox>`
-/// «не установлен», запуская ложный auto-install (регрессия 0.20.2).
+/// Вызываемый **без** `--no-deps` и **с** `--all-features`: при этом в
+/// `packages` попадают не только root-пакет, но и транзитивные зависимости,
+/// включая **опциональные** (активные в текущей feature-конфигурации). Именно
+/// так становится видимым `light-fw-element-form` (`checkbox`/`radio`/
+/// `select`/`option`), объявленный как `optional = true`: без
+/// `--all-features` `cargo metadata` его пропускает, и `light dev`/`light
+/// check` объявляли `<checkbox>` «не установлен», запуская ложный auto-install
+/// (регрессия 0.20.2 / BUG-10).
 ///
 /// Для каждого пакета, чей `Cargo.toml` (в `.cargo/registry/...` для
 /// опубликованных крейтов это `Cargo.toml.orig`) содержит секцию
 /// `[package.metadata.light]`, возвращает [`ComponentMetadata`] (имя, версия и
 /// `provides` из манифеста). Пакеты без секции пропускаются; один и тот же
 /// пакет может появиться несколько раз (workspace-мембры с одинаковыми
-/// name+version), дубликаты удаляются по паре `(name, version)`. Если `cargo
-/// metadata` завершился ошибкой (нет cargo в PATH, пустой stdout, битый JSON),
-/// функция **не** возвращает ошибку — печатает предупреждение на stderr и
-/// возвращает пустой вектор. Это делает `light check` устойчивым: отчёт
-/// формируется по данным из bundled registry и сканера шаблонов, а «Установлено»
-/// будет просто пусто (или некорректно, если компоненты есть, но `cargo`
-/// недоступен). Для интерактивного использования это приемлемо: пользователь
+/// name+version), дубликаты удаляются по паре `(name, version)`.
+///
+/// Если `cargo metadata` завершился ошибкой (нет cargo в PATH, пустой stdout,
+/// битый JSON, unpublished-пакет, проект без целей), функция **не**
+/// возвращает ошибку: печатает предупреждение на stderr и возвращает
+/// компонентную картину, синтезированную из манифеста проекта
+/// ([`installed_components_from_manifest`]). Это делает `light check`
+/// устойчивым: отчёт формируется по данным из bundled registry и сканера
+/// шаблонов, а «Установлено» заполняется известными компонентами из
+/// `[dependencies]`, даже когда `cargo` недоступен или не может разрешить
+/// проект. Для интерактивного использования это приемлемо: пользователь
 /// видит предупреждение и может повторить команду в рабочей среде.
 pub fn load_installed(project_root: &Path) -> Result<Vec<ComponentMetadata>> {
     let result = (|| -> Result<Vec<ComponentMetadata>> {
         let runner = SystemRunner;
         let out = runner.run(
             "cargo",
-            &["metadata".into(), "--format-version".into(), "1".into()],
+            &[
+                "metadata".into(),
+                "--format-version".into(),
+                "1".into(),
+                "--all-features".into(),
+            ],
             Some(project_root),
         )?;
         load_installed_from_json(&out.stdout)
     })();
     match result {
-        Ok(v) => Ok(v),
+        Ok(v) => Ok(merge_installed(
+            v,
+            installed_components_from_manifest(project_root),
+        )),
         Err(e) => {
             eprintln!("warning: cargo metadata failed: {e}");
-            Ok(Vec::new())
+            Ok(installed_components_from_manifest(project_root))
         }
     }
 }
@@ -105,6 +121,66 @@ pub fn load_installed_from_json(json: &str) -> Result<Vec<ComponentMetadata>> {
         });
     }
     Ok(installed)
+}
+
+/// Разбирает манифест проекта и синтезирует метаданные установленных
+/// Light-компонентов по встроенному реестру.
+///
+/// Фолбэк для [`load_installed`]: когда `cargo metadata` недоступен (нет
+/// cargo в PATH, unpublished-пакет, проект без целей) или опциональная
+/// зависимость не видна в его выводе, известность компонента определяется
+/// по именам из `[dependencies]` манифеста: каждое имя, найденное во
+/// встроенном реестре, превращается в [`ComponentMetadata`] с `provides` из
+/// реестра. Версия берётся из требования в манифесте (если есть), иначе из
+/// последней версии из реестра. Функция чистая: только чтение файлов, без
+/// запуска процессов.
+pub(crate) fn installed_components_from_manifest(project_root: &Path) -> Vec<ComponentMetadata> {
+    use crate::manifest::{collect_dependency_details, read_cargo_toml};
+
+    let Ok(text) = read_cargo_toml(&project_root.join("Cargo.toml")) else {
+        return Vec::new();
+    };
+    let Ok(deps) = collect_dependency_details(&text, project_root) else {
+        return Vec::new();
+    };
+    let registry = ComponentRegistry::builtin();
+    deps.into_iter()
+        .filter_map(|dep| {
+            let info = registry.by_name(&dep.name)?;
+            let version = match dep.version {
+                Some(v) => v,
+                None => info.latest_version.to_string(),
+            };
+            Some(ComponentMetadata {
+                crate_name: dep.name,
+                version,
+                kind: Some(manifest_kind_str(info.kind)),
+                core_version_req: Some(info.core_requirement.to_string()),
+                provides_elements: info.provides.elements.clone(),
+                provides_attributes: info.provides.attributes.clone(),
+                provides_directives: info.provides.directives.clone(),
+                requires_components: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// Объединяет результаты `cargo metadata` (с приоритетом) с синтезом из
+/// манифеста. Компоненты из metadata выигрывают; синтез заполняет пробелы —
+/// опциональные зависимости, которые `cargo metadata` не видит, и проект,
+/// который он не может разрешить. Дубликаты по имени пакета убираются.
+pub(crate) fn merge_installed(
+    metadata: Vec<ComponentMetadata>,
+    synthesized: Vec<ComponentMetadata>,
+) -> Vec<ComponentMetadata> {
+    let mut out = metadata;
+    let mut known: BTreeSet<String> = out.iter().map(|m| m.crate_name.clone()).collect();
+    for s in synthesized {
+        if known.insert(s.crate_name.clone()) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// Проверяет `core`-требование против текущей версии ядра.

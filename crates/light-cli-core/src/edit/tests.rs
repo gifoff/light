@@ -242,6 +242,30 @@ mod tests {
         );
     }
 
+    /// Variant A (регрессия): при удалении компонента опустевшая фича (`full`)
+    /// удаляется, а её имя также убирается из `default` — иначе `default`
+    /// ссылалась бы на несуществующую фичу.
+    #[test]
+    fn remove_dependency_strips_removed_feature_from_default() {
+        let mut doc = parse(
+            "[dependencies]\nlight-fw-element-form = { workspace = true, optional = true }\n\n\
+             [features]\ndefault = [\"full\"]\nfull = [\"dep:light-fw-element-form\"]\n",
+        )
+        .unwrap();
+        remove_dependency(&mut doc, "light-fw-element-form").unwrap();
+        let out = doc.to_string();
+        assert!(!out.contains("light-fw-element-form"), "{out}");
+        assert!(
+            out.contains("default = []"),
+            "default очищен от удалённой фичи: {out}"
+        );
+        assert!(
+            !out.contains("default = [\"full\"]"),
+            "default не ссылается на full: {out}"
+        );
+        assert!(!out.contains("full = ["), "опустевшая full удалена: {out}");
+    }
+
     #[test]
     fn features_containing_reports_matches() {
         let text = "[features]\nfull = [\"dep:light-fw-element-form\"]\nminimal = []\n";
