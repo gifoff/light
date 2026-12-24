@@ -14,6 +14,7 @@ mod cmd_search;
 mod cmd_suggest;
 mod cmd_update;
 mod cmd_vendor;
+mod interaction;
 
 #[derive(Parser)]
 #[command(name = "light", version, about = "Менеджер компонентов Light")]
