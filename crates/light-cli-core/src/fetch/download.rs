@@ -11,8 +11,10 @@ use std::time::Duration;
 use crate::error::{Error, Result};
 
 /// Повторных попыток по умолчанию.
+#[cfg(feature = "network")]
 pub(crate) const DEFAULT_MAX_ATTEMPTS: usize = 3;
 /// Задержка между попытками по умолчанию.
+#[cfg(feature = "network")]
 pub(crate) const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// Транспорт: получение байтов по URL (Strategy).
@@ -87,6 +89,7 @@ impl Downloader {
 
     /// Создаёт загрузчик с дефолтными параметрами
     /// ([`DEFAULT_MAX_ATTEMPTS`], [`DEFAULT_RETRY_DELAY`]).
+    #[cfg(feature = "network")]
     pub(crate) fn default_with(transport: impl DownloadTransport + 'static) -> Self {
         Self::new(transport, DEFAULT_MAX_ATTEMPTS, DEFAULT_RETRY_DELAY)
     }

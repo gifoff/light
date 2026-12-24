@@ -8,7 +8,10 @@
 /// Каталог разрешения компонентов для проекта.
 pub mod catalog;
 /// Транспортный загрузчик `.crate` (retry + sha256); сетевой транспорт —
-/// под `network`.
+/// под `network`. Без `network` модуль собирается только в тестах: до S3.4
+/// production-код ядра его не вызывает (clippy `-D warnings` без
+/// `--all-features` иначе считает все элементы мёртвым кодом).
+#[cfg(any(feature = "network", test))]
 pub(crate) mod download;
 /// Вспомогательные функции и запись зависимостей.
 pub mod helpers;
