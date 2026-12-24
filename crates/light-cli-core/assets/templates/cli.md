@@ -18,7 +18,10 @@ cargo install light
 
 Создаёт новый проект Light (`ИМЯ` — имя проекта и крейта). Флаг `--with`
 подключает компоненты (форм, валидации), `--template` — готовый showcase-шаблон,
-`--minimal` — только `Cargo.toml` и `src/main.rs`. **`--headless` (0.21.0)** —
+`--minimal` — не создаёт `.gitignore` и `light.lock`; остальной скелет создаётся
+как обычно (`Cargo.toml`, `src/main.rs`, `.cargo/config.toml`, `light.config.json`,
+`AGENTS.md`, `templates/…`; для `--headless` — свой набор без GUI-файлов).
+**`--headless` (0.21.0)** —
 порождает проект без GUI: зависимость только `light-fw-core = { version = "0.24", default-features = false }`
 (без winit, без окна), `main.rs` содержит пример с `Property` + `watch` (реактивный
 счётчик, подписчик печатает новое значение). Для чистой реактивной логики.
