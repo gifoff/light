@@ -1481,4 +1481,37 @@ mod tests {
             "log_path нормализован"
         );
     }
+
+    /// FIX-TZ §1.1.1: `wait_or_kill_child` — если ребёнок жив (не reaped), он
+    /// завершается и собирается за ~2 с (лимит ожидания), а не дожидаётся
+    /// естественного выхода. Проверяем на долгоживущем процессе:
+    /// `ping -n 30 127.0.0.1` (Windows) / `sleep 30` (Unix).
+    #[test]
+    fn wait_or_kill_child_kills_long_running() {
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn ping")
+        } else {
+            std::process::Command::new("sleep")
+                .args(["30"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn sleep")
+        };
+        let started = std::time::Instant::now();
+        let reaped = wait_or_kill_child(&mut child, false);
+        assert!(reaped, "ребёнок собран после wait_or_kill_child");
+        // Килл должен завершить процесс за ~2 с (лимит ожидания), а не дождаться
+        // его естественного выхода (~30 с).
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "wait_or_kill_child убил ребёнка за {} с (должно быть <5, не ждать 30)",
+            started.elapsed().as_secs()
+        );
+    }
 }
