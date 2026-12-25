@@ -1602,9 +1602,15 @@ fn summary_field_is_rfc3339(summary_text: &str, field: &str) {
             "{field}: на позиции {i} ожидалась цифра, а {c:?} в {ts:?}"
         );
     }
-    assert!(ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-', "{field}: {ts:?}");
+    assert!(
+        ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-',
+        "{field}: {ts:?}"
+    );
     assert!(ts.as_bytes()[10] == b'T', "{field}: {ts:?}");
-    assert!(ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':', "{field}: {ts:?}");
+    assert!(
+        ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':',
+        "{field}: {ts:?}"
+    );
     assert!(ts.as_bytes()[19] == b'Z', "{field}: {ts:?}");
 }
 
@@ -1874,9 +1880,16 @@ fn devtools_session_stop_stops_instance_and_session() {
         stop_stdout.contains("light dev instance stopped:"),
         "не найдена строка об остановке экземпляра: {stop_stdout}"
     );
-    assert!(session_path.join("summary.md").exists(), "summary.md создан");
     assert!(
-        !dir.path().join(".light").join("agent-sessions").join("current").exists(),
+        session_path.join("summary.md").exists(),
+        "summary.md создан"
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
         "current удалён"
     );
     assert!(
@@ -1946,7 +1959,12 @@ fn devtools_session_stop_active_session_no_instance() {
     );
     // current снят.
     assert!(
-        !scratch.path().join(".light").join("agent-sessions").join("current").exists(),
+        !scratch
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
         "current снят"
     );
     // summary.md создан в каталоге сессии.
@@ -1991,7 +2009,11 @@ fn devtools_session_stop_instance_no_active_session() {
     );
     // current отсутствует (без --agent).
     assert!(
-        !dir.path().join(".light").join("agent-sessions").join("current").exists(),
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
         "current отсутствует"
     );
     let stop = light()

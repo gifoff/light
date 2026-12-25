@@ -528,17 +528,21 @@ mod tests {
         let ts = now_rfc3339();
         // Паттерн: 4-2-2 цифры + T + 2-2-2 цифры + Z, ровно 20 символов.
         assert_eq!(ts.len(), 20, "длина RFC3339 без микросекунд: {ts:?}");
-        assert!(ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-', "даты в {ts:?}");
+        assert!(
+            ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-',
+            "даты в {ts:?}"
+        );
         assert!(ts.as_bytes()[10] == b'T', "T в {ts:?}");
-        assert!(ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':', "':' в {ts:?}");
+        assert!(
+            ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':',
+            "':' в {ts:?}"
+        );
         assert!(ts.as_bytes()[19] == b'Z', "Z в {ts:?}");
         assert!(
-            ts.chars()
-                .enumerate()
-                .all(|(i, c)| match i {
-                    4 | 7 | 10 | 13 | 16 | 19 => c == '-' || c == 'T' || c == ':' || c == 'Z',
-                    _ => c.is_ascii_digit(),
-                }),
+            ts.chars().enumerate().all(|(i, c)| match i {
+                4 | 7 | 10 | 13 | 16 | 19 => c == '-' || c == 'T' || c == ':' || c == 'Z',
+                _ => c.is_ascii_digit(),
+            }),
             "цифры и сепараторы в правильных местах: {ts:?}"
         );
     }
@@ -689,7 +693,10 @@ mod tests {
         let id = guard.id().to_owned();
         drop(guard);
         assert!(
-            sessions_dir(dir.path()).join(&id).join(SUMMARY_FILE).is_file(),
+            sessions_dir(dir.path())
+                .join(&id)
+                .join(SUMMARY_FILE)
+                .is_file(),
             "fallback-сессия финализирована"
         );
 
@@ -699,7 +706,10 @@ mod tests {
         let id = guard.id().to_owned();
         drop(guard);
         assert!(
-            sessions_dir(dir.path()).join(&id).join(SUMMARY_FILE).is_file(),
+            sessions_dir(dir.path())
+                .join(&id)
+                .join(SUMMARY_FILE)
+                .is_file(),
             "fallback-сессия финализирована"
         );
 
@@ -753,17 +763,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let guard = SessionGuard::start_agent_session(dir.path()).expect("start");
         let id = guard.id().to_owned();
-        let summary = guard
-            .finish()
-            .expect("finish")
-            .expect("путь к summary");
+        let summary = guard.finish().expect("finish").expect("путь к summary");
         assert!(summary.is_file(), "summary.md существует");
         assert!(!current_marker_path(dir.path()).exists(), "current снят");
         // guard потреблён finish(); его Drop уже прошёл безопасно. Повторная
         // финализация — тот же путь, без перезаписи.
         let before = std::fs::metadata(&summary).expect("metadata before");
         let again = finalize_session(dir.path(), &id).expect("finalize again");
-        assert_eq!(again, Some(summary.clone()), "второй финализар возвращает тот же путь");
+        assert_eq!(
+            again,
+            Some(summary.clone()),
+            "второй финализар возвращает тот же путь"
+        );
         assert_eq!(
             std::fs::metadata(&summary).expect("metadata after").len(),
             before.len(),
@@ -781,7 +792,10 @@ mod tests {
         let id_b = start_session_replacing_active(dir.path()).expect("start B");
         assert_ne!(id_a, id_b, "создан новый id");
         assert!(
-            sessions_dir(dir.path()).join(&id_a).join(SUMMARY_FILE).is_file(),
+            sessions_dir(dir.path())
+                .join(&id_a)
+                .join(SUMMARY_FILE)
+                .is_file(),
             "A финализирована (есть summary.md)"
         );
         assert_eq!(

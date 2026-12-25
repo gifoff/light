@@ -635,7 +635,12 @@ mod tests {
     /// состояние не меняется (побайтно).
     #[test]
     fn app_spawned_from_invalid_phases_is_noop() {
-        for phase in [DevPhase::Starting, DevPhase::Ready, DevPhase::Stopping, DevPhase::Failed] {
+        for phase in [
+            DevPhase::Starting,
+            DevPhase::Ready,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
             let s = DevState {
                 phase,
                 build_status: BuildStatus::Succeeded,

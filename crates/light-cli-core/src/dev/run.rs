@@ -88,9 +88,7 @@ pub fn run_with_instance(
         // упал на `Ok(1)`.
         let guard = match super::super::session::resolve_agent_session(
             &cwd,
-            std::env::var("LIGHT_DEV_AGENT_SESSION")
-                .ok()
-                .as_deref(),
+            std::env::var("LIGHT_DEV_AGENT_SESSION").ok().as_deref(),
         ) {
             Ok(guard) => guard,
             Err(e) => {

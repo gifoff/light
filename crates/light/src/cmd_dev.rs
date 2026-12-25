@@ -415,9 +415,7 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
     // 3) Best-effort финализуем активную сессию (идемпотентно: `stop` уже мог
     //    финализировать sidecar-сессию) и печатаем путь к summary.md.
     if let Some(id) = active_id {
-        if let Ok(Some(summary)) =
-            light_fw_cli_core::session::finalize_session(project_root, &id)
-        {
+        if let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id) {
             println!(
                 "Session stopped. Summary: {}",
                 relative_summary_path(&summary, project_root)
@@ -519,7 +517,9 @@ fn build_failure_json(
     // Снимок — только если принадлежит нашему ребёнку.
     let ours = snapshot.filter(|sc| sc.supervisor_pid == child_pid);
     let phase = ours.map(|sc| sc.phase).unwrap_or(DevPhase::Failed);
-    let build_status = ours.map(|sc| sc.build_status).unwrap_or(BuildStatus::Failed);
+    let build_status = ours
+        .map(|sc| sc.build_status)
+        .unwrap_or(BuildStatus::Failed);
     let app_pid = ours.and_then(|sc| sc.app_pid);
     let web_port = ours.and_then(|sc| sc.web_port);
     serde_json::json!({
@@ -1116,7 +1116,11 @@ mod tests {
         );
         assert_eq!(json["ok"].as_bool(), Some(false), "ok == false");
         assert_eq!(json["pid"].as_u64(), Some(1234), "pid");
-        assert_eq!(json["supervisor_pid"].as_u64(), Some(1234), "supervisor_pid");
+        assert_eq!(
+            json["supervisor_pid"].as_u64(),
+            Some(1234),
+            "supervisor_pid"
+        );
         assert!(json["app_pid"].is_null(), "app_pid null");
         assert_eq!(json["devtools_port"].as_u64(), Some(9229), "devtools_port");
         assert!(json["web_port"].is_null(), "web_port null");
@@ -1164,7 +1168,11 @@ mod tests {
         assert_eq!(json["app_pid"].as_u64(), Some(5678), "app_pid");
         assert_eq!(json["web_port"].as_u64(), Some(9228), "web_port");
         assert!(json["session_dir"].is_null(), "session_dir null");
-        assert_eq!(json["error"].as_str(), Some("app_failed"), "error app_failed");
+        assert_eq!(
+            json["error"].as_str(),
+            Some("app_failed"),
+            "error app_failed"
+        );
     }
 
     /// FIX-TZ §1.1: со снимком `pending`/`succeeded` — факты сохраняются
@@ -1208,13 +1216,7 @@ mod tests {
     /// считаются отсутствующими (`failed`).
     #[test]
     fn build_failure_json_ignores_foreign_snapshot() {
-        let sc = test_sidecar(
-            9999,
-            DevPhase::Ready,
-            BuildStatus::Succeeded,
-            Some(1),
-            None,
-        );
+        let sc = test_sidecar(9999, DevPhase::Ready, BuildStatus::Succeeded, Some(1), None);
         let json = build_failure_json(
             1234,
             Some(&sc),
@@ -1251,36 +1253,86 @@ mod tests {
             Some("failed"),
             "build_status failed"
         );
-        assert_eq!(json["error"].as_str(), Some("build_failed"), "error build_failed");
+        assert_eq!(
+            json["error"].as_str(),
+            Some("build_failed"),
+            "error build_failed"
+        );
     }
 
     /// FIX-TZ §1.1: свежий sidecar (`Failed/Failed`, свой) перекрывает
     /// устаревший `last` (`Running`) — используется фактический финальный снимок.
     #[test]
     fn select_failure_snapshot_fresh_overrides_stale() {
-        let fresh = Some(test_sidecar(1234, DevPhase::Failed, BuildStatus::Failed, None, None));
-        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let fresh = Some(test_sidecar(
+            1234,
+            DevPhase::Failed,
+            BuildStatus::Failed,
+            None,
+            None,
+        ));
+        let last = Some(test_sidecar(
+            1234,
+            DevPhase::Building,
+            BuildStatus::Running,
+            None,
+            None,
+        ));
         let snap = select_failure_snapshot(&fresh, &last, 1234);
-        assert_eq!(snap.unwrap().phase, DevPhase::Failed, "phase fresh (failed)");
-        assert_eq!(snap.unwrap().build_status, BuildStatus::Failed, "build_status fresh (failed)");
+        assert_eq!(
+            snap.unwrap().phase,
+            DevPhase::Failed,
+            "phase fresh (failed)"
+        );
+        assert_eq!(
+            snap.unwrap().build_status,
+            BuildStatus::Failed,
+            "build_status fresh (failed)"
+        );
     }
 
     /// FIX-TZ §1.1: свежий sidecar отсутствует → fallback к `last`.
     #[test]
     fn select_failure_snapshot_falls_back_to_last() {
         let fresh = None;
-        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let last = Some(test_sidecar(
+            1234,
+            DevPhase::Building,
+            BuildStatus::Running,
+            None,
+            None,
+        ));
         let snap = select_failure_snapshot(&fresh, &last, 1234);
-        assert_eq!(snap.unwrap().build_status, BuildStatus::Running, "build_status from last");
+        assert_eq!(
+            snap.unwrap().build_status,
+            BuildStatus::Running,
+            "build_status from last"
+        );
     }
 
     /// FIX-TZ §1.1: свежий sidecar чужого супервизора не используется → fallback к
     /// `last` (свой).
     #[test]
     fn select_failure_snapshot_ignores_foreign_fresh() {
-        let fresh = Some(test_sidecar(9999, DevPhase::Failed, BuildStatus::Failed, None, None));
-        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let fresh = Some(test_sidecar(
+            9999,
+            DevPhase::Failed,
+            BuildStatus::Failed,
+            None,
+            None,
+        ));
+        let last = Some(test_sidecar(
+            1234,
+            DevPhase::Building,
+            BuildStatus::Running,
+            None,
+            None,
+        ));
         let snap = select_failure_snapshot(&fresh, &last, 1234);
-        assert_eq!(snap.unwrap().build_status, BuildStatus::Running, "build_status from last");
+        assert_eq!(
+            snap.unwrap().build_status,
+            BuildStatus::Running,
+            "build_status from last"
+        );
     }
 }

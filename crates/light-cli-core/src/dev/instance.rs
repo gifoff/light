@@ -1275,8 +1275,7 @@ mod tests {
             "summary.md сгенерирован"
         );
         assert!(
-            !dir
-                .path()
+            !dir.path()
                 .join(".light")
                 .join("agent-sessions")
                 .join("current")
@@ -1286,8 +1285,7 @@ mod tests {
         // Новый sidecar: session_id == None (ключ отсутствует в JSON).
         let new_sidecar = current_sidecar(dir.path()).expect("read new sidecar");
         assert_eq!(
-            new_sidecar.session_id,
-            None,
+            new_sidecar.session_id, None,
             "новый sidecar имеет session_id=None"
         );
         drop(instance);
@@ -1319,8 +1317,12 @@ mod tests {
         let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
         instance.set_detach_child(true);
         // Starting → Building → Failed.
-        instance.apply_event(DevEvent::BuildStarted).expect("build started");
-        instance.apply_event(DevEvent::BuildFailed).expect("build failed");
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildFailed)
+            .expect("build failed");
         drop(instance);
         assert!(
             dir.path().join(".light").join("dev-instance.json").exists(),
@@ -1338,8 +1340,12 @@ mod tests {
         drop(listener);
         let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
         // `detach_child` = false (env `LIGHT_DEV_DETACH_CHILD` не установлен).
-        instance.apply_event(DevEvent::BuildStarted).expect("build started");
-        instance.apply_event(DevEvent::BuildFailed).expect("build failed");
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildFailed)
+            .expect("build failed");
         drop(instance);
         assert!(
             !dir.path().join(".light").join("dev-instance.json").exists(),
@@ -1358,9 +1364,15 @@ mod tests {
         let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
         instance.set_detach_child(true);
         // Starting → Building → (Succeeded) → StartingApp → Ready.
-        instance.apply_event(DevEvent::BuildStarted).expect("build started");
-        instance.apply_event(DevEvent::BuildSucceeded).expect("build succeeded");
-        instance.apply_event(DevEvent::AppSpawned(1234)).expect("app spawned");
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildSucceeded)
+            .expect("build succeeded");
+        instance
+            .apply_event(DevEvent::AppSpawned(1234))
+            .expect("app spawned");
         instance.apply_event(DevEvent::AppReady).expect("app ready");
         drop(instance);
         assert!(

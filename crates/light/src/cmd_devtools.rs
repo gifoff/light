@@ -258,9 +258,7 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                 );
                 // При ошибке сначала фиксируем её в stderr.
                 if let Err(e) = &outcome {
-                    eprintln!(
-                        "light devtools session stop: не удалось остановить instance: {e}"
-                    );
+                    eprintln!("light devtools session stop: не удалось остановить instance: {e}");
                 }
                 // Best-effort финализация всех уникальных id (current + sidecar);
                 // `stop` мог уже финализировать sidecar-сессию — финализация
