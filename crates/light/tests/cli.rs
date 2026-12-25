@@ -1579,6 +1579,30 @@ fn dev_stop_ignores_foreign_listener_on_9229() {
     let _ = listener;
 }
 
+/// FIX-TZ §1.5.3: проверяет, что значение поля `**<field>:**` в `summary.md` —
+/// валидный RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`), а не просто «не `?`».
+fn summary_field_is_rfc3339(summary_text: &str, field: &str) {
+    let marker = format!("**{field}:** ");
+    let line = summary_text
+        .lines()
+        .find(|l| l.contains(&marker))
+        .unwrap_or_else(|| panic!("строка **{field}:** не найдена: {summary_text}"));
+    let ts = line.split(&marker).nth(1).expect("значение после маркера");
+    // RFC3339 без микросекунд: ровно 20 символов, цифры и сепараторы в местах.
+    assert_eq!(ts.len(), 20, "{field}: длина RFC3339 — {ts:?}");
+    for (i, c) in ts.bytes().enumerate() {
+        let is_sep = matches!(i, 4 | 7 | 10 | 13 | 16 | 19);
+        assert!(
+            is_sep || c.is_ascii_digit(),
+            "{field}: на позиции {i} ожидалась цифра, а {c:?} в {ts:?}"
+        );
+    }
+    assert!(ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-', "{field}: {ts:?}");
+    assert!(ts.as_bytes()[10] == b'T', "{field}: {ts:?}");
+    assert!(ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':', "{field}: {ts:?}");
+    assert!(ts.as_bytes()[19] == b'Z', "{field}: {ts:?}");
+}
+
 /// ТЗ 0.25.0 S1.5 (BUG-11 + BUG-13 + BUG-08): `light dev --detach --agent`
 /// создаёт сессию, записывает действия, и `light dev --stop` её закрывает.
 #[test]
@@ -1679,14 +1703,9 @@ fn dev_agent_detach_session_lifecycle_and_stop() {
         summary_text.contains("**Actions:** 1") || summary_text.contains("**Actions:** 2"),
         "Actions >= 1: {summary_text}"
     );
-    assert!(
-        !summary_text.contains("Started:** ?"),
-        "Started: {summary_text}"
-    );
-    assert!(
-        !summary_text.contains("Ended:** ?"),
-        "Ended: {summary_text}"
-    );
+    // FIX-TZ §1.5.3: Started/Ended — валидный RFC3339 (не просто «не ?»).
+    summary_field_is_rfc3339(&summary_text, "Started");
+    summary_field_is_rfc3339(&summary_text, "Ended");
     assert!(
         !dir.path().join(".light").join("dev-instance.json").exists(),
         "sidecar удалён"
