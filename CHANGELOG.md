@@ -2,6 +2,28 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased] — 0.25.0
+
+### Fixed
+
+- BUG-10: optional-зависимости компонентов теперь видны `light check`/`dev`/`light add`
+  (используется `cargo metadata --all-features` + синтез из манифеста/реестра).
+- `light add` теперь гарантирует, что добавленная feature достижима из `[features].default`;
+  `light remove` очищает висячие ссылки на удалённые feature.
+
+### Added
+
+- C2: явная политика auto-install: флаги `--yes`/`--no` (алиас `--no-auto-install`) для
+  `light build`/`light dev`; переменная окружения `LIGHT_NONINTERACTIVE`; TTY-промпт
+  с тайм-аутом 30 сек; non-TTY без `--yes` → exit 1 со списком и подсказкой
+  (без чтения stdin и сети).
+
+### Changed
+
+- Non-TTY без `--yes`: раньше компоненты устанавливались автоматически, теперь — exit 1
+  со списком и инструкцией `light add`.
+  **Миграция:** добавьте `--yes` в CI/агентские скрипты для сохранения прежнего поведения.
+
 ## [0.24.0] - 2026-12-22
 
 ### Added

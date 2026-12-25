@@ -1769,3 +1769,79 @@ fn dev_agent_detach_failure_still_finalizes_session() {
     );
     let _ = guard;
 }
+
+// ──────────────────────── C2 (0.25.0): явная политика автоустановки ────────────────────────
+//
+// В неинтерактивном режиме (non-TTY, без `--yes`) `light build` / `light dev`
+// НЕ устанавливают недостающие компоненты автоматически: быстрый выход с кодом 1,
+// списком недостающих и подсказками `--yes` / `light add`. `Cargo.toml` не
+// меняется.
+//
+// На старом коде (0.24.0) неинтерактивный режим **автоматически** устанавливал
+// компоненты — поэтому эти тесты на старом коде падают: в выводе нет подсказки
+// `--yes`. Только CLI-уровень (assert_cmd), без новых API ядра — тесты
+// компилируются на старом коде.
+#[test]
+fn build_noninteractive_without_yes_exits_one_with_hint() {
+    let dir = temp_copy("missing-form");
+    let before = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    let output = light()
+        .arg("build")
+        .arg(dir.path())
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .expect("run light build");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("--yes") || stderr.contains("--yes"),
+        "ожидалась подсказка --yes: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("light add light-fw-element-form")
+            || stderr.contains("light add light-fw-element-form"),
+        "ожидалась инструкция light add: stdout={stdout} stderr={stderr}"
+    );
+    let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
+}
+
+#[test]
+fn dev_noninteractive_without_yes_exits_one_with_hint() {
+    let dir = temp_copy("missing-form");
+    let before = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    let output = light()
+        .arg("dev")
+        .arg("--no-web")
+        .write_stdin("")
+        .current_dir(dir.path())
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .expect("run light dev");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("--yes") || stderr.contains("--yes"),
+        "ожидалась подсказка --yes: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("light add light-fw-element-form")
+            || stderr.contains("light add light-fw-element-form"),
+        "ожидалась инструкция light add: stdout={stdout} stderr={stderr}"
+    );
+    let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
+}

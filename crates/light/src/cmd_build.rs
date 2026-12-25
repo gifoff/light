@@ -5,11 +5,16 @@
 //! и размер. Перед сборкой автоматически проверяет наличие недостающих
 //! компонентов.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use light_fw_cli_core::build::{self, BuildOptions};
-use light_fw_cli_core::check::ensure_components_present;
+use light_fw_cli_core::check::{
+    AutoInstallMode, InteractionPolicy, ensure_components_present_with_policy, env_noninteractive,
+};
 use light_fw_cli_core::process::SystemRunner;
+
+use crate::interaction;
 
 /// Аргументы подкоманды `build`.
 #[derive(clap::Args, Debug)]
@@ -29,10 +34,13 @@ pub struct BuildArgs {
     /// Не включать дефолтные фичи.
     #[arg(long)]
     pub no_default_features: bool,
-    /// Не устанавливать недостающие компоненты автоматически (только показать
-    /// список и инструкции `light add`).
-    #[arg(long, default_value_t = false)]
-    pub no_auto_install: bool,
+    /// Установить недостающие компоненты автоматически, не спрашивая.
+    #[arg(long, conflicts_with = "no")]
+    pub yes: bool,
+    /// Не устанавливать недостающие компоненты автоматически: показать список
+    /// и инструкции `light add`. Альтернативное имя: `--no-auto-install`.
+    #[arg(long, alias = "no-auto-install", conflicts_with = "yes")]
+    pub no: bool,
     /// Дополнительные аргументы cargo (передаются как есть).
     #[arg(trailing_var_arg = true)]
     pub extra: Vec<String>,
@@ -87,8 +95,8 @@ pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
         anyhow::bail!("каталог {} не существует", args.path.display());
     }
 
-    // Автоматическая проверка компонентов перед сборкой.
-    let install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
+    // Автоматическая проверка компонентов перед сборкой (C2: явная политика).
+    let mut install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
         // ТЗ 0.17.2: автоподгрузка явно уважает дефолтные фичи `light-fw`
         // (не отключает их); опция прописана в обоих вызовах.
         let opts = light_fw_cli_core::add::AddOptions {
@@ -99,8 +107,30 @@ pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
         let _ = light_fw_cli_core::add::apply_add(&cwd, &SystemRunner, &plan, &opts)?;
         Ok(())
     };
-    let auto_install = !args.no_auto_install;
-    let ready = ensure_components_present(&cwd, &install_fn, auto_install)?;
+    // Политика (C2): явные флаги `--yes`/`--no`, TTY, `LIGHT_NONINTERACTIVE`.
+    // `build` не имеет `--agent`, поэтому `agent` всегда `false`.
+    let mode = if args.yes {
+        AutoInstallMode::Yes
+    } else if args.no {
+        AutoInstallMode::No
+    } else {
+        AutoInstallMode::Ask
+    };
+    let policy = InteractionPolicy {
+        mode,
+        stdin_is_tty: std::io::stdin().is_terminal(),
+        env_noninteractive: env_noninteractive(
+            std::env::var("LIGHT_NONINTERACTIVE").ok().as_deref(),
+        ),
+        agent: false,
+        prompt_timeout: std::time::Duration::from_secs(30),
+    };
+    let ready = ensure_components_present_with_policy(
+        &cwd,
+        &mut install_fn,
+        &policy,
+        &mut |names, timeout| interaction::prompt_install(names, timeout),
+    )?;
     if !ready {
         return Ok(1);
     }

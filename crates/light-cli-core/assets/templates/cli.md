@@ -39,7 +39,7 @@ light init my-headless --headless            # headless-проект (без GUI
 `dashboard`, `devtools-demo`, `multi-window`, `async-counter` лежат в `examples/`
 (запуск — через `light dev` или `cargo run -p example-…`).
 
-### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--no-auto-install] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
+### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--yes] [--no] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
 
 Запускает приложение с горячей перезагрузкой (HTML/CSS/PNG + `.rs`) и сохранением
 состояния через DevTools. Перед запуском автоматически проверяет наличие
@@ -56,7 +56,9 @@ light init my-headless --headless            # headless-проект (без GUI
 - `--verbose` — подробные логи (debounce, hash-dedup, notify events);
 - `--clean` — полный сброс кэша dev-сборки перед стартом;
 - `--preserve-state` — сохранять `state.json` между всеми запусками;
-- `--no-auto-install` — не устанавливать недостающие компоненты автоматически;
+- `--yes` — устанавливать недостающие компоненты автоматически, не спрашивая;
+- `--no` (алиас `--no-auto-install`) — не устанавливать недостающие компоненты
+  автоматически: показать список и инструкции `light add`;
 - `--no-web` — отключить Web UI DevTools (не запускать HTTP-сервер);
 - `--web-port <ПОРТ>` — порт Web UI DevTools (по умолчанию 9228); включает Web UI,
   даже если `dev.devtools.web.enabled=false`. Порт фиксированный, фолбэка нет:
@@ -94,7 +96,7 @@ light dev --stop       # остановить запущенный экземп�
 Если фоновый запуск не удался (порт занят, ошибка сборки), выводится
 `{"ok":false,…}` с хвостом лога и код возврата 1.
 
-### `light build [ПУТЬ] [-r|--release] [--no-release] [-f FEATURES] [--no-default-features] [--no-auto-install] [EXTRA...]`
+### `light build [ПУТЬ] [-r|--release] [--no-release] [-f FEATURES] [--no-default-features] [--yes] [--no] [EXTRA...]`
 
 Собирает приложение в release-режиме (`cargo build --release`). Перед сборкой
 автоматически проверяет недостающие компоненты. После сборки выводит путь к
@@ -102,7 +104,9 @@ light dev --stop       # остановить запущенный экземп�
 
 Флаги: `-r`/`--release` (по умолчанию), `--no-release` (debug-сборка),
 `-f FEATURES` (включить фичи, через запятую), `--no-default-features`,
-`--no-auto-install` (не устанавливать недостающие компоненты автоматически).
+`--yes` (устанавливать недостающие компоненты автоматически, не спрашивая),
+`--no` (алиас `--no-auto-install`; не устанавливать — показать список и
+инструкции `light add`). `--yes` и `--no` взаимоисключающи.
 
 ```bash
 light build              # сборка в текущем каталоге
@@ -112,6 +116,24 @@ light build --no-release # debug-сборка
 ```
 
 Дополнительные аргументы после `--` передаются в `cargo build` как есть.
+
+**Политика автоустановки компонентов (0.25.0, `light build` и `light dev`):**
+
+- `--yes` — установить все недостающие компоненты без вопросов; `--no` — не
+  устанавливать, показать список и команды `light add <name>`; одновременно
+  `--yes` и `--no` передать нельзя (ошибка аргументов, код 2).
+- `LIGHT_NONINTERACTIVE=1` (или `true`, регистронезависимо) включает
+  неинтерактивный режим для `light build`/`light dev` (на `light add`,
+  `light publish` и `light search` не влияет).
+- Неинтерактивный запуск (stdin не TTY, `LIGHT_NONINTERACTIVE=1` или
+  `light dev --agent`) без `--yes`: печатает список недостающих компонентов и
+  `light add <name>`, завершается с кодом 1, не читая stdin и не обращаясь к сети.
+- Интерактивный запуск (TTY) без `--yes`/`--no`: единый промпт
+  `Установить …? (Y/n):` с тайм-аутом 30 секунд; пустой ответ/`y`/`yes` —
+  установка, `n`/тайм-аут/EOF — без установки (для обязательных недостающих
+  компонентов — код 1; для доступных тегов-плагинов в `light dev` — предупреждение
+  и продолжение сборки).
+- `--detach` пробрасывает `--yes`/`--no` дочернему процессу `light dev`.
 
 ### `light add КОМПОНЕНТ [версия] [--force] [--pre]`
 

@@ -7,13 +7,18 @@
 use std::io::IsTerminal;
 use std::path::Path;
 
-use light_fw_cli_core::check::{build_check_report, ensure_components_present, parse_yn};
+use light_fw_cli_core::check::{
+    AutoInstallMode, InteractionDecision, InteractionPolicy, PromptAnswer, build_check_report,
+    decide_interaction, ensure_components_present_with_policy, env_noninteractive,
+};
 use light_fw_cli_core::dev::{
     BuildStatus, DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DetachDecision, DetachFailure,
     DetachTracker, DevInstance, StopOutcome, instance::Sidecar, parse_dev_command,
     run_with_instance,
 };
 use light_fw_devtools_web::{config, server};
+
+use crate::interaction;
 
 /// Аргументы подкоманды `dev`.
 ///
@@ -44,10 +49,13 @@ pub struct DevArgs {
     /// логировать все DevTools-команды и генерировать summary.md при выходе.
     #[arg(long, default_value_t = false)]
     pub agent: bool,
-    /// Не устанавливать недостающие компоненты автоматически (только показать
-    /// список и инструкции `light add`).
-    #[arg(long, default_value_t = false)]
-    pub no_auto_install: bool,
+    /// Установить недостающие компоненты автоматически, не спрашивая.
+    #[arg(long, conflicts_with = "no")]
+    pub yes: bool,
+    /// Не устанавливать недостающие компоненты автоматически: показать список
+    /// и инструкции `light add`. Альтернативное имя: `--no-auto-install`.
+    #[arg(long, alias = "no-auto-install", conflicts_with = "yes")]
+    pub no: bool,
     /// ТЗ 0.18.0: не запускать web UI DevTools (по умолчанию включён).
     #[arg(long, default_value_t = false)]
     pub no_web: bool,
@@ -85,9 +93,9 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     if args.stop {
         return stop_dev(&project_root);
     }
-    // Автоматическая проверка компонентов перед запуском.
+    // Автоматическая проверка компонентов перед запуском (C2: явная политика).
     if project_root.join("Cargo.toml").exists() {
-        let install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
+        let mut install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
             // ТЗ 0.17.2: автоподгрузка явно уважает дефолтные фичи `light-fw`
             // (не отключает их); опция прописана в обоих вызовах.
             // `no_verify: true` — автоустановка из `light dev` **не** запускает
@@ -109,21 +117,44 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             )?;
             Ok(())
         };
-        let auto_install = !args.no_auto_install;
-        let ready = ensure_components_present(&project_root, &install_fn, auto_install)?;
+        // Политика (C2): явные флаги `--yes`/`--no`, TTY, `LIGHT_NONINTERACTIVE`,
+        // `--agent`.
+        let mode = if args.yes {
+            AutoInstallMode::Yes
+        } else if args.no {
+            AutoInstallMode::No
+        } else {
+            AutoInstallMode::Ask
+        };
+        let policy = InteractionPolicy {
+            mode,
+            stdin_is_tty: std::io::stdin().is_terminal(),
+            env_noninteractive: env_noninteractive(
+                std::env::var("LIGHT_NONINTERACTIVE").ok().as_deref(),
+            ),
+            agent: args.agent,
+            prompt_timeout: std::time::Duration::from_secs(30),
+        };
+        let ready = ensure_components_present_with_policy(
+            &project_root,
+            &mut install_fn,
+            &policy,
+            &mut |names, timeout| interaction::prompt_install(names, timeout),
+        )?;
         if !ready {
             return Ok(1);
         }
 
         // Этап 6 Plugin API: авто-детект кастомных тегов (`<datepicker />` и
         // прочие «неизвестные стандартному HTML» теги из шаблонов проекта).
-        // `ensure_components_present` выше смотрит ТОЛЬКО standard-component
-        // зависимости; здесь — теги, которые должен предоставлять плагин.
+        // `ensure_components_present_with_policy` выше смотрит ТОЛЬКО
+        // standard-component зависимости; здесь — теги, которые должен
+        // предоставлять плагин.
         //
         //   * `available` (тег в bundled/remote реестре, плагин не установлен)
-        //     → TTY: спросить «Установить <crate>? [Y/n]»; Y или non-TTY →
-        //     `plan_add`/`apply_add`; N → warn и продолжить (сборка может
-        //     упасть, это на совести пользователя);
+        //     → C2-политика: `--yes` ставит все; TTY — единый вопрос с тайм-аутом
+        //     (N/тайм-аут → warn и продолжить, сборка может упасть); `--no` или
+        //     неинтерактивный режим → список + инструкции и exit 1;
         //   * `unknown` (тега нет ни в ядре, ни в реестре) → error +
         //     подсказка `light search <tag>` и выход с кодом 1.
         //
@@ -148,52 +179,59 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
                 );
             }
         }
-        for a in &check_report.available {
-            let mut install = true;
-            if !auto_install {
-                // `--no-auto-install`: только показать список и инструкции
-                // `light add`; ничего не устанавливаем.
-                install = false;
-                eprintln!(
-                    "   → вручную: light add {} (--feature / --features при необходимости)",
-                    a.crate_name
-                );
-            } else if !args.agent && std::io::stdin().is_terminal() {
-                // TTY-режим (без `--agent`): спрашиваем пользователя (Y по
-                // умолчанию). В режиме агента (`--agent`) вопрос не задаётся —
-                // устанавливаем автоматически, чтобы не блокировать pipeline.
-                print!(
-                    "   Установить {}? [Y/n] ",
-                    a.requirement
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(a.crate_name.as_str())
-                );
-                std::io::Write::flush(&mut std::io::stderr()).ok();
-                let mut line = String::new();
-                if std::io::stdin().read_line(&mut line).is_err() {
-                    // В CI/пайплайне stdin может закрыться — считаем «да»
-                    // (auto-install по умолчанию включён).
-                    eprintln!("(ответ не получен, устанавливаю автоматически)");
-                } else if !parse_yn(&line) {
-                    install = false;
+        // C2: единая политика автоустановки для кастомных тегов.
+        //   * `InstallNow` (`--yes`) → устанавливаем все сразу;
+        //   * `Prompt` (TTY) → единый агрегированный вопрос с тайм-аутом;
+        //     да → устанавливаем все; нет/тайм-аут → предупреждаем и продолжаем
+        //     (сборка может не пройти, это на совести пользователя);
+        //   * `ManualOnly` (`--no` или неинтерактивный режим) → ничего не
+        //     устанавливаем, показываем список и инструкции `light add`,
+        //     выходим с кодом 1 (stdin не читается).
+        if !check_report.available.is_empty() {
+            let decision = decide_interaction(&policy);
+            let install_all = match decision {
+                InteractionDecision::InstallNow => true,
+                InteractionDecision::Prompt { timeout } => {
+                    let names: Vec<String> = check_report
+                        .available
+                        .iter()
+                        .map(|a| a.crate_name.clone())
+                        .collect();
+                    let answer = interaction::prompt_install(&names, timeout);
+                    match answer {
+                        PromptAnswer::Yes => true,
+                        PromptAnswer::No | PromptAnswer::Timeout | PromptAnswer::Eof => false,
+                    }
+                }
+                InteractionDecision::ManualOnly { .. } => {
+                    for a in &check_report.available {
+                        eprintln!("   light add {}", a.crate_name);
+                    }
+                    eprintln!(
+                        "Для автоматической установки добавьте флаг --yes (или установите вручную)."
+                    );
+                    return Ok(1);
+                }
+            };
+            if install_all {
+                for a in &check_report.available {
+                    eprintln!("⏳ Устанавливаю {} …", a.crate_name);
+                    if let Err(e) = (install_fn)(&a.crate_name) {
+                        eprintln!(
+                            "❌ Не удалось установить {}: {e}\n   Попробуйте вручную: light add {}",
+                            a.crate_name, a.crate_name
+                        );
+                        return Ok(1);
+                    }
+                    eprintln!("✅ {} установлен", a.crate_name);
+                }
+            } else {
+                for a in &check_report.available {
                     eprintln!(
                         "   ⚠️ Отказано. Сборка может не пройти, пока <{}> не подключён.",
                         a.tag
                     );
                 }
-            }
-            // non-TTY + auto_install → install остаётся `true` (автоустановка).
-            if install {
-                eprintln!("⏳ Устанавливаю {} …", a.crate_name);
-                if let Err(e) = (install_fn)(&a.crate_name) {
-                    eprintln!(
-                        "❌ Не удалось установить {}: {e}\n   Попробуйте вручную: light add {}",
-                        a.crate_name, a.crate_name
-                    );
-                    return Ok(1);
-                }
-                eprintln!("✅ {} установлен", a.crate_name);
             }
         }
         if !check_report.unknown.is_empty() {
@@ -401,6 +439,50 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
     }
 }
 
+/// Чистая функция: строит аргументы для дочернего `light dev` при `--detach`.
+///
+/// Возвращает `dev` + все аргументы родительского процесса, кроме `--detach`
+/// (иначе был бы рекурсивный detach). C2-флаги `--yes`/`--no` передаются
+/// как есть — дочерний процесс non-TTY, поэтому без явного `--yes` он ничего
+/// не установит автоматически (см. [`InteractionPolicy`]). Флаг `--timeout`
+/// тоже передаётся дочернему (не в cargo).
+fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
+    let mut child_args: Vec<String> = vec!["dev".into()];
+    if let Some(p) = &args.package {
+        child_args.push(p.clone());
+    }
+    if args.verbose {
+        child_args.push("--verbose".into());
+    }
+    if args.clean {
+        child_args.push("--clean".into());
+    }
+    if args.preserve_state {
+        child_args.push("--preserve-state".into());
+    }
+    if args.agent {
+        child_args.push("--agent".into());
+    }
+    if args.yes {
+        child_args.push("--yes".into());
+    }
+    if args.no {
+        child_args.push("--no".into());
+    }
+    if args.no_web {
+        child_args.push("--no-web".into());
+    }
+    if let Some(port) = args.web_port {
+        child_args.push(format!("--web-port={port}"));
+    }
+    if let Some(secs) = args.timeout {
+        // ТЗ 0.25.0 S1.6: тайм-аут готовности — передаём дочернему, не в cargo.
+        child_args.push(format!("--timeout={secs}"));
+    }
+    child_args.extend(args.extra_cargo_args.clone());
+    child_args
+}
+
 /// ТЗ 0.25.0 S1.6 (BUG-08): фоновый запуск `light dev --detach`.
 ///
 /// Спавнит **себя** (те же аргументы, но без `--detach`) как отдельный процесс
@@ -461,7 +543,9 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         .map(|id| format!(".light/agent-sessions/{id}"));
 
     // Аргументы дочернего: `dev` + все те же аргументы, кроме `--detach`.
-    // `--detach` исключён из argv (иначе рекурсивный detach).
+    // `--detach` исключён из argv (иначе рекурсивный detach); C2-флаги
+    // `--yes`/`--no` передаются явно (дочерний — non-TTY, поэтому без `--yes`
+    // он не установит ничего автоматически).
     let child_args = build_detached_child_args(args);
 
     eprintln!(
@@ -666,66 +750,106 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     }
 }
 
-/// ТЗ 0.25.0 S1.6: аргументы для дочернего `light dev` при `--detach`.
-///
-/// Все флаги родителя, кроме самого `--detach` (иначе рекурсивный detach);
-/// включая `--timeout` (передаётся дочернему, не в cargo).
-fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
-    let mut child_args: Vec<String> = vec!["dev".into()];
-    if let Some(p) = &args.package {
-        child_args.push(p.clone());
-    }
-    if args.verbose {
-        child_args.push("--verbose".into());
-    }
-    if args.clean {
-        child_args.push("--clean".into());
-    }
-    if args.preserve_state {
-        child_args.push("--preserve-state".into());
-    }
-    if args.agent {
-        child_args.push("--agent".into());
-    }
-    if args.no_auto_install {
-        child_args.push("--no-auto-install".into());
-    }
-    if args.no_web {
-        child_args.push("--no-web".into());
-    }
-    if let Some(port) = args.web_port {
-        child_args.push(format!("--web-port={port}"));
-    }
-    if let Some(secs) = args.timeout {
-        // ТЗ 0.25.0 S1.6: тайм-аут готовности — передаём дочернему, не в cargo.
-        child_args.push(format!("--timeout={secs}"));
-    }
-    child_args.extend(args.extra_cargo_args.clone());
-    child_args
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `build_detached_child_args`: все флаги переданы, `--detach` отсутствует,
-    /// `--timeout` передан дочернему (не в cargo).
+    fn dev_args() -> DevArgs {
+        DevArgs {
+            package: None,
+            verbose: false,
+            clean: false,
+            preserve_state: false,
+            agent: false,
+            yes: false,
+            no: false,
+            no_web: false,
+            web_port: None,
+            timeout: None,
+            detach: true,
+            stop: false,
+            extra_cargo_args: vec![],
+        }
+    }
+
+    #[test]
+    fn build_detached_child_args_baseline() {
+        let args = dev_args();
+        assert_eq!(build_detached_child_args(&args), vec!["dev"]);
+    }
+
+    #[test]
+    fn build_detached_child_args_excludes_detach() {
+        let args = dev_args();
+        // `--detach` сам в аргументах не присутствует и в результате не
+        // появляется (иначе был бы рекурсивный detach).
+        let child_args = build_detached_child_args(&args);
+        assert!(
+            !child_args.iter().any(|a| a == "--detach"),
+            "child_args не должен содержать --detach: {:?}",
+            child_args
+        );
+    }
+
+    #[test]
+    fn build_detached_child_args_forwards_yes() {
+        let mut args = dev_args();
+        args.yes = true;
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(child_args, vec!["dev", "--yes"]);
+    }
+
+    #[test]
+    fn build_detached_child_args_forwards_no() {
+        let mut args = dev_args();
+        args.no = true;
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(child_args, vec!["dev", "--no"]);
+    }
+
+    #[test]
+    fn build_detached_child_args_forwards_other_args() {
+        let mut args = dev_args();
+        args.package = Some("app".into());
+        args.verbose = true;
+        args.clean = true;
+        args.preserve_state = true;
+        args.agent = true;
+        args.no_web = true;
+        args.web_port = Some(9228);
+        args.extra_cargo_args = vec!["--release".into()];
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(
+            child_args,
+            vec![
+                "dev",
+                "app",
+                "--verbose",
+                "--clean",
+                "--preserve-state",
+                "--agent",
+                "--no-web",
+                "--web-port=9228",
+                "--release",
+            ]
+        );
+    }
+
+    /// `build_detached_child_args`: совместный набор флагов S1.4 + S1.6:
+    /// `--yes`/`--no` и `--timeout` переданы дочернему, `--detach` отсутствует.
     #[test]
     fn build_detached_child_args_forwards_all_flags() {
-        let args = DevArgs {
-            package: Some("my-app".to_string()),
-            verbose: true,
-            clean: true,
-            preserve_state: true,
-            agent: true,
-            no_auto_install: true,
-            no_web: true,
-            web_port: Some(9328),
-            timeout: Some(60),
-            detach: false,
-            stop: false,
-            extra_cargo_args: vec!["--release".to_string()],
-        };
+        let mut args = dev_args();
+        args.package = Some("my-app".to_string());
+        args.verbose = true;
+        args.clean = true;
+        args.preserve_state = true;
+        args.agent = true;
+        args.no = true;
+        args.no_web = true;
+        args.web_port = Some(9328);
+        args.timeout = Some(60);
+        args.extra_cargo_args = vec!["--release".to_string()];
         let child_args = build_detached_child_args(&args);
         assert_eq!(
             child_args,
@@ -736,7 +860,7 @@ mod tests {
                 "--clean",
                 "--preserve-state",
                 "--agent",
-                "--no-auto-install",
+                "--no",
                 "--no-web",
                 "--web-port=9328",
                 "--timeout=60",
@@ -749,20 +873,7 @@ mod tests {
     /// `build_detached_child_args`: без `--timeout` флаг не появляется.
     #[test]
     fn build_detached_child_args_without_timeout() {
-        let args = DevArgs {
-            package: None,
-            verbose: false,
-            clean: false,
-            preserve_state: false,
-            agent: false,
-            no_auto_install: false,
-            no_web: false,
-            web_port: None,
-            timeout: None,
-            detach: false,
-            stop: false,
-            extra_cargo_args: vec![],
-        };
+        let args = dev_args();
         let child_args = build_detached_child_args(&args);
         assert_eq!(child_args, vec!["dev"]);
     }
