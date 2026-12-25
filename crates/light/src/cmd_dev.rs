@@ -1397,12 +1397,18 @@ mod tests {
     fn relative_project_path_normalized() {
         // project_root = ".", путь относительно корня проекта.
         assert_eq!(
-            relative_project_path(Path::new("."), Path::new(".light/agent-sessions/dev-detach.log")),
+            relative_project_path(
+                Path::new("."),
+                Path::new(".light/agent-sessions/dev-detach.log")
+            ),
             ".light/agent-sessions/dev-detach.log",
         );
         // На Windows `Path::new(".").join(...)` даёт `.\.light\...` —
         // нормализуется в project-relative с `/`.
-        let joined = Path::new(".").join(".light").join("agent-sessions").join("dev-detach.log");
+        let joined = Path::new(".")
+            .join(".light")
+            .join("agent-sessions")
+            .join("dev-detach.log");
         assert_eq!(
             relative_project_path(Path::new("."), &joined),
             ".light/agent-sessions/dev-detach.log",
@@ -1463,7 +1469,11 @@ mod tests {
             DetachFailure::ChildExited,
         );
         assert_eq!(json["ok"].as_bool(), Some(false), "ok == false");
-        assert_eq!(json["error"].as_str(), Some("child_exited"), "error child_exited");
+        assert_eq!(
+            json["error"].as_str(),
+            Some("child_exited"),
+            "error child_exited"
+        );
         assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
         assert_eq!(
             json["build_status"].as_str(),
@@ -1539,7 +1549,8 @@ mod tests {
 
         // Чужой sidecar (supervisor_pid != child_pid) — не трогаем.
         let foreign = test_sidecar(9999, DevPhase::Ready, BuildStatus::Succeeded, Some(1), None);
-        std::fs::write(&sidecar_path, serde_json::to_string(&foreign).expect("ser")).expect("write");
+        std::fs::write(&sidecar_path, serde_json::to_string(&foreign).expect("ser"))
+            .expect("write");
         remove_own_sidecar(&sidecar_path, 1234);
         assert!(sidecar_path.exists(), "чужой sidecar не удалён");
 

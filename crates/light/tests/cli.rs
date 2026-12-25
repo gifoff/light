@@ -1449,8 +1449,7 @@ fn dev_detach_waits_for_build_and_app_readiness() {
     // `./`/`.\`) независимо от ОС.
     let log = json["log"].as_str().expect("лог в JSON");
     assert_eq!(
-        log,
-        ".light/agent-sessions/dev-detach.log",
+        log, ".light/agent-sessions/dev-detach.log",
         "log нормализован (project-relative, /): {log}"
     );
     assert_eq!(
@@ -1533,8 +1532,7 @@ fn dev_detach_fails_on_build_error_and_reports_failure_json() {
     // `./`/`.\`) независимо от ОС.
     let log_path = json["log_path"].as_str().expect("log_path в JSON");
     assert_eq!(
-        log_path,
-        ".light/agent-sessions/dev-detach.log",
+        log_path, ".light/agent-sessions/dev-detach.log",
         "log_path нормализован (project-relative, /): {log_path}"
     );
     assert_eq!(
