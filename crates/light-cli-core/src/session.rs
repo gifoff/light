@@ -265,9 +265,12 @@ impl SessionGuard {
     /// Привязывает уже созданную сессию (например, родителем при
     /// `--detach --agent`): вторая сессия не создаётся, чужие не финализируются.
     ///
+    /// `id` валидируется как простое имя каталога ([`is_valid_session_id`]):
+    /// пустой, `.`/`..`, id с разделителями пути (`/`, `\`) →
+    /// [`SessionError::NoActiveSession`] (не выход за `.light/agent-sessions`).
     /// Отсутствующий каталог — [`SessionError::NoActiveSession`].
     pub fn attach_agent_session(cwd: &Path, id: &str) -> Result<SessionGuard> {
-        if !sessions_dir(cwd).join(id).is_dir() {
+        if !is_valid_session_id(id) || !sessions_dir(cwd).join(id).is_dir() {
             return Err(SessionError::NoActiveSession);
         }
         Ok(Self {
@@ -284,6 +287,28 @@ impl SessionGuard {
     /// Путь к каталогу сессии.
     pub fn dir(&self) -> PathBuf {
         sessions_dir(&self.cwd).join(&self.id)
+    }
+}
+
+/// Идентификатор сессии — простое имя каталога: не пустой, не `.`/`..`, без
+/// разделителей пути (`/`, `\`). См. FIX-TZ §1.2: защищает
+/// [`SessionGuard::attach_agent_session`] от выхода за `.light/agent-sessions`
+/// и парсинга относительных путей.
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains('/') && !id.contains('\\')
+}
+
+/// ТЗ 0.25.0 S1.5 (FIX-TZ §1.2): резолвит agent-сессию для `light dev`.
+///
+/// Непустой `env_id` — привязываемся к существующей сессии
+/// ([`SessionGuard::attach_agent_session`]); пустой/отсутствующий/невалидный id
+/// или несуществующий каталог — создаём новую (`start_agent_session`), чтобы
+/// `--agent` всегда запускал приложение, а не упал на `Ok(1)`.
+pub fn resolve_agent_session(cwd: &Path, env_id: Option<&str>) -> Result<SessionGuard> {
+    match env_id {
+        None | Some("") => SessionGuard::start_agent_session(cwd),
+        Some(id) => SessionGuard::attach_agent_session(cwd, id)
+            .or_else(|_| SessionGuard::start_agent_session(cwd)),
     }
 }
 
@@ -604,6 +629,90 @@ mod tests {
                 .is_file(),
             "предыдущая сессия финализирована"
         );
+        drop(guard);
+    }
+
+    /// FIX-TZ §1.2: `resolve_agent_session` — пустой/отсутствующий/невалидный/
+    /// несуществующий id создаёт новую сессию (fallback), а валидный id
+    /// привязывает существующую (не создаёт вторую).
+    #[test]
+    fn resolve_agent_session_fallback_and_attach() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // None → новая сессия.
+        let guard = resolve_agent_session(dir.path(), None).expect("none");
+        assert_eq!(active_session_id(dir.path()), Some(guard.id().to_owned()));
+        drop(guard);
+
+        // Some("") → новая сессия.
+        let guard = resolve_agent_session(dir.path(), Some("")).expect("empty");
+        assert_eq!(active_session_id(dir.path()), Some(guard.id().to_owned()));
+        drop(guard);
+
+        // Some("missing") → fallback: каталога нет, создаём новый id; «missing»
+        // не создаётся.
+        let guard = resolve_agent_session(dir.path(), Some("missing")).expect("missing");
+        assert_ne!(guard.id(), "missing", "fallback создаёт новый id");
+        assert!(
+            !sessions_dir(dir.path()).join("missing").is_dir(),
+            "missing не создаётся"
+        );
+        let id = guard.id().to_owned();
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path()).join(&id).join(SUMMARY_FILE).is_file(),
+            "fallback-сессия финализирована"
+        );
+
+        // Some("../x") → fallback: невалидный id (не выход за agent-sessions).
+        let guard = resolve_agent_session(dir.path(), Some("../x")).expect("../x");
+        assert_ne!(guard.id(), "../x", "fallback создаёт новый id");
+        let id = guard.id().to_owned();
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path()).join(&id).join(SUMMARY_FILE).is_file(),
+            "fallback-сессия финализирована"
+        );
+
+        // Валидный созданный id → attach: второй каталог не создаётся.
+        let id = start_session(dir.path()).expect("start");
+        let before = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        let guard = resolve_agent_session(dir.path(), Some(&id)).expect("valid");
+        assert_eq!(guard.id(), id);
+        let after = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        assert_eq!(before, after, "attach не создаёт вторую сессию");
+        drop(guard);
+    }
+
+    /// FIX-TZ §1.2/§1.5.2: `attach_agent_session` валидирует id как простое
+    /// имя каталога — пустой, `.`, `..`, id с `/` или `\` → `NoActiveSession`
+    /// (не выход за `.light/agent-sessions`).
+    #[test]
+    fn attach_agent_session_rejects_invalid_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "../a/b"] {
+            let err = SessionGuard::attach_agent_session(dir.path(), bad)
+                .expect_err(&format!("{bad:?} должен быть отклонён"));
+            assert!(
+                matches!(err, SessionError::NoActiveSession),
+                "для {bad:?} ожидается NoActiveSession"
+            );
+        }
+        // Валидный id: используется без создания второго каталога.
+        let id = start_session(dir.path()).expect("start");
+        let before = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        let guard = SessionGuard::attach_agent_session(dir.path(), &id).expect("attach");
+        assert_eq!(guard.id(), id);
+        let after = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        assert_eq!(before, after, "attach не создаёт вторую сессию");
         drop(guard);
     }
 }

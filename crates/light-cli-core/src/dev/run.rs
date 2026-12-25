@@ -81,31 +81,32 @@ pub fn run_with_instance(
     // ошибка spawn, тайм-аут handshake, падение/выход приложения, ошибка
     // watcher) и финализирует сессию (summary.md).
     let _agent_session = if args.agent {
-        // `--detach --agent`: родитель создал сессию и передал id через
-        // `LIGHT_DEV_AGENT_SESSION` — привязываемся, не создаём вторую.
-        let guard = match std::env::var("LIGHT_DEV_AGENT_SESSION") {
-            Ok(id) if !id.is_empty() => {
-                super::super::session::SessionGuard::attach_agent_session(&cwd, &id)
-            }
-            _ => super::super::session::SessionGuard::start_agent_session(&cwd),
-        };
-        match guard {
-            Ok(guard) => {
-                // Best effort: фиксируем session id в sidecar, чтобы при
-                // внешнем убийстве (`--stop`, eviction) сессию можно было
-                // финализировать по sidecar.
-                let _ = instance.set_session_id(Some(guard.id().to_owned()));
-                eprintln!(
-                    "light dev: agent session: .light/agent-sessions/{}",
-                    guard.id()
-                );
-                Some(guard)
-            }
+        // ТЗ 0.25.0 S1.5 (FIX-TZ §1.2): родитель создал сессию при
+        // `--detach --agent` и передал id через `LIGHT_DEV_AGENT_SESSION` —
+        // привязываемся; при пустом/невалидном/несуществующем id — создаём
+        // новую (fallback), чтобы `--agent` всегда запускал приложение, а не
+        // упал на `Ok(1)`.
+        let guard = match super::super::session::resolve_agent_session(
+            &cwd,
+            std::env::var("LIGHT_DEV_AGENT_SESSION")
+                .ok()
+                .as_deref(),
+        ) {
+            Ok(guard) => guard,
             Err(e) => {
                 eprintln!("light dev: не удалось создать agent-сессию: {e}");
                 return Ok(1);
             }
-        }
+        };
+        // Best effort: фиксируем session id в sidecar, чтобы при внешнем
+        // убийстве (`--stop`, eviction) сессию можно было финализировать по
+        // sidecar.
+        let _ = instance.set_session_id(Some(guard.id().to_owned()));
+        eprintln!(
+            "light dev: agent session: .light/agent-sessions/{}",
+            guard.id()
+        );
+        Some(guard)
     } else {
         None
     };
