@@ -66,6 +66,12 @@ pub enum DevEvent {
     AppReady,
     /// Handshake не получен (тайм-аут / ранний выход приложения).
     HandshakeFailed,
+    /// Приложение не удалось запустить (сборка успешна, child spawn упал).
+    ///
+    /// ТЗ 0.25.0 S1.5 (FIX-TZ §1.3): переводит фазу в `Failed` **без** смены
+    /// `build_status` (оно остаётся `Succeeded`) — иначе `DetachTracker`
+    /// классифицировал бы провал приложения как `build_failed`.
+    AppSpawnFailed,
     /// Экземпляр останавливается.
     Stopping,
 }
@@ -97,7 +103,25 @@ impl DevState {
 
 /// Чистая таблица переходов жизненного цикла.
 ///
-/// Недопустимые/idempotent события возвращают состояние без изменений.
+/// Недопустимые события возвращают состояние без изменений (побайтно
+/// равное). Каждый вариант поведения добавляется в таблицу — а не в
+/// `match` в других местах (паттерн State на `enum`).
+///
+/// ТЗ 0.25.0 S1.5 (FIX-TZ §1.4): строгая таблица по ТЗ §3.1:
+/// * `BuildStarted` — только из `Starting` (→ `Building` + `Running`) и из
+///   `Ready` (→ `Ready` + `Running`, фоновая пересборка);
+/// * `BuildSucceeded` — только из `Building` (→ `Building` + `Succeeded`) и из
+///   `Ready` (→ `Ready` + `Succeeded`);
+/// * `BuildFailed` — только из `Building` (→ `Failed` + `Failed`) и из `Ready`
+///   (→ `Ready` + `Failed`, старый app жив);
+/// * `AppSpawned(pid)` — только из `Building`/`StartingApp` (→ `StartingApp`,
+///   `app_pid = Some(pid)`, `build_status` не меняется);
+/// * `AppReady` — только из `StartingApp` (→ `Ready`, `ready = true`);
+/// * `HandshakeFailed` — только из `StartingApp` (→ `Failed`, `ready = false`);
+/// * `AppSpawnFailed` — только из `Building` (→ `Failed`, `ready = false`,
+///   `build_status` не меняется);
+/// * `Stopping` — из любой фазы (→ `Stopping`, `ready = false`).
+///
 /// Инварианты:
 /// * `ready` — `true` только в `Ready`;
 /// * `Failed` — никогда `ready`;
@@ -106,24 +130,32 @@ pub fn transition(state: DevState, event: DevEvent) -> DevState {
     let mut s = state;
     match event {
         DevEvent::BuildStarted => {
-            s.build_status = BuildStatus::Running;
             if s.phase == DevPhase::Starting {
                 s.phase = DevPhase::Building;
+                s.build_status = BuildStatus::Running;
+            } else if s.phase == DevPhase::Ready {
+                // Фоновая пересборка: старый app жив, фаза остаётся `Ready`.
+                s.build_status = BuildStatus::Running;
             }
         }
         DevEvent::BuildSucceeded => {
-            s.build_status = BuildStatus::Succeeded;
+            if s.phase == DevPhase::Building || s.phase == DevPhase::Ready {
+                s.build_status = BuildStatus::Succeeded;
+            }
         }
         DevEvent::BuildFailed => {
-            s.build_status = BuildStatus::Failed;
             if s.phase == DevPhase::Building {
                 s.phase = DevPhase::Failed;
+                s.build_status = BuildStatus::Failed;
+            } else if s.phase == DevPhase::Ready {
+                // Пересборка упала: старый app жив, готовность не снимаем.
+                s.build_status = BuildStatus::Failed;
             }
         }
         DevEvent::AppSpawned(pid) => {
-            s.app_pid = Some(pid);
-            if matches!(s.phase, DevPhase::Building | DevPhase::StartingApp) {
+            if s.phase == DevPhase::Building || s.phase == DevPhase::StartingApp {
                 s.phase = DevPhase::StartingApp;
+                s.app_pid = Some(pid);
             }
         }
         DevEvent::AppReady => {
@@ -135,8 +167,14 @@ pub fn transition(state: DevState, event: DevEvent) -> DevState {
         DevEvent::HandshakeFailed => {
             if s.phase == DevPhase::StartingApp {
                 s.phase = DevPhase::Failed;
+                s.ready = false;
             }
-            s.ready = false;
+        }
+        DevEvent::AppSpawnFailed => {
+            if s.phase == DevPhase::Building {
+                s.phase = DevPhase::Failed;
+                s.ready = false;
+            }
         }
         DevEvent::Stopping => {
             s.phase = DevPhase::Stopping;
@@ -540,6 +578,262 @@ mod tests {
         assert_eq!(s.app_pid, Some(5678));
     }
 
+    // ===================== transition: недопустимые комбинации =====================
+
+    /// BuildStarted из Building/StartingApp/Stopping/Failed — состояние не
+    /// меняется (побайтно).
+    #[test]
+    fn build_started_from_invalid_phases_is_noop() {
+        for phase in [
+            DevPhase::Building,
+            DevPhase::StartingApp,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
+            let s = DevState {
+                phase,
+                build_status: BuildStatus::Running,
+                ready: false,
+                app_pid: None,
+            };
+            assert_eq!(
+                transition(s.clone(), DevEvent::BuildStarted),
+                s,
+                "BuildStarted из {phase:?} не должен менять состояние"
+            );
+        }
+    }
+
+    /// BuildSucceeded/BuildFailed из Starting/StartingApp/Stopping/Failed —
+    /// состояние не меняется (побайтно).
+    #[test]
+    fn build_ended_from_invalid_phases_is_noop() {
+        for phase in [
+            DevPhase::Starting,
+            DevPhase::StartingApp,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
+            for event in [DevEvent::BuildSucceeded, DevEvent::BuildFailed] {
+                let s = DevState {
+                    phase,
+                    build_status: BuildStatus::Pending,
+                    ready: false,
+                    app_pid: None,
+                };
+                assert_eq!(
+                    transition(s.clone(), event),
+                    s,
+                    "{:?} из {phase:?} не должен менять состояние",
+                    event
+                );
+            }
+        }
+    }
+
+    /// AppSpawned из Starting/Ready/Stopping/Failed — `app_pid` не пишется,
+    /// состояние не меняется (побайтно).
+    #[test]
+    fn app_spawned_from_invalid_phases_is_noop() {
+        for phase in [DevPhase::Starting, DevPhase::Ready, DevPhase::Stopping, DevPhase::Failed] {
+            let s = DevState {
+                phase,
+                build_status: BuildStatus::Succeeded,
+                ready: phase == DevPhase::Ready,
+                app_pid: None,
+            };
+            assert_eq!(
+                transition(s.clone(), DevEvent::AppSpawned(5678)),
+                s,
+                "AppSpawned из {phase:?} не должен менять состояние"
+            );
+        }
+    }
+
+    /// HandshakeFailed из Ready/Starting/Building/Stopping/Failed — состояние
+    /// не меняется (в частности, из `Ready` не сбрасывается `ready`).
+    #[test]
+    fn handshake_failed_from_invalid_phases_is_noop() {
+        for phase in [
+            DevPhase::Ready,
+            DevPhase::Starting,
+            DevPhase::Building,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
+            let s = DevState {
+                phase,
+                build_status: BuildStatus::Succeeded,
+                ready: phase == DevPhase::Ready,
+                app_pid: Some(5678),
+            };
+            assert_eq!(
+                transition(s.clone(), DevEvent::HandshakeFailed),
+                s,
+                "HandshakeFailed из {phase:?} не должен менять состояние"
+            );
+        }
+    }
+
+    /// AppReady из Starting/Building/Ready/Stopping/Failed — состояние не
+    /// меняется (побайтно).
+    #[test]
+    fn app_ready_from_invalid_phases_is_noop() {
+        for phase in [
+            DevPhase::Starting,
+            DevPhase::Building,
+            DevPhase::Ready,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
+            let s = DevState {
+                phase,
+                build_status: BuildStatus::Succeeded,
+                ready: phase == DevPhase::Ready,
+                app_pid: Some(5678),
+            };
+            assert_eq!(
+                transition(s.clone(), DevEvent::AppReady),
+                s,
+                "AppReady из {phase:?} не должен менять состояние"
+            );
+        }
+    }
+
+    /// AppSpawnFailed из Building (build_status Succeeded) → Failed,
+    /// ready = false, build_status **не меняется**.
+    #[test]
+    fn app_spawn_failed_from_building() {
+        let s = DevState {
+            phase: DevPhase::Building,
+            build_status: BuildStatus::Succeeded,
+            ready: false,
+            app_pid: None,
+        };
+        let s = transition(s, DevEvent::AppSpawnFailed);
+        assert_eq!(s.phase, DevPhase::Failed);
+        assert_eq!(
+            s.build_status,
+            BuildStatus::Succeeded,
+            "build_status не меняется при AppSpawnFailed"
+        );
+        assert!(!s.ready);
+        assert!(s.app_pid.is_none());
+    }
+
+    /// AppSpawnFailed из Starting/StartingApp/Ready/Stopping/Failed — состояние
+    /// не меняется (побайтно).
+    #[test]
+    fn app_spawn_failed_from_invalid_phases_is_noop() {
+        for phase in [
+            DevPhase::Starting,
+            DevPhase::StartingApp,
+            DevPhase::Ready,
+            DevPhase::Stopping,
+            DevPhase::Failed,
+        ] {
+            let s = DevState {
+                phase,
+                build_status: BuildStatus::Succeeded,
+                ready: phase == DevPhase::Ready,
+                app_pid: Some(5678),
+            };
+            assert_eq!(
+                transition(s.clone(), DevEvent::AppSpawnFailed),
+                s,
+                "AppSpawnFailed из {phase:?} не должен менять состояние"
+            );
+        }
+    }
+
+    /// Инварианты: `ready == true` только при `phase == Ready`; `Failed`
+    /// никогда не `ready`; для всех достижимых состояний и событий.
+    #[test]
+    fn invariants_ready_and_failed() {
+        // Только достижимые состояния (все удовлетворяют ready == (phase == Ready)).
+        let states = [
+            DevState::initial(),
+            DevState {
+                phase: DevPhase::Building,
+                build_status: BuildStatus::Running,
+                ready: false,
+                app_pid: None,
+            },
+            DevState {
+                phase: DevPhase::Building,
+                build_status: BuildStatus::Succeeded,
+                ready: false,
+                app_pid: None,
+            },
+            DevState {
+                phase: DevPhase::StartingApp,
+                build_status: BuildStatus::Succeeded,
+                ready: false,
+                app_pid: Some(5678),
+            },
+            DevState {
+                phase: DevPhase::Ready,
+                build_status: BuildStatus::Running,
+                ready: true,
+                app_pid: Some(5678),
+            },
+            DevState {
+                phase: DevPhase::Ready,
+                build_status: BuildStatus::Succeeded,
+                ready: true,
+                app_pid: Some(5678),
+            },
+            DevState {
+                phase: DevPhase::Ready,
+                build_status: BuildStatus::Failed,
+                ready: true,
+                app_pid: Some(5678),
+            },
+            DevState {
+                phase: DevPhase::Stopping,
+                build_status: BuildStatus::Succeeded,
+                ready: false,
+                app_pid: Some(5678),
+            },
+            DevState {
+                phase: DevPhase::Failed,
+                build_status: BuildStatus::Failed,
+                ready: false,
+                app_pid: None,
+            },
+            DevState {
+                phase: DevPhase::Failed,
+                build_status: BuildStatus::Succeeded,
+                ready: false,
+                app_pid: None,
+            },
+        ];
+        let events = [
+            DevEvent::BuildStarted,
+            DevEvent::BuildSucceeded,
+            DevEvent::BuildFailed,
+            DevEvent::AppSpawned(5678),
+            DevEvent::AppReady,
+            DevEvent::HandshakeFailed,
+            DevEvent::AppSpawnFailed,
+            DevEvent::Stopping,
+        ];
+        for s in &states {
+            for e in events {
+                let next = transition(s.clone(), e);
+                assert!(
+                    next.ready == (next.phase == DevPhase::Ready),
+                    "ready == true только при phase == Ready \
+                     (из {s:?} по {e:?}) → {next:?}"
+                );
+                assert!(
+                    next.phase != DevPhase::Failed || !next.ready,
+                    "Failed никогда не ready (из {s:?} по {e:?}) → {next:?}"
+                );
+            }
+        }
+    }
+
     // ===================== DetachTracker =====================
 
     /// Успех только при supervisor_pid == child_pid && Ready && ready && app_pid.
@@ -597,6 +891,19 @@ mod tests {
             std::time::Instant::now() + std::time::Duration::from_secs(30),
         );
         let sc = sidecar(DevPhase::Failed, BuildStatus::Succeeded, false, Some(5678));
+        let d = t.poll(Some(sc), None);
+        assert_eq!(d, DetachDecision::Failed(DetachFailure::AppFailed));
+    }
+
+    /// Снимок после `AppSpawnFailed` (phase Failed, build_status Succeeded) →
+    /// AppFailed, а не BuildFailed (FIX-TZ §1.3).
+    #[test]
+    fn tracker_failed_app_spawn() {
+        let mut t = DetachTracker::new(
+            1234,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let sc = sidecar(DevPhase::Failed, BuildStatus::Succeeded, false, None);
         let d = t.poll(Some(sc), None);
         assert_eq!(d, DetachDecision::Failed(DetachFailure::AppFailed));
     }

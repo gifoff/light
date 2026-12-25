@@ -373,8 +373,11 @@ pub fn run_with_instance(
                 "light dev: не удалось запустить {:?}: {e} — exit 1",
                 first_run_exe
             );
-            if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
-                eprintln!("light dev: не удалось записать провал сборки в sidecar: {e}");
+            // ТЗ 0.25.0 S1.5 (FIX-TZ §1.3): сборка уже успешна (`Succeeded`),
+            // упал spawn приложения — переводим в `Failed` без смены
+            // `build_status`, иначе `DetachTracker` сочтёт это `build_failed`.
+            if let Err(e) = instance.apply_event(DevEvent::AppSpawnFailed) {
+                eprintln!("light dev: не удалось записать провал spawn в sidecar: {e}");
             }
             return Ok(1);
         }
