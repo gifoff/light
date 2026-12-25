@@ -127,7 +127,8 @@ pub struct Sidecar {
     #[serde(default)]
     pub build_status: BuildStatus,
     /// ID agent-сессии (`--agent`; `None`, если сессия нет).
-    #[serde(default)]
+    /// Сериализуется только при `Some` (не `null`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Корень воркспейса.
     pub workspace_root: Option<PathBuf>,
@@ -198,11 +199,6 @@ impl DevInstance {
                             .unwrap_or_else(|| "-".to_owned())
                     );
                     stop_light_on_port(devtools_port, sc.app_pid)?;
-                    // ТЗ 0.25.0 S1.5 (BUG-11): финализируем сессию вытесненного
-                    // экземпляра (best effort, summary.md) до нового sidecar.
-                    if let Some(session_id) = &sc.session_id {
-                        let _ = super::super::session::finalize_session(project_root, session_id);
-                    }
                 } else {
                     // Sidecar нет — останавливаем по порту (может быть
                     // чужой процесс или осиротевший экземпляр).
@@ -221,6 +217,17 @@ impl DevInstance {
                             resource: "lock",
                             timeout: LOCK_WAIT_AFTER_KILL,
                         });
+                    }
+                }
+                // FIX-TZ §1.6: финализируем сессию вытесненного экземпляра
+                // **после** успешного освобождения lock (best effort,
+                // summary.md), до записи нового sidecar. ID берём из sidecar,
+                // прочитанного на шаге 2 (старый экземпляр мог удалить его
+                // сам при своём остановке). При Timeout выше мы возвращаемся
+                // раньше — сессию живого экземпляра не финализируем.
+                if let Some(sc) = &sidecar {
+                    if let Some(session_id) = &sc.session_id {
+                        let _ = super::super::session::finalize_session(project_root, session_id);
                     }
                 }
             }
@@ -246,11 +253,15 @@ impl DevInstance {
                 .and_then(|sc| sc.app_pid)
                 .or_else(|| pid_on_port(devtools_port));
             stop_light_on_port(devtools_port, app_pid)?;
-            // ТЗ 0.25.0 S1.5 (BUG-11): финализируем сессию останавливаемого
-            // экземпляра (best effort, summary.md).
-            if let Some(sc) = &sidecar
-                && let Some(session_id) = &sc.session_id
-            {
+        }
+
+        // 3.5) FIX-TZ §1.6: stale-sidecar с `session_id` и без живого
+        // экземпляра (порт свободен): старый экземпляр умер нечисто и не
+        // успел очиститься — best-effort финалируем его сессию до перезаписи
+        // sidecar. Идемпотентно: для живого экземпляра сессия уже
+        // финализована (занятый lock / порт-ветка).
+        if let Some(sc) = read_sidecar(&sidecar_path) {
+            if let Some(session_id) = &sc.session_id {
                 let _ = super::super::session::finalize_session(project_root, session_id);
             }
         }
@@ -1133,6 +1144,125 @@ mod tests {
                 .exists(),
             "current снят"
         );
+    }
+
+    /// FIX-TZ §1.6: `session_id` в sidecar сериализуется только при `Some`
+    /// (ключ отсутствует при `None`, не `null`); legacy JSON без новых полей
+    /// десериализуется в `Starting`/`Pending`/`None`.
+    #[test]
+    fn sidecar_session_id_serde() {
+        let base = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 1234,
+            app_pid: None,
+            devtools_port: 9229,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Starting,
+            build_status: BuildStatus::Pending,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        // `None` → ключ `session_id` в JSON отсутствует (не `null`).
+        let v = serde_json::to_value(&base).expect("to_value");
+        assert!(
+            !v.as_object().unwrap().contains_key("session_id"),
+            "при None ключ session_id отсутствует"
+        );
+        // `Some(id)` → ключ присутствует.
+        let with_id = Sidecar {
+            session_id: Some("2026-12-05_12-00-00_a1b2c".to_owned()),
+            ..base
+        };
+        let v = serde_json::to_value(&with_id).expect("to_value");
+        assert_eq!(
+            v.get("session_id").and_then(|x| x.as_str()),
+            Some("2026-12-05_12-00-00_a1b2c"),
+            "при Some ключ session_id присутствует"
+        );
+        // Legacy JSON без `phase`/`build_status`/`session_id` → дефолты.
+        let legacy = r#"{
+            "schema": 1,
+            "supervisor_pid": 1234,
+            "app_pid": null,
+            "devtools_port": 9229,
+            "web_port": null,
+            "ready": false,
+            "workspace_root": "/ws",
+            "package_root": "/pkg",
+            "binary": null,
+            "started_at": "2026-12-05T12:00:00Z"
+        }"#;
+        let read: Sidecar = serde_json::from_str(legacy).expect("from_str");
+        assert_eq!(read.phase, DevPhase::Starting);
+        assert_eq!(read.build_status, BuildStatus::Pending);
+        assert_eq!(read.session_id, None);
+    }
+
+    /// FIX-TZ §1.6: `acquire` с свободным lock + свободным портом + stale
+    /// sidecar с `session_id` финализирует сессию (summary.md, current снят)
+    /// и пишет новый sidecar с `session_id=None`.
+    #[test]
+    fn acquire_finalizes_stale_sidecar_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        // Создаём сессию, на которую указывает stale sidecar.
+        let session_id = crate::session::start_session(dir.path()).expect("start session");
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: Some(session_id.clone()),
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        // Сессия stale sidecar финализирована.
+        let session_dir = dir
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join(&session_id);
+        assert!(
+            session_dir.join("summary.md").is_file(),
+            "summary.md сгенерирован"
+        );
+        assert!(
+            !dir
+                .path()
+                .join(".light")
+                .join("agent-sessions")
+                .join("current")
+                .exists(),
+            "current снят"
+        );
+        // Новый sidecar: session_id == None (ключ отсутствует в JSON).
+        let new_sidecar = current_sidecar(dir.path()).expect("read new sidecar");
+        assert_eq!(
+            new_sidecar.session_id,
+            None,
+            "новый sidecar имеет session_id=None"
+        );
+        drop(instance);
     }
 
     /// `InstanceError::ForeignPort` в выводе упоминает PID.
