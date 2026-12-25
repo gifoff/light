@@ -2652,7 +2652,9 @@ CLI-команды для работы с компонентами (`light searc
 **Как это используется:**
 
 - `light search` — строит URL запроса из `url`: `{url}/api/v1/crates?q=…&per_page=…`;
-- `--yes` (валидация) — скачивает `{download_url}/{name}/{version}/download`;
+- `--yes` (валидация) — скачивает `.crate` с `{download_url}/crates/<name>/<name>-<version>.crate`;
+  перед извлечением `Cargo.toml` проверяется sha256 по `version.checksum` из
+  `GET {url}/api/v1/crates/<name>/<version>`;
 - ссылки в выводе — страницы `{url}/crates/{name}` и `{docs_url}/{name}/{version}`.
 
 > Раздел добавлен в рамках Этапа 0 Plugin API (2026-11).
