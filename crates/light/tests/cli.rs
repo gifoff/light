@@ -1802,6 +1802,219 @@ fn dev_agent_detach_failure_still_finalizes_session() {
     let _ = guard;
 }
 
+/// FIX-TZ §1.8, тест 1: `light dev --detach --agent` → `light devtools
+/// session stop` останавливает экземпляр и сессию: exit 0, stdout содержит
+/// `Session stopped. Summary:` (relative-путь с `/`) и строку об остановке
+/// экземпляра; summary.md создан, current/sidecar удалены, порт 9229 свободен.
+#[test]
+fn devtools_session_stop_stops_instance_and_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    let session_id = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir");
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        !session_path.join("summary.md").exists(),
+        "summary.md ещё нет"
+    );
+
+    // `light devtools session stop` → exit 0.
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+    let expected_summary = format!(".light/agent-sessions/{session_id}/summary.md");
+    assert!(
+        stop_stdout.contains(&format!("Session stopped. Summary: {expected_summary}")),
+        "не найден путь summary в stdout: {stop_stdout}"
+    );
+    assert!(
+        stop_stdout.contains("light dev instance stopped:"),
+        "не найдена строка об остановке экземпляра: {stop_stdout}"
+    );
+    assert!(session_path.join("summary.md").exists(), "summary.md создан");
+    assert!(
+        !dir.path().join(".light").join("agent-sessions").join("current").exists(),
+        "current удалён"
+    );
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+    assert_port_9229_free();
+    let _ = guard;
+}
+
+/// FIX-TZ §1.8, тест 2: без сессии и без экземпляра — exit 1, stderr содержит
+/// `no active session` (прежний контракт).
+#[test]
+fn devtools_session_stop_no_session_no_instance() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("devtools-session-stop-none");
+    let output = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session stop");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no active session"),
+        "не найдена 'no active session' в stderr: {stderr}"
+    );
+}
+
+/// FIX-TZ §1.8, тест 3: активная сессия без экземпляра — `session stop`
+/// финализирует её (summary.md, current снят), exit 0.
+#[test]
+fn devtools_session_stop_active_session_no_instance() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("devtools-session-stop-active");
+    let start = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("start")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session start");
+    assert!(
+        start.status.success(),
+        "session start exit 0, stderr={}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    // current снят.
+    assert!(
+        !scratch.path().join(".light").join("agent-sessions").join("current").exists(),
+        "current снят"
+    );
+    // summary.md создан в каталоге сессии.
+    let sessions = scratch.path().join(".light").join("agent-sessions");
+    let entries: Vec<_> = std::fs::read_dir(&sessions)
+        .expect("read sessions")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name() != "current")
+        .collect();
+    assert!(!entries.is_empty(), "есть каталог сессии");
+    for e in entries {
+        let p = e.path();
+        assert!(
+            p.join("summary.md").exists(),
+            "summary.md создан в {}",
+            p.display()
+        );
+    }
+}
+
+/// FIX-TZ §1.8, тест 4: экземпляр без активной сессии (`--detach --no-web` без
+/// `--agent`) — `session stop` останавливает экземпляр и удаляет sidecar,
+/// exit 0.
+#[test]
+fn devtools_session_stop_instance_no_active_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // current отсутствует (без --agent).
+    assert!(
+        !dir.path().join(".light").join("agent-sessions").join("current").exists(),
+        "current отсутствует"
+    );
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+    assert_port_9229_free();
+    let _ = guard;
+}
+
+/// Возвращает true, когда порт 9229 свободен (connect отказан), с retries на
+/// случай race после остановки экземпляра.
+fn assert_port_9229_free() {
+    for _ in 0..25 {
+        if std::net::TcpStream::connect("127.0.0.1:9229").is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    panic!("порт 9229 должен быть свободен, но connect проходит");
+}
+
 // ──────────────────────── C2 (0.25.0): явная политика автоустановки ────────────────────────
 //
 // В неинтерактивном режиме (non-TTY, без `--yes`) `light build` / `light dev`
