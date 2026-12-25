@@ -14,6 +14,10 @@ pub struct UpdateArgs {
     /// Обновить только один компонент.
     pub component: Option<String>,
 
+    /// Обновить все установленные компоненты (явный аналог режима без COMPONENT).
+    #[arg(long, conflicts_with = "component")]
+    pub all: bool,
+
     /// Не задавать вопросов.
     #[arg(long, short)]
     pub yes: bool,
@@ -29,8 +33,9 @@ pub struct UpdateArgs {
 
 /// Обновляет компоненты проекта до актуальных версий.
 pub fn run(args: UpdateArgs) -> anyhow::Result<i32> {
+    let component = if args.all { None } else { args.component };
     let opts = UpdateOptions {
-        component: args.component,
+        component,
         yes: args.yes,
         dry_run: args.dry_run,
         no_verify: args.no_verify,

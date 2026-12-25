@@ -116,6 +116,55 @@ fn check_reports_missing_component() {
         .stdout(predicate::str::contains("light-fw-element-form"));
 }
 
+/// C3: `light check --path <ПУТЬ>` работает наравне с позиционным аргументом.
+/// Запуск из временного каталога доказывает, что используется именно флаг.
+#[test]
+fn check_accepts_path_flag() {
+    let scratch = scratch_dir("check-path-flag");
+    light()
+        .arg("check")
+        .arg("--path")
+        .arg(fixture("missing-form"))
+        .current_dir(scratch.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("light-fw-element-form"));
+}
+
+/// C3: `--path` и позиционный путь взаимоисключаемы (clap exit 2).
+#[test]
+fn check_path_flag_and_positional_conflict() {
+    let output = light()
+        .arg("check")
+        .arg(fixture("missing-form"))
+        .arg("--path")
+        .arg(fixture("basic-project"))
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code().unwrap(), 2);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("cannot be used with") || err.contains("conflict"),
+        "stderr={err:?}"
+    );
+    assert!(err.contains("--path"), "stderr={err:?}");
+}
+
+/// C3: help `light check` содержит `--path` и `[PATH]`.
+#[test]
+fn check_help_contains_path() {
+    let output = light()
+        .arg("check")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(var.contains("--path"), "help не содержит --path: {var}");
+    assert!(var.contains("PATH"), "help не содержит PATH: {var}");
+}
+
 #[test]
 fn check_strict_fails_on_missing_component() {
     light()
@@ -444,6 +493,71 @@ fn update_dry_run_reports_change() {
         text.contains("light-fw-element-form = \"0.0.1\""),
         "не изменено: {text}"
     );
+}
+
+/// C3: `light update --all` — явный аналог режима без COMPONENT.
+#[test]
+fn update_all_dry_run_reports_change() {
+    let workspace = temp_copy("outdated-project");
+    let project = workspace.path().to_path_buf();
+    // Эталонная версия — из того же bundled-реестра, который использует CLI.
+    let v = light_fw_cli_core::registry::ComponentRegistry::builtin()
+        .by_name("light-fw-element-form")
+        .expect("bundled registry must contain light-fw-element-form")
+        .latest_version
+        .to_string();
+    let output = light()
+        .arg("update")
+        .arg("--all")
+        .arg(&project)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        var.contains(&format!("→ {v}")),
+        "stdout={var:?}, ожидалось → {v}"
+    );
+    let text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read");
+    assert!(
+        text.contains("light-fw-element-form = \"0.0.1\""),
+        "не изменено: {text}"
+    );
+}
+
+/// C3: `--all` и явный COMPONENT взаимоисключаемы (clap exit 2).
+#[test]
+fn update_all_conflicts_with_component() {
+    let output = light()
+        .arg("update")
+        .arg(fixture("outdated-project"))
+        .arg("light-fw-element-form")
+        .arg("--all")
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code().unwrap(), 2);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("cannot be used with") || err.contains("conflict"),
+        "stderr={err:?}"
+    );
+    assert!(err.contains("--all"), "stderr={err:?}");
+}
+
+/// C3: help `light update` содержит `--all`.
+#[test]
+fn update_help_contains_all() {
+    let output = light()
+        .arg("update")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(var.contains("--all"), "help не содержит --all: {var}");
 }
 
 #[test]
@@ -1012,8 +1126,36 @@ fn init_minimal_skips_extras() {
     let project = scratch.path().join("tiny");
     assert!(project.join("Cargo.toml").is_file());
     assert!(project.join("src").join("main.rs").is_file());
+    assert!(project.join(".cargo").join("config.toml").is_file());
+    assert!(project.join("light.config.json").is_file());
+    assert!(project.join("AGENTS.md").is_file());
+    assert!(project.join("templates").join("app.html").is_file());
     assert!(!project.join(".gitignore").exists());
     assert!(!project.join("light.lock").exists());
+}
+
+/// C3: help `light init --minimal` описывает фактический набор файлов,
+/// а не «только Cargo.toml и src/main.rs».
+#[test]
+fn init_help_describes_minimal_files() {
+    let output = light()
+        .arg("init")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    for keyword in [
+        ".cargo/config.toml",
+        "light.config.json",
+        "AGENTS.md",
+        "templates",
+        ".gitignore",
+        "light.lock",
+    ] {
+        assert!(var.contains(keyword), "help не содержит {keyword}:\n{var}");
+    }
 }
 
 #[test]
