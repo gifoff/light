@@ -1783,6 +1783,114 @@ fn dev_agent_detach_session_lifecycle_and_stop() {
     let _ = guard;
 }
 
+/// FIX-TZ §1.1.5: `light dev --detach --agent` создаёт новую сессию, финализуя
+/// предыдущую активную (`current`), чтобы не оставлять её без `summary.md`.
+#[test]
+fn dev_agent_detach_session_replaces_active() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+
+    // Создаём активную сессию A через `devtools session start` (без приложения).
+    let start = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("start")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session start");
+    assert!(
+        start.status.success(),
+        "session start exit 0, stderr={}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let prefix = "Session started: .light/agent-sessions/";
+    let start_stdout = String::from_utf8_lossy(&start.stdout);
+    let id_a = String::from(
+        start_stdout
+            .trim()
+            .strip_prefix(prefix)
+            .expect("Session started: .light/agent-sessions/<id>")
+            .trim(),
+    );
+    let session_a = dir.path().join(".light").join("agent-sessions").join(&id_a);
+    assert!(session_a.is_dir(), "каталог сессии A существует");
+    assert!(
+        !session_a.join("summary.md").exists(),
+        "summary.md A ещё нет"
+    );
+
+    // `light dev --detach --agent` создаёт новую сессию B, заменяя активную.
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], true, "ok == true");
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    let id_b = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir")
+        .to_string();
+    assert_ne!(id_a, id_b, "создана новая сессия B");
+    let session_b = dir.path().join(session_dir);
+    assert!(session_b.is_dir(), "каталог сессии B существует");
+
+    // Сессия A финализирована: summary.md появился.
+    assert!(
+        session_a.join("summary.md").exists(),
+        "summary.md A существует (предыдущая сессия финализирована)"
+    );
+    // current указывает на B.
+    let current = std::fs::read_to_string(
+        dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current"),
+    )
+    .expect("read current");
+    assert_eq!(current.trim(), id_b, "current == id B");
+
+    // `light dev --stop` → exit 0, сессия B закрыта.
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        session_b.join("summary.md").exists(),
+        "summary.md B существует"
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    let _ = guard;
+}
+
 /// ТЗ 0.25.0 S1.5 (BUG-11 на провале): `--detach --agent` создаёт сессию ДО
 /// spawn, и при провале сборки сессия всё равно закрывается (summary.md).
 #[test]
