@@ -371,11 +371,28 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Текущее время в RFC3339 (UTC), например `2026-12-25T05:24:57Z`.
 fn now_rfc3339() -> String {
     let d = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    format_unix(d.as_secs()).replace('_', "T") + ":00Z"
+    format_rfc3339(d.as_secs())
+}
+
+/// Форматирует unix-секунды как валидный RFC3339 (UTC): `YYYY-MM-DDTHH:MM:SSZ`.
+///
+/// Используется для `started_at`/`ended_at` в `state/session.json` и `summary.md`
+/// (docs обещает RFC3339). Для имён каталогов сессий используйте
+/// [`format_unix`] (с разделителем `_`).
+fn format_rfc3339(secs: u64) -> String {
+    // Гражданская дата из unix-секунд (просто, без зависимостей).
+    let days = (secs / 86400) as i64;
+    let sod = (secs % 86400) as u32;
+    let h = sod / 3600;
+    let m = (sod % 3600) / 60;
+    let s = sod % 60;
+    let (y, mo, day) = civil_from_days(days);
+    format!("{y:04}-{mo:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 fn format_unix(secs: u64) -> String {
@@ -448,6 +465,42 @@ mod tests {
             "ended_at задан после stop"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// FIX-TZ §1.5.3: `now_rfc3339` — валидный RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`),
+    /// а не `YYYY-MM-DDTHH-MM-SS:00Z` (до фикса тайм-часть была через `-`).
+    #[test]
+    fn now_rfc3339_is_valid_rfc3339() {
+        let ts = now_rfc3339();
+        // Паттерн: 4-2-2 цифры + T + 2-2-2 цифры + Z, ровно 20 символов.
+        assert_eq!(ts.len(), 20, "длина RFC3339 без микросекунд: {ts:?}");
+        assert!(ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-', "даты в {ts:?}");
+        assert!(ts.as_bytes()[10] == b'T', "T в {ts:?}");
+        assert!(ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':', "':' в {ts:?}");
+        assert!(ts.as_bytes()[19] == b'Z', "Z в {ts:?}");
+        assert!(
+            ts.chars()
+                .enumerate()
+                .all(|(i, c)| match i {
+                    4 | 7 | 10 | 13 | 16 | 19 => c == '-' || c == 'T' || c == ':' || c == 'Z',
+                    _ => c.is_ascii_digit(),
+                }),
+            "цифры и сепараторы в правильных местах: {ts:?}"
+        );
+    }
+
+    /// FIX-TZ §1.5.3: чистая функция `format_rfc3339` — epoch 0 →
+    /// `1970-01-01T00:00:00Z`.
+    #[test]
+    fn format_rfc3339_epoch_zero() {
+        assert_eq!(format_rfc3339(0), "1970-01-01T00:00:00Z");
+    }
+
+    /// FIX-TZ §1.5.3: чистая функция `format_rfc3339` — известная точка.
+    #[test]
+    fn format_rfc3339_known_point() {
+        // 2026-12-25T05:24:57Z = 1798176297 с от epoch (проверка алгоритма).
+        assert_eq!(format_rfc3339(1_798_176_297), "2026-12-25T05:24:57Z");
     }
 
     /// `finalize_session`: каталога сессии нет → `Ok(None)` (без ошибки).
