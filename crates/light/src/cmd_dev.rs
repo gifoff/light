@@ -788,8 +788,16 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         const HANDLE_INHERIT: u32 = 0x0000_0001;
         // Ошибки не фатальны: в реальном использовании stdout — консоль/файл,
         // в тесте — pipe; в обоих случаях флаг снимается без последствий.
+        // SAFETY: `std::io::stdout().as_raw_handle()` — валидный handle stdout
+        // процесса (живёт весь срок процесса); `SetHandleInformation` лишь
+        // снимает с него флаг `HANDLE_INHERIT`, так что дочерний процесс не
+        // наследует write-энды stdout/stderr родителя (в тесте pipe закрывается
+        // после выхода родителя — см. комментарий выше). Ошибка (невалидный
+        // handle) игнорируется: в реальном использовании stdout — консоль/файл,
+        // в тесте — pipe, в обоих случаях снятие флага без последствий.
         let _ =
             unsafe { SetHandleInformation(std::io::stdout().as_raw_handle(), HANDLE_INHERIT, 0) };
+        // SAFETY: аналогично для stderr (см. комментарий выше).
         let _ =
             unsafe { SetHandleInformation(std::io::stderr().as_raw_handle(), HANDLE_INHERIT, 0) };
     }
