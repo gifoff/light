@@ -1687,6 +1687,19 @@ fn dev_agent_detach_session_lifecycle_and_stop() {
         "stop exit 0, stderr={}",
         String::from_utf8_lossy(&stop.stderr)
     );
+    // FIX-TZ §1.7: `--stop` с `--agent` печатает путь к summary.md в формате
+    // `.light/agent-sessions/<id>/summary.md` (без debug-кавычек, с `/`).
+    let session_id = session_path
+        .file_name()
+        .expect("file_name")
+        .to_string_lossy()
+        .to_string();
+    let expected_summary = format!(".light/agent-sessions/{session_id}/summary.md");
+    let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(
+        stop_stdout.contains(&format!("Session stopped. Summary: {expected_summary}")),
+        "не найден путь summary в stdout: {stop_stdout}"
+    );
     assert!(
         !dir.path()
             .join(".light")

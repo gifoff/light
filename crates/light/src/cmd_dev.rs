@@ -386,45 +386,55 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
 /// `light dev` в текущем проекте и выходит.
 ///
 /// Порядок:
-/// 1. активная agent-сессия → `finalize_session` (summary.md), best effort;
+/// 1. запоминаем id активной agent-сессии **до** остановки;
 /// 2. [`light_fw_cli_core::dev::instance::stop`] (sidecar + lock; порт 9229
 ///    не проверяется, чужие процессы не трогаются);
-/// 3. `NoInstance` → «нет запущенного экземпляра light dev», exit 0;
-/// 4. `Stopped` → «остановлен supervisor <pid>, app <pid>», exit 0 (текст
+/// 3. после остановки (`Stopped` / `NoInstance` / `Err`) — best-effort
+///    финализуем сессию (идемпотентно: `stop` уже мог финализировать
+///    sidecar-сессию) и печатаем
+///    `Session stopped. Summary: .light/agent-sessions/<id>/summary.md`
+///    (без debug-кавычек, с `/`);
+/// 4. `NoInstance` → «нет запущенного экземпляра light dev», exit 0;
+/// 5. `Stopped` → «остановлен supervisor <pid>, app <pid>», exit 0 (текст
 ///    не утверждает, что порты свободны — они могут быть заняты чужим
 ///    процессом);
-/// 5. `Err` → eprintln + exit 1.
+/// 6. `Err` → eprintln + exit 1.
 fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
-    // 1) Активная agent-сессия: финализируем (best effort, summary.md).
-    if let Some(id) = light_fw_cli_core::session::active_session_id(project_root)
-        && let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id)
-    {
-        println!(
-            "Session stopped. Summary: {:?}",
-            summary.strip_prefix(project_root).unwrap_or(&summary)
-        );
-    }
+    // 1) Запоминаем активную agent-сессию до остановки.
+    let active_id = light_fw_cli_core::session::active_session_id(project_root);
 
     // 2) Останавливаем экземпляр (sidecar + lock; даже если порт 9229 занят
     //    чужим процессом — не трогаем его).
-    let outcome = match light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("light dev: {}", e);
-            return Ok(1);
-        }
-    };
+    let outcome = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT);
 
-    // 3) / 4)
+    // При ошибке сначала фиксируем её в stderr.
+    if let Err(e) = &outcome {
+        eprintln!("light dev: {}", e);
+    }
+
+    // 3) Best-effort финализуем активную сессию (идемпотентно: `stop` уже мог
+    //    финализировать sidecar-сессию) и печатаем путь к summary.md.
+    if let Some(id) = active_id {
+        if let Ok(Some(summary)) =
+            light_fw_cli_core::session::finalize_session(project_root, &id)
+        {
+            println!(
+                "Session stopped. Summary: {}",
+                relative_summary_path(&summary, project_root)
+            );
+        }
+    }
+
+    // 4) / 5) / 6)
     match outcome {
-        StopOutcome::NoInstance => {
+        Ok(StopOutcome::NoInstance) => {
             println!("нет запущенного экземпляра light dev");
             Ok(0)
         }
-        StopOutcome::Stopped {
+        Ok(StopOutcome::Stopped {
             supervisor_pid,
             app_pid,
-        } => {
+        }) => {
             println!(
                 "остановлен supervisor {}, app {}",
                 supervisor_pid
@@ -436,7 +446,15 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
             );
             Ok(0)
         }
+        Err(_) => Ok(1),
     }
+}
+
+/// Нормализует путь к summary.md в относительный (от корневого каталога
+/// проекта) с разделителем `/`: `.light/agent-sessions/<id>/summary.md`.
+fn relative_summary_path(summary: &Path, project_root: &Path) -> String {
+    let rel = summary.strip_prefix(project_root).unwrap_or(summary);
+    rel.to_string_lossy().replace('\\', "/")
 }
 
 /// Чистая функция: строит аргументы для дочернего `light dev` при `--detach`.
