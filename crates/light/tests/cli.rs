@@ -1445,8 +1445,19 @@ fn dev_detach_waits_for_build_and_app_readiness() {
         "build_status == succeeded"
     );
     assert_eq!(json["app_ready"], true, "app_ready == true");
-    // Лог существует.
+    // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/` (без ведущих
+    // `./`/`.\`) независимо от ОС.
     let log = json["log"].as_str().expect("лог в JSON");
+    assert_eq!(
+        log,
+        ".light/agent-sessions/dev-detach.log",
+        "log нормализован (project-relative, /): {log}"
+    );
+    assert_eq!(
+        json["log_path"].as_str(),
+        Some(".light/agent-sessions/dev-detach.log"),
+        "log_path нормализован (project-relative, /)"
+    );
     assert!(dir.path().join(log).exists(), "лог существует: {log}");
     // Без `--agent` session_dir — null.
     assert!(
@@ -1518,8 +1529,19 @@ fn dev_detach_fails_on_build_error_and_reports_failure_json() {
         Some("build_failed"),
         "error == build_failed"
     );
-    // log_path существует.
+    // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/` (без ведущих
+    // `./`/`.\`) независимо от ОС.
     let log_path = json["log_path"].as_str().expect("log_path в JSON");
+    assert_eq!(
+        log_path,
+        ".light/agent-sessions/dev-detach.log",
+        "log_path нормализован (project-relative, /): {log_path}"
+    );
+    assert_eq!(
+        json["log"].as_str(),
+        Some(".light/agent-sessions/dev-detach.log"),
+        "log нормализован (project-relative, /)"
+    );
     assert!(
         dir.path().join(log_path).exists(),
         "log_path существует: {log_path}"
