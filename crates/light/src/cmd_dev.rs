@@ -1359,4 +1359,103 @@ mod tests {
             "build_status from last"
         );
     }
+
+    /// FIX-TZ §1.1.4: `relative_project_path` — project-relative с `/`, без
+    /// ведущих `./`/`.\`, независимо от ОС.
+    #[test]
+    fn relative_project_path_normalized() {
+        // project_root = ".", путь относительно корня проекта.
+        assert_eq!(
+            relative_project_path(Path::new("."), Path::new(".light/agent-sessions/dev-detach.log")),
+            ".light/agent-sessions/dev-detach.log",
+        );
+        // На Windows `Path::new(".").join(...)` даёт `.\.light\...` —
+        // нормализуется в project-relative с `/`.
+        let joined = Path::new(".").join(".light").join("agent-sessions").join("dev-detach.log");
+        assert_eq!(
+            relative_project_path(Path::new("."), &joined),
+            ".light/agent-sessions/dev-detach.log",
+            "joined path normalizes: {}",
+            joined.display()
+        );
+        // Путь вне project_root — возвращается как есть (с `/`).
+        assert_eq!(
+            relative_project_path(Path::new("."), Path::new("/tmp/x.log")),
+            "/tmp/x.log",
+            "abs path outside project_root"
+        );
+    }
+
+    /// FIX-TZ §1.1.4: `build_failure_json` отдаёт `log`/`log_path` ==
+    /// `.light/agent-sessions/dev-detach.log` (project-relative с `/`),
+    /// `session_dir` — как раньше.
+    #[test]
+    fn build_failure_json_normalizes_log_paths() {
+        let json = build_failure_json(
+            1234,
+            None,
+            9229,
+            Some(".light/agent-sessions/abc"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
+            DetachFailure::Timeout,
+        );
+        assert_eq!(
+            json["log"].as_str(),
+            Some(".light/agent-sessions/dev-detach.log"),
+            "log нормализован"
+        );
+        assert_eq!(
+            json["log_path"].as_str(),
+            Some(".light/agent-sessions/dev-detach.log"),
+            "log_path нормализован"
+        );
+        assert_eq!(
+            json["session_dir"].as_str(),
+            Some(".light/agent-sessions/abc"),
+            "session_dir как раньше"
+        );
+    }
+
+    /// FIX-TZ §1.1.3: JSON ветки spawn-error (`DetachFailure::ChildExited`,
+    /// child_pid = 0, без снимка) — честные null/failed значения и нормализованные
+    /// `log`/`log_path`.
+    #[test]
+    fn build_failure_json_spawn_error() {
+        let json = build_failure_json(
+            0,
+            None,
+            DEVTOOLS_PORT,
+            Some(".light/agent-sessions/abc"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
+            DetachFailure::ChildExited,
+        );
+        assert_eq!(json["ok"].as_bool(), Some(false), "ok == false");
+        assert_eq!(json["error"].as_str(), Some("child_exited"), "error child_exited");
+        assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("failed"),
+            "build_status failed"
+        );
+        assert_eq!(json["app_ready"].as_bool(), Some(false), "app_ready false");
+        assert!(json["app_pid"].is_null(), "app_pid null");
+        assert!(json["web_port"].is_null(), "web_port null");
+        assert_eq!(
+            json["session_dir"].as_str(),
+            Some(".light/agent-sessions/abc"),
+            "session_dir"
+        );
+        assert_eq!(
+            json["log"].as_str(),
+            Some(".light/agent-sessions/dev-detach.log"),
+            "log нормализован"
+        );
+        assert_eq!(
+            json["log_path"].as_str(),
+            Some(".light/agent-sessions/dev-detach.log"),
+            "log_path нормализован"
+        );
+    }
 }
