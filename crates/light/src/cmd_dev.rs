@@ -9,7 +9,9 @@ use std::path::Path;
 
 use light_fw_cli_core::check::{build_check_report, ensure_components_present, parse_yn};
 use light_fw_cli_core::dev::{
-    DEVTOOLS_PORT, DevInstance, StopOutcome, parse_dev_command, run_with_instance,
+    BuildStatus, DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DetachDecision, DetachFailure,
+    DetachTracker, DevInstance, StopOutcome, instance::Sidecar, parse_dev_command,
+    run_with_instance,
 };
 use light_fw_devtools_web::{config, server};
 
@@ -53,6 +55,10 @@ pub struct DevArgs {
     /// web-сервер включается даже если в конфиге `enabled: false`).
     #[arg(long)]
     pub web_port: Option<u16>,
+    /// ТЗ 0.25.0 S1.6: тайм-аут ожидания готовности приложения/сборки, сек
+    /// (по умолчанию 120). Не передаётся в cargo.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    pub timeout: Option<u64>,
     /// ТЗ 0.21.0: фоновый запуск — CLI спавнит полный процесс `light dev`
     /// (супервизор + приложение + web UI) через `std::process::Command`,
     /// печатает его PID и порты DevTools в stdout и сразу возвращает управление
@@ -237,6 +243,10 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     if let Some(port) = args.web_port {
         raw.push(format!("--web-port={port}"));
     }
+    if let Some(secs) = args.timeout {
+        // ТЗ 0.25.0 S1.6: тайм-аут готовности — не в cargo, только в парсинге.
+        raw.push(format!("--timeout={secs}"));
+    }
     raw.extend(args.extra_cargo_args);
 
     // Повторно разбираем через чистую функцию `parse_dev_command`, чтобы
@@ -311,9 +321,11 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     } else {
         None
     };
-    // ТЗ PHASE3-04: фиксируем готовность (и фактический web-порт) в sidecar.
-    if let Err(e) = instance.mark_ready(web_port_effective) {
-        eprintln!("light dev: не удалось записать ready в sidecar: {e}");
+    // ТЗ 0.25.0 S1.6: фиксируем только фактический web-порт в sidecar.
+    // Готовность (`ready`) ставится только после DevTools handshake в
+    // `run_with_instance` — ранее `mark_ready` здесь делал `--detach` честным.
+    if let Err(e) = instance.set_web_port(web_port_effective) {
+        eprintln!("light dev: не удалось записать web-порт в sidecar: {e}");
     }
 
     // Ядро CLI не тянет anyhow; здесь, в бинарном слое, переводим в anyhow.
@@ -389,17 +401,24 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
     }
 }
 
-/// ТЗ 0.21.0: фоновый запуск `light dev --detach`.
+/// ТЗ 0.25.0 S1.6 (BUG-08): фоновый запуск `light dev --detach`.
 ///
 /// Спавнит **себя** (те же аргументы, но без `--detach`) как отдельный процесс
 /// с stdout/stderr, перенаправленными в файл-лог `.light/agent-sessions/dev-detach.log`
 /// (создаётся каталог при необходимости — он уже используется для
-/// `--agent`). Родитель сразу печатает JSON-ответ с PID и портами и выходит
-/// с кодом 0, не дожидаясь дочернего.
+/// `--agent`). Родитель ждёт, пока дочерний пройдёт жизненный цикл
+/// `Starting → Building → StartingApp → Ready` (warm-up build + DevTools
+/// handshake), и только тогда печатает JSON-ответ с PID, портами и фактическим
+/// статусом: `Ok(0)` — готово, `Ok(1)` — провал (сборка, приложение, тайм-аут
+/// или ранний выход дочернего).
 ///
-/// Выход через `std::process::exit(0)` намеренный: это terminal-операция
-/// (агент получает управление терминалом обратно); `anyhow::Result` не нужен,
-/// ошибки спавна обрабатываются отдельно.
+/// Готовность определяет [`DetachTracker`]: sidecar `.light/dev-instance.json`
+/// опрашивается каждые 100 мс до дедлайна (`--timeout`, по умолчанию
+/// [`DEFAULT_READY_TIMEOUT`]); `ok:true` разрешён только когда
+/// `phase == Ready`, `ready == true` и есть `app_pid`.
+///
+/// Возврат через `Ok(0)`/`Ok(1)` вместо `std::process::exit`: родитель должен
+/// дожить до вывода JSON (и до flush stdout), а код процесса даёт `main`.
 fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     use std::fs::OpenOptions;
     use std::process::{Command, Stdio};
@@ -409,7 +428,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
 
     // Файл-лежачек для stdout+stderr дочернего: `.light/agent-sessions/dev-detach.log`.
     // Каталог `.light/agent-sessions/` уже создаётся при `--agent`; при отсутствии
-    // `--agent` мы его создаём сами. Имя файла фиксированное (один dev-detach.log),
+    // `--agent` мы создаём его сами. Имя файла фиксированное (один dev-detach.log),
     // т.к. одновременно может быть только один живой `light dev --detach` на порт 9229.
     let sessions_dir = project_root.join(".light").join("agent-sessions");
     std::fs::create_dir_all(&sessions_dir)?;
@@ -428,32 +447,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
 
     // Аргументы дочернего: `dev` + все те же аргументы, кроме `--detach`.
     // `--detach` исключён из argv (иначе рекурсивный detach).
-    let mut child_args: Vec<String> = vec!["dev".into()];
-    if let Some(p) = &args.package {
-        child_args.push(p.clone());
-    }
-    if args.verbose {
-        child_args.push("--verbose".into());
-    }
-    if args.clean {
-        child_args.push("--clean".into());
-    }
-    if args.preserve_state {
-        child_args.push("--preserve-state".into());
-    }
-    if args.agent {
-        child_args.push("--agent".into());
-    }
-    if args.no_auto_install {
-        child_args.push("--no-auto-install".into());
-    }
-    if args.no_web {
-        child_args.push("--no-web".into());
-    }
-    if let Some(port) = args.web_port {
-        child_args.push(format!("--web-port={port}"));
-    }
-    child_args.extend(args.extra_cargo_args.clone());
+    let child_args = build_detached_child_args(args);
 
     eprintln!(
         "light dev: --detach — запускаю в фоне: {:?} (лог → {})",
@@ -484,94 +478,266 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
+    // Windows: не давайте дочернему (и его потомкам) наследовать write-энды
+    // parent-стандартных потоков. В тесте (и в CI) `light dev --detach` запущен
+    // через pipe; их write-энды наследуемы по умолчанию, поэтому дочерний
+    // супервизор и приложение, которое он поднимает (`Stdio::inherit()`),
+    // держат pipe открытым: когда родитель завершается, read-энд в тесте не
+    // видит EOF и `.output()` зависает. Снятие флага наследуемости на
+    // stdout/stderr до `spawn` оставляет pipe только у родителя — child не
+    // получает его, и после выхода родителя pipe закрывается.
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        unsafe extern "C" {
+            fn SetHandleInformation(hObject: RawHandle, dwMask: u32, dwFlags: u32) -> u32;
+        }
+        const HANDLE_INHERIT: u32 = 0x0000_0001;
+        // Ошибки не фатальны: в реальном использовании stdout — консоль/файл,
+        // в тесте — pipe; в обоих случаях флаг снимается без последствий.
+        let _ =
+            unsafe { SetHandleInformation(std::io::stdout().as_raw_handle(), HANDLE_INHERIT, 0) };
+        let _ =
+            unsafe { SetHandleInformation(std::io::stderr().as_raw_handle(), HANDLE_INHERIT, 0) };
+    }
+
     let mut child = cmd.spawn()?;
     let pid = child.id();
 
-    // ТЗ PHASE3-04: честный статус фоновых запусков. Опрашиваем sidecar
-    // `.light/dev-instance.json` каждые 100 мс (таймаут 45 с):
-    // - успех: `supervisor_pid == child.id() && ready == true` (дочерний сам
-    //   занял порты и пометил готовность);
-    // - провал: дочерний завершился (код доступен) или таймаут.
-    // Фиксированной паузы 500 мс больше нет.
+    // ТЗ 0.25.0 S1.6: честный статус фоновых запусков. [`DetachTracker`]
+    // опрашивает sidecar `.light/dev-instance.json` каждые 100 мс до дедлайна
+    // (`--timeout`, по умолчанию [`DEFAULT_READY_TIMEOUT`]):
+    // - успех: `supervisor_pid == child.id() && phase == Ready && ready`
+    //   (дочерний сам прошёл warm-up build и DevTools handshake);
+    // - провал: дочерний завершился (код доступен), sidecar в phase Failed
+    //   или таймаут.
     let sidecar_path = project_root.join(".light").join("dev-instance.json");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
-    let mut sidecar_data: Option<serde_json::Value> = None;
-    loop {
-        // Ребёнок завершился — проверяем, не было ли успеха раньше.
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {}
+    // `args.timeout` — секунд (`u64`); переводим в `Duration` и применяем дефолт.
+    let timeout = args
+        .timeout
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(DEFAULT_READY_TIMEOUT);
+    let deadline = std::time::Instant::now() + timeout;
+    let mut tracker = DetachTracker::new(pid, deadline);
+
+    let decision = loop {
+        let child_exit = match child.try_wait() {
+            Ok(status) => status,
             Err(e) => {
                 eprintln!("light dev: --detach: ошибка try_wait: {e}");
-                break;
+                None
             }
+        };
+        // Снимок sidecar (может быть None: `Drop` дочернего удаляет файл до
+        // следующего опроса — [`DetachTracker`] помнит последний).
+        let sidecar = std::fs::read_to_string(&sidecar_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
+        match tracker.poll(sidecar, child_exit) {
+            DetachDecision::Pending => std::thread::sleep(std::time::Duration::from_millis(100)),
+            decision => break decision,
         }
-        if let Ok(text) = std::fs::read_to_string(&sidecar_path)
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-        {
-            let sup = v.get("supervisor_pid").and_then(|p| p.as_u64());
-            let ready = v.get("ready").and_then(|b| b.as_bool());
-            if sup == Some(u64::from(pid)) && ready == Some(true) {
-                sidecar_data = Some(v);
-                break;
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    };
 
-    if let Some(v) = sidecar_data {
-        // Вывод для агента: JSON с PID и фактическими портами (из sidecar).
-        // Это stdout (по ТЗ), stderr остаётся пустым (мы уже ничего там не
-        // печатали после eprintln выше — тот ушёл в TTY родителя).
-        let devtools_port = v
-            .get("devtools_port")
-            .and_then(|p| p.as_u64())
-            .unwrap_or(DEVTOOLS_PORT as u64);
-        let web_port = v.get("web_port").and_then(|p| p.as_u64());
-        // JSON собираем через serde_json: `log_path.display()` на Windows даёт
-        // путь со обратными косыми чертами — вложенные в raw-строку они стали бы
-        // невалидными JSON-экранировками (`\.`, `\a`) и сломали бы парсер.
+    // Вывод JSON и уборка при провале (с учётом гонки удаления sidecar).
+    // `Pending` теоретически недостижим после цикла (он ломится только по
+    // `Ready`/`Failed`); обрабатываем его как тайм-аут для безопасности.
+    let mut emit_failure = |failure: DetachFailure| {
+        // Гонка: `Drop` дочернего удаляет sidecar до следующего опроса, поэтому
+        // факты берём из последнего снимка (`tracker.last()`).
+        let last = tracker.last();
+        // `build_status`: факт из последнего снимка; если дочерний вышел до
+        // готовности, а снимок не успели прочитать — `failed` (fallback для
+        // гонки удаления sidecar).
+        let build_status = match last {
+            Some(sc) if sc.build_status == BuildStatus::Succeeded => BuildStatus::Succeeded,
+            _ => BuildStatus::Failed,
+        };
         let out = serde_json::json!({
-            "ok": true,
+            "ok": false,
             "pid": pid,
-            "devtools_port": devtools_port,
-            "web_port": web_port,
+            "supervisor_pid": pid,
+            "app_pid": last.and_then(|sc| sc.app_pid),
+            "devtools_port": DEVTOOLS_PORT,
+            "web_port": last.and_then(|sc| sc.web_port),
+            "phase": "failed",
+            "build_status": build_status,
+            "app_ready": false,
+            // ТЗ 0.25.0 S1.5: без `--agent` сессия не создаётся — `null`.
+            "session_dir": null,
             "log": log_path.display().to_string(),
+            "log_path": log_path.display().to_string(),
+            "error": failure.as_str(),
         });
         if let Ok(s) = serde_json::to_string(&out) {
             println!("{s}");
         }
-        println!("PID: {pid}");
-        println!("DevTools port: {devtools_port}");
-        match web_port {
-            Some(p) => println!("Web UI: http://127.0.0.1:{p}/"),
-            None => println!("Web UI: disabled"),
-        }
-        println!("Log: {}", log_path.display());
-        println!("Остановка: light dev --stop   (также работает: light devtools session stop)");
-        // Не ждём дочернего: агент должен получить управление терминалом
-        // сразу. Дочерний переживёт родителя (не привязан к его жизненному
-        // циклу).
-        std::process::exit(0);
-    } else {
-        // Провал/таймаут: печатаем последние 20 строк лога и выходим с 1.
-        // Процесс-ребёнок не убиваем — он сам завершился или пишет в лог.
+        // Хвост лога (последние 20 строк) в stderr — как раньше.
         let text = std::fs::read_to_string(&log_path).unwrap_or_default();
         let last_20: Vec<&str> = text.lines().rev().take(20).collect();
         for line in last_20.iter().rev() {
             eprintln!("light dev: --detach: {line}");
         }
-        let out = serde_json::json!({
-            "ok": false,
-            "pid": pid,
-            "log": log_path.display().to_string(),
-        });
-        if let Ok(s) = serde_json::to_string(&out) {
-            println!("{s}");
+        // Уборка (ТЗ 4.4.5): не оставлять живой supervisor/приложение и sidecar
+        // текущего дочернего экземпляра. `instance::stop` работает по sidecar
+        // и не трогает чужие процессы на 9229.
+        if let Err(e) = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
+            eprintln!("light dev: --detach: не удалось остановить дочерний экземпляр: {e}");
         }
-        std::process::exit(1);
+        // Страховка: если `instance::stop` не смог убить супервизора, а он всё ещё
+        // жив — убиваем напрямую (дочерний не должен переживать parent-проверку).
+        if let Ok(None) = child.try_wait() {
+            let _ = child.kill();
+        }
+    };
+
+    match decision {
+        DetachDecision::Ready(info) => {
+            // Вывод для агента: JSON с PID и фактическими портами (из sidecar).
+            // Это stdout (по ТЗ), stderr остаётся пустым (мы уже ничего там не
+            // печатали после eprintln выше — тот ушёл в TTY родителя).
+            let out = serde_json::json!({
+                "ok": true,
+                "pid": pid,
+                "supervisor_pid": info.supervisor_pid,
+                "app_pid": info.app_pid,
+                "devtools_port": info.devtools_port,
+                "web_port": info.web_port,
+                "phase": info.phase,
+                "build_status": info.build_status,
+                "app_ready": true,
+                // ТЗ 0.25.0 S1.5: без `--agent` сессия не создаётся — `null`.
+                "session_dir": null,
+                "log": log_path.display().to_string(),
+                "log_path": log_path.display().to_string(),
+            });
+            if let Ok(s) = serde_json::to_string(&out) {
+                println!("{s}");
+            }
+            println!("PID: {pid}");
+            println!("DevTools port: {}", info.devtools_port);
+            match info.web_port {
+                Some(p) => println!("Web UI: http://127.0.0.1:{p}/"),
+                None => println!("Web UI: disabled"),
+            }
+            println!("Log: {}", log_path.display());
+            println!("Остановка: light dev --stop   (также работает: light devtools session stop)");
+            // Не ждём дочернего: агент должен получить управление терминалом
+            // сразу. Дочерний переживёт родителя (не привязан к его жизненному
+            // циклу).
+            Ok(0)
+        }
+        DetachDecision::Failed(failure) => {
+            emit_failure(failure);
+            Ok(1)
+        }
+        DetachDecision::Pending => {
+            // Недостижимо: цикл ломится только по `Ready`/`Failed`.
+            // Для безопасности — как тайм-аут.
+            emit_failure(DetachFailure::Timeout);
+            Ok(1)
+        }
+    }
+}
+
+/// ТЗ 0.25.0 S1.6: аргументы для дочернего `light dev` при `--detach`.
+///
+/// Все флаги родителя, кроме самого `--detach` (иначе рекурсивный detach);
+/// включая `--timeout` (передаётся дочернему, не в cargo).
+fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
+    let mut child_args: Vec<String> = vec!["dev".into()];
+    if let Some(p) = &args.package {
+        child_args.push(p.clone());
+    }
+    if args.verbose {
+        child_args.push("--verbose".into());
+    }
+    if args.clean {
+        child_args.push("--clean".into());
+    }
+    if args.preserve_state {
+        child_args.push("--preserve-state".into());
+    }
+    if args.agent {
+        child_args.push("--agent".into());
+    }
+    if args.no_auto_install {
+        child_args.push("--no-auto-install".into());
+    }
+    if args.no_web {
+        child_args.push("--no-web".into());
+    }
+    if let Some(port) = args.web_port {
+        child_args.push(format!("--web-port={port}"));
+    }
+    if let Some(secs) = args.timeout {
+        // ТЗ 0.25.0 S1.6: тайм-аут готовности — передаём дочернему, не в cargo.
+        child_args.push(format!("--timeout={secs}"));
+    }
+    child_args.extend(args.extra_cargo_args.clone());
+    child_args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `build_detached_child_args`: все флаги переданы, `--detach` отсутствует,
+    /// `--timeout` передан дочернему (не в cargo).
+    #[test]
+    fn build_detached_child_args_forwards_all_flags() {
+        let args = DevArgs {
+            package: Some("my-app".to_string()),
+            verbose: true,
+            clean: true,
+            preserve_state: true,
+            agent: true,
+            no_auto_install: true,
+            no_web: true,
+            web_port: Some(9328),
+            timeout: Some(60),
+            detach: false,
+            stop: false,
+            extra_cargo_args: vec!["--release".to_string()],
+        };
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(
+            child_args,
+            vec![
+                "dev",
+                "my-app",
+                "--verbose",
+                "--clean",
+                "--preserve-state",
+                "--agent",
+                "--no-auto-install",
+                "--no-web",
+                "--web-port=9328",
+                "--timeout=60",
+                "--release",
+            ]
+        );
+        assert!(!child_args.contains(&"--detach".to_string()));
+    }
+
+    /// `build_detached_child_args`: без `--timeout` флаг не появляется.
+    #[test]
+    fn build_detached_child_args_without_timeout() {
+        let args = DevArgs {
+            package: None,
+            verbose: false,
+            clean: false,
+            preserve_state: false,
+            agent: false,
+            no_auto_install: false,
+            no_web: false,
+            web_port: None,
+            timeout: None,
+            detach: false,
+            stop: false,
+            extra_cargo_args: vec![],
+        };
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(child_args, vec!["dev"]);
     }
 }

@@ -32,6 +32,9 @@ pub mod build;
 /// остановка предыдущего экземпляра, идентификация Light по протоколу DevTools
 /// (`PING` → `PONG`).
 pub mod instance;
+/// Чистая машина состояний жизненного цикла `light dev` (фазы, статус сборки,
+/// `transition`, `DetachTracker`).
+pub mod lifecycle;
 /// Главный цикл супервизора `light dev`.
 ///
 /// Функция [`run`] запускает дочерний процесс, устанавливает watcher на
@@ -50,7 +53,7 @@ pub mod version;
 /// переменных окружения состояния/окна и запросы сохранения через DevTools.
 pub mod watch;
 
-pub use args::{DEVTOOLS_PORT, DevArgs, parse_dev_command};
+pub use args::{DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DevArgs, parse_dev_command};
 pub use build::{
     ChangeKind, RebuildOutcome, RebuildStateMachine, WatchAction, WatchState, classify_change,
     cleanup_run_dir, copy_fresh_to_run, file_hash, fresh_bin_path, handle_watch_event, kill_child,
@@ -58,6 +61,10 @@ pub use build::{
     wait_port_available,
 };
 pub use instance::{DevInstance, InstanceError, StopOutcome};
+pub use lifecycle::{
+    BuildStatus, DetachDecision, DetachFailure, DetachInfo, DetachTracker, DevEvent, DevPhase,
+    DevState, transition,
+};
 pub use run::{run, run_with_instance};
 pub use version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,

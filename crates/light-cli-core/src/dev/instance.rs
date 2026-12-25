@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::lifecycle::{BuildStatus, DevEvent, DevPhase, DevState, transition};
+
 /// Схемная версия sidecar-файла `.light/dev-instance.json`.
 pub const SIDECAR_SCHEMA: u32 = 1;
 /// Сколько ждать sidecar, пока владелец lock его не запишет.
@@ -92,12 +94,17 @@ pub enum InstanceError {
 ///   "devtools_port": 9229,
 ///   "web_port": 9228,
 ///   "ready": true,
+///   "phase": "ready",
+///   "build_status": "succeeded",
 ///   "workspace_root": "C:\\...",
 ///   "package_root": "C:\\...",
 ///   "binary": "C:\\...\\target\\hot-run\\app-....exe",
 ///   "started_at": "2026-12-05T12:00:00Z"
 /// }
 /// ```
+///
+/// Поля `phase` и `build_status` добавлены аддитивно и читаются старыми
+/// версиями с `#[serde(default)]` (не сериализуются, если `None`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Sidecar {
     /// Схемная версия.
@@ -112,6 +119,12 @@ pub struct Sidecar {
     pub web_port: Option<u16>,
     /// Готов ли экземпляр (Web UI поднялся) для работы.
     pub ready: bool,
+    /// Фаза жизненного цикла (см. [`crate::dev::lifecycle::DevPhase`]).
+    #[serde(default)]
+    pub phase: DevPhase,
+    /// Статус сборки (см. [`crate::dev::lifecycle::BuildStatus`]).
+    #[serde(default)]
+    pub build_status: BuildStatus,
     /// Корень воркспейса.
     pub workspace_root: Option<PathBuf>,
     /// Корень пакета.
@@ -232,6 +245,8 @@ impl DevInstance {
             devtools_port,
             web_port,
             ready: false,
+            phase: DevPhase::Starting,
+            build_status: BuildStatus::Pending,
             workspace_root: super::watch::resolve_workspace_root(project_root),
             package_root: Some(project_root.to_path_buf()),
             binary: None,
@@ -247,8 +262,34 @@ impl DevInstance {
     }
 
     /// Пишет `ready = true` и фактический web_port (`None` при `--no-web`).
+    ///
+    /// Совместимость: тонкая обёртка над [`Self::set_web_port`] +
+    /// [`DevEvent::AppReady`]. Не вызывается из `cmd_dev::run` до готовности
+    /// приложения (см. ТЗ 0.25.0 S1.6): готовность ставится только после
+    /// DevTools handshake.
     pub fn mark_ready(&mut self, web_port: Option<u16>) -> std::io::Result<()> {
-        self.state.ready = true;
+        self.set_web_port(web_port)?;
+        self.apply_event(DevEvent::AppReady)
+    }
+
+    /// Применяет событие жизненного цикла из [`lifecycle`] и сохраняет sidecar.
+    pub fn apply_event(&mut self, event: DevEvent) -> std::io::Result<()> {
+        let state = DevState {
+            phase: self.state.phase,
+            build_status: self.state.build_status,
+            ready: self.state.ready,
+            app_pid: self.state.app_pid,
+        };
+        let next = transition(state, event);
+        self.state.phase = next.phase;
+        self.state.build_status = next.build_status;
+        self.state.ready = next.ready;
+        self.state.app_pid = next.app_pid;
+        self.persist()
+    }
+
+    /// Записывает фактический web-порт после бинда (не выставляет `ready`).
+    pub fn set_web_port(&mut self, web_port: Option<u16>) -> std::io::Result<()> {
         self.state.web_port = web_port;
         self.persist()
     }
@@ -674,6 +715,14 @@ fn wait_port_free(port: u16, timeout: Duration) -> bool {
     }
 }
 
+/// Читает текущий sidecar из `<project_root>/.light/dev-instance.json`.
+///
+/// Публичный доступ для родителя `--detach` и остальных компонентов: битый или
+/// отсутствующий sidecar → `None`.
+pub fn current_sidecar(project_root: &Path) -> Option<Sidecar> {
+    read_sidecar(&project_root.join(".light").join("dev-instance.json"))
+}
+
 /// Читает sidecar из `path`; `None` при отсутствии файла или ошибке разбора.
 fn read_sidecar(path: &Path) -> Option<Sidecar> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -751,6 +800,8 @@ mod tests {
             devtools_port: 9229,
             web_port: Some(9228),
             ready: true,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
             workspace_root: Some(PathBuf::from("/ws")),
             package_root: Some(PathBuf::from("/pkg")),
             binary: Some(PathBuf::from("/target/hot-run/app.exe")),
@@ -762,6 +813,32 @@ mod tests {
         // Битый JSON → None, без паники.
         std::fs::write(&path, "это не json").expect("write bad");
         assert!(read_sidecar(&path).is_none());
+    }
+
+    /// Старый sidecar без полей `phase`/`build_status` (schema 1)
+    /// десериализуется с дефолтами: `Starting`/`Pending`.
+    #[test]
+    fn legacy_sidecar_without_new_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dev-instance.json");
+        let legacy = r#"{
+            "schema": 1,
+            "supervisor_pid": 1234,
+            "app_pid": null,
+            "devtools_port": 9229,
+            "web_port": null,
+            "ready": false,
+            "workspace_root": "/ws",
+            "package_root": "/pkg",
+            "binary": null,
+            "started_at": "2026-12-05T12:00:00Z"
+        }"#;
+        std::fs::write(&path, legacy).expect("write");
+        let read = read_sidecar(&path).expect("read");
+        assert_eq!(read.phase, DevPhase::Starting);
+        assert_eq!(read.build_status, BuildStatus::Pending);
+        assert_eq!(read.supervisor_pid, 1234);
+        assert!(!read.ready);
     }
 
     /// Lock занят → после освобождения можно занять.

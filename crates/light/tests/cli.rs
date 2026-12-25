@@ -1314,6 +1314,7 @@ fn devtools_session_roundtrip() {
 /// 0 и сообщением «нет запущенного экземпляра light dev» (idempotent).
 #[test]
 fn dev_stop_no_instance_exits_zero() {
+    let _guard = dev_instance_lock();
     let scratch = scratch_dir("dev-stop-no-instance");
     let output = light()
         .arg("dev")
@@ -1334,10 +1335,45 @@ fn dev_stop_no_instance_exits_zero() {
     );
 }
 
+/// Сериализация E2E-тестов, работающих с реальным портом DevTools (9229) и
+/// единственным экземпляром `light dev` на проект: тесты идут по очереди,
+/// чтобы не конфликтовали по портам и lock-файлам.
+static DEV_INSTANCE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Захватываем сериализующий мьюкс на время теста.
+fn dev_instance_lock() -> std::sync::MutexGuard<'static, ()> {
+    DEV_INSTANCE_MUTEX.lock().expect("lock on dev instance")
+}
+
+/// RAII-защита: на выходе из теста останавливает экземпляр `light dev` в
+/// `dir` (best-effort), чтобы не оставить живой процесс и занятый порт 9229.
+struct DevInstanceGuard {
+    dir: PathBuf,
+}
+
+impl DevInstanceGuard {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+}
+
+impl Drop for DevInstanceGuard {
+    fn drop(&mut self) {
+        let _ = light()
+            .arg("dev")
+            .arg("--stop")
+            .current_dir(&self.dir)
+            .output();
+    }
+}
+
 /// ТЗ PHASE3-04: `light dev --stop` идемпотентен: второй вызов тоже exit 0
 /// и тот же текст (ничего не создаётся/не ломается при повторном вызове).
 #[test]
 fn dev_stop_idempotent() {
+    let _guard = dev_instance_lock();
     let scratch = scratch_dir("dev-stop-idempotent");
     for i in 0..2 {
         let output = light()
@@ -1358,4 +1394,132 @@ fn dev_stop_idempotent() {
             "вызов #{i}: не найден текст в stdout: {stdout}"
         );
     }
+}
+
+/// ТЗ 0.25.0 S1.6 (BUG-08): `light dev --detach` сообщает успех только после
+/// warm-up build и DevTools handshake, а не сразу после spawn.
+#[test]
+fn dev_detach_waits_for_build_and_app_readiness() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("первая строка");
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).expect("валидный JSON в первой строке");
+    assert_eq!(json["ok"], true, "ok == true");
+    assert_eq!(json["pid"], json["supervisor_pid"], "pid == supervisor_pid");
+    assert!(json["app_pid"].is_number(), "app_pid число");
+    assert_eq!(json["devtools_port"], 9229, "devtools_port == 9229");
+    assert!(json["web_port"].is_null(), "web_port == null (--no-web)");
+    assert_eq!(json["phase"], "ready", "phase == ready");
+    assert_eq!(
+        json["build_status"], "succeeded",
+        "build_status == succeeded"
+    );
+    assert_eq!(json["app_ready"], true, "app_ready == true");
+    // Лог существует.
+    let log = json["log"].as_str().expect("лог в JSON");
+    assert!(dir.path().join(log).exists(), "лог существует: {log}");
+    // Без `--agent` session_dir — null.
+    assert!(
+        json["session_dir"].is_null(),
+        "session_dir == null без --agent"
+    );
+    // Sidecar существует и согласован с JSON.
+    let sidecar_path = dir.path().join(".light").join("dev-instance.json");
+    assert!(sidecar_path.exists(), "sidecar существует");
+    let sidecar: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar_path).expect("read sidecar"))
+            .expect("sidecar json");
+    assert_eq!(sidecar["ready"], true, "sidecar ready == true");
+    assert_eq!(sidecar["phase"], "ready", "sidecar phase == ready");
+    assert_eq!(
+        sidecar["app_pid"], json["app_pid"],
+        "sidecar app_pid == JSON.app_pid"
+    );
+
+    // Уборка: останавливаем экземпляр (обязательно, даже при падении assert).
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.6 (BUG-08): `light dev --detach` честно сообщает о провале
+/// warm-up build (не `ok:true`) и удаляет sidecar.
+#[test]
+fn dev_detach_fails_on_build_error_and_reports_failure_json() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-no-feature");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("первая строка");
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).expect("валидный JSON в первой строке");
+    assert_eq!(json["ok"], false, "ok == false");
+    assert_eq!(json["app_ready"], false, "app_ready == false");
+    assert_eq!(json["build_status"], "failed", "build_status == failed");
+    assert!(json["app_pid"].is_null(), "app_pid == null");
+    assert_eq!(json["phase"], "failed", "phase == failed");
+    // log_path существует.
+    let log_path = json["log_path"].as_str().expect("log_path в JSON");
+    assert!(
+        dir.path().join(log_path).exists(),
+        "log_path существует: {log_path}"
+    );
+    // error непустая.
+    assert!(
+        json["error"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "error непустая: {:?}",
+        json.get("error")
+    );
+    // Sidecar после завершения удалён.
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён после провала"
+    );
+    let _ = guard;
 }
