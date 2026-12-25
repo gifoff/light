@@ -738,8 +738,10 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     // и передаёт id дочернему через `LIGHT_DEV_AGENT_SESSION` (дочерний
     // `attach_agent_session`, не создаёт вторую сессию). Без `--agent` —
     // сессия не создаётся.
+    // FIX-TZ §1.1.5: создаём новую сессию, финализуя предыдущую активную
+    // (`current`), чтобы не оставлять её без `summary.md`.
     let session_id: Option<String> = if args.agent {
-        let id = light_fw_cli_core::session::start_session(project_root)?;
+        let id = light_fw_cli_core::session::start_session_replacing_active(project_root)?;
         Some(id)
     } else {
         None
