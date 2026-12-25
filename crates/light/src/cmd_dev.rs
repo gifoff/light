@@ -450,9 +450,10 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
 
 /// Нормализует путь к summary.md в относительный (от корневого каталога
 /// проекта) с разделителем `/`: `.light/agent-sessions/<id>/summary.md`.
+///
+/// Делегирует в [`relative_project_path`] (общая логика project-relative пути).
 pub fn relative_summary_path(summary: &Path, project_root: &Path) -> String {
-    let rel = summary.strip_prefix(project_root).unwrap_or(summary);
-    rel.to_string_lossy().replace('\\', "/")
+    relative_project_path(project_root, summary)
 }
 
 /// Чистая функция: строит аргументы для дочернего `light dev` при `--detach`.
