@@ -30,6 +30,11 @@ use super::lifecycle::{BuildStatus, DevEvent, DevPhase, DevState, transition};
 
 /// Схемная версия sidecar-файла `.light/dev-instance.json`.
 pub const SIDECAR_SCHEMA: u32 = 1;
+/// Env-флаг: процесс является дочерним `light dev --detach`. Родитель передаёт
+/// его, чтобы при провале (выходе до `Ready`) child оставлял sidecar с финальным
+/// снимком (`Failed/Failed`) — родитель прочитает его для честного failure-JSON
+/// и сам удалит файл при уборке (FIX-TZ §1.1).
+pub const ENV_DETACH_CHILD: &str = "LIGHT_DEV_DETACH_CHILD";
 /// Сколько ждать sidecar, пока владелец lock его не запишет.
 const SIDECAR_RETRY: Duration = Duration::from_secs(2);
 /// Сколько ждать освобождения lock после остановки предыдущего экземпляра.
@@ -149,6 +154,10 @@ pub struct DevInstance {
     lock_file: File,
     sidecar_path: PathBuf,
     state: Sidecar,
+    /// FIX-TZ §1.1 (B): это дочерний процесс `light dev --detach`. При выходе
+    /// до готовности (`phase != Ready`) оставляет sidecar, чтобы родитель
+    /// прочитал финальный снимок и сам его удалил при уборке.
+    detach_child: bool,
 }
 
 impl DevInstance {
@@ -288,6 +297,9 @@ impl DevInstance {
             lock_file,
             sidecar_path,
             state,
+            detach_child: std::env::var(ENV_DETACH_CHILD)
+                .map(|v| v == "1")
+                .unwrap_or(false),
         })
     }
 
@@ -345,6 +357,14 @@ impl DevInstance {
         self.persist()
     }
 
+    /// FIX-TZ §1.1 (B): помечает экземпляр как дочерний `light dev --detach`.
+    /// При этом `Drop` оставляет sidecar при выходе до `Ready`, чтобы родитель
+    /// прочитал финальный снимок. Публично — для тестов (в производстве флаг
+    /// читается из env в [`Self::acquire`]).
+    pub fn set_detach_child(&mut self, v: bool) {
+        self.detach_child = v;
+    }
+
     /// PID супервизора (этого процесса).
     pub fn supervisor_pid(&self) -> u32 {
         self.state.supervisor_pid
@@ -363,8 +383,16 @@ impl DevInstance {
 
 impl Drop for DevInstance {
     fn drop(&mut self) {
-        // Удаляем sidecar, но НЕ dev.lock.
-        let _ = std::fs::remove_file(&self.sidecar_path);
+        // FIX-TZ §1.1 (B): дочерний `light dev --detach` (флаг `detach_child`),
+        // вышедший до готовности (`phase != Ready`), оставляет sidecar — родителю
+        // нужен финальный снимок (`Failed/Failed`) для честного failure-JSON;
+        // родитель удалит файл при уборке. Во всех остальных случаях (обычный
+        // `light dev`, или выход в `Ready`) sidecar удаляется как раньше.
+        // Lock в любом случае отпускаем.
+        let keep_sidecar = self.detach_child && self.state.phase != DevPhase::Ready;
+        if !keep_sidecar {
+            let _ = std::fs::remove_file(&self.sidecar_path);
+        }
         let _ = self.lock_file.unlock();
     }
 }
@@ -1275,5 +1303,69 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("9229"), "не хватает порта: {msg}");
         assert!(msg.contains("9999"), "не хватает PID: {msg}");
+    }
+
+    /// FIX-TZ §1.1 (B): дочерний `light dev --detach` (`detach_child`), вышедший
+    /// до готовности (`Failed`), оставляет sidecar — родитель читает финальный
+    /// снимок и удаляет файл при уборке. Падает на коде до B (там sidecar всегда
+    /// удалялся в `Drop`).
+    #[test]
+    fn detach_child_keeps_sidecar_on_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        instance.set_detach_child(true);
+        // Starting → Building → Failed.
+        instance.apply_event(DevEvent::BuildStarted).expect("build started");
+        instance.apply_event(DevEvent::BuildFailed).expect("build failed");
+        drop(instance);
+        assert!(
+            dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен остаться (detach_child + Failed)"
+        );
+    }
+
+    /// FIX-TZ §1.1 (B): без флага `detach_child` sidecar удаляется при выходе —
+    /// поведение обычного `light dev` не меняется.
+    #[test]
+    fn non_detach_child_removes_sidecar_on_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        // `detach_child` = false (env `LIGHT_DEV_DETACH_CHILD` не установлен).
+        instance.apply_event(DevEvent::BuildStarted).expect("build started");
+        instance.apply_event(DevEvent::BuildFailed).expect("build failed");
+        drop(instance);
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен быть удалён (без detach_child)"
+        );
+    }
+
+    /// FIX-TZ §1.1 (B): даже с флагом `detach_child`, выход в `Ready` удаляет
+    /// sidecar (нормальный последующий выход готового экземпляра).
+    #[test]
+    fn detach_child_removes_sidecar_on_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        instance.set_detach_child(true);
+        // Starting → Building → (Succeeded) → StartingApp → Ready.
+        instance.apply_event(DevEvent::BuildStarted).expect("build started");
+        instance.apply_event(DevEvent::BuildSucceeded).expect("build succeeded");
+        instance.apply_event(DevEvent::AppSpawned(1234)).expect("app spawned");
+        instance.apply_event(DevEvent::AppReady).expect("app ready");
+        drop(instance);
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен быть удалён (detach_child + Ready)"
+        );
     }
 }

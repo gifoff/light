@@ -60,7 +60,7 @@ pub use build::{
     request_reload_template_with_retry, resolve_startup_completion, run_exe_path,
     wait_port_available,
 };
-pub use instance::{DevInstance, InstanceError, StopOutcome};
+pub use instance::{DevInstance, ENV_DETACH_CHILD, InstanceError, StopOutcome};
 pub use lifecycle::{
     BuildStatus, DetachDecision, DetachFailure, DetachInfo, DetachTracker, DevEvent, DevPhase,
     DevState, transition,

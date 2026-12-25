@@ -1513,6 +1513,11 @@ fn dev_detach_fails_on_build_error_and_reports_failure_json() {
     assert_eq!(json["build_status"], "failed", "build_status == failed");
     assert!(json["app_pid"].is_null(), "app_pid == null");
     assert_eq!(json["phase"], "failed", "phase == failed");
+    assert_eq!(
+        json["error"].as_str(),
+        Some("build_failed"),
+        "error == build_failed"
+    );
     // log_path существует.
     let log_path = json["log_path"].as_str().expect("log_path в JSON");
     assert!(
@@ -1780,6 +1785,12 @@ fn dev_agent_detach_failure_still_finalizes_session() {
     assert_eq!(json["ok"], false, "ok == false");
     assert_eq!(json["app_ready"], false, "app_ready == false");
     assert_eq!(json["build_status"], "failed", "build_status == failed");
+    assert_eq!(json["phase"], "failed", "phase == failed");
+    assert_eq!(
+        json["error"].as_str(),
+        Some("build_failed"),
+        "error == build_failed"
+    );
     // session_dir не null (родитель создал сессию до spawn).
     let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
     assert!(!session_dir.is_empty(), "session_dir не пуст");

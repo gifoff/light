@@ -13,8 +13,8 @@ use light_fw_cli_core::check::{
 };
 use light_fw_cli_core::dev::{
     BuildStatus, DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DetachDecision, DetachFailure,
-    DetachTracker, DevInstance, StopOutcome, instance::Sidecar, parse_dev_command,
-    run_with_instance,
+    DetachTracker, DevInstance, DevPhase, ENV_DETACH_CHILD, StopOutcome, instance::Sidecar,
+    parse_dev_command, run_with_instance,
 };
 use light_fw_devtools_web::{config, server};
 
@@ -501,6 +501,174 @@ fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
     child_args
 }
 
+/// Формирует JSON-ответ провала `light dev --detach` (чистая функция).
+///
+/// Снимок sidecar используется только если принадлежит нашему ребёнку
+/// (`supervisor_pid == child_pid`); иначе считается, что снимка нет, и
+/// `phase`/`build_status` становятся `failed`. `build_status` **не** сводится
+/// принудительно: факт (`pending`/`running`/`succeeded`/`failed`) берётся из
+/// снимка, а при его отсутствии — `failed`.
+fn build_failure_json(
+    child_pid: u32,
+    snapshot: Option<&Sidecar>,
+    devtools_port: u16,
+    session_dir: Option<&str>,
+    log_path: &Path,
+    failure: DetachFailure,
+) -> serde_json::Value {
+    // Снимок — только если принадлежит нашему ребёнку.
+    let ours = snapshot.filter(|sc| sc.supervisor_pid == child_pid);
+    let phase = ours.map(|sc| sc.phase).unwrap_or(DevPhase::Failed);
+    let build_status = ours.map(|sc| sc.build_status).unwrap_or(BuildStatus::Failed);
+    let app_pid = ours.and_then(|sc| sc.app_pid);
+    let web_port = ours.and_then(|sc| sc.web_port);
+    serde_json::json!({
+        "ok": false,
+        "pid": child_pid,
+        "supervisor_pid": child_pid,
+        "app_pid": app_pid,
+        "devtools_port": devtools_port,
+        "web_port": web_port,
+        "phase": phase,
+        "build_status": build_status,
+        "app_ready": false,
+        // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу созданной
+        // сессии (относительно корня проекта).
+        "session_dir": session_dir,
+        "log": log_path.display().to_string(),
+        "log_path": log_path.display().to_string(),
+        "error": failure.as_str(),
+    })
+}
+
+/// Выбор снимка для failure-JSON (FIX-TZ §1.1): свежий sidecar, если он
+/// принадлежит нашему ребёнку (`supervisor_pid == child_pid`); иначе — последний
+/// увиденный трекером (`last`). Оба `None` → `None`.
+///
+/// Свежий снимок авторитетен: при провале сборки дочерний (`--detach`-ребёнок)
+/// оставляет его в состоянии `Failed/Failed`, тогда как `last` может быть
+/// устаревшим (`Running`) — не сводим его к `failed`.
+fn select_failure_snapshot<'a>(
+    fresh: &'a Option<Sidecar>,
+    last: &'a Option<Sidecar>,
+    child_pid: u32,
+) -> Option<&'a Sidecar> {
+    fresh
+        .as_ref()
+        .filter(|sc| sc.supervisor_pid == child_pid)
+        .or_else(|| last.as_ref())
+}
+
+/// Выводит хвост лога (последние 20 строк) в stderr.
+fn print_log_tail(log_path: &Path) {
+    let text = std::fs::read_to_string(log_path).unwrap_or_default();
+    let last_20: Vec<&str> = text.lines().rev().take(20).collect();
+    for line in last_20.iter().rev() {
+        eprintln!("light dev: --detach: {line}");
+    }
+}
+
+/// Уборка и вывод JSON провала `light dev --detach` (FIX-TZ §1.1).
+///
+/// Порядок:
+/// 1. Остановить/убить **текущий** дочерний экземпляр: `instance::stop` только
+///    если sidecar принадлежит нашему ребёнку (`supervisor_pid == child_pid`)
+///    либо sidecar отсутствует/протух; если sidecar принадлежит другому
+///    супервизору — чужой экземпляр не трогаем.
+/// 2. Дождаться выхода ребёнка (опрос `try_wait` до ~2 с, затем kill и wait),
+///    чтобы `Drop`/sidecar освободились.
+/// 3. Best-effort финализировать сессию (`session_id`, созданную родителем, и
+///    `session_id` из sidecar — идемпотентно).
+/// 4. Убедиться, что sidecar текущего ребёнка удалён (если остался).
+/// 5. Только затем печатать JSON провала и хвост лога.
+fn cleanup_and_emit_failure(
+    mut child: std::process::Child,
+    child_reaped: bool,
+    child_pid: u32,
+    project_root: &Path,
+    sidecar_path: &Path,
+    session_id: &Option<String>,
+    session_dir: &Option<String>,
+    log_path: &Path,
+    last_snapshot: Option<Sidecar>,
+    failure: DetachFailure,
+) {
+    // Снимок sidecar (свежий): решает, чьё это sidecar и можно ли его
+    // остановить.
+    let sidecar = std::fs::read_to_string(sidecar_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
+
+    // 1) Останавливаем только если sidecar принадлежит нам или его нет.
+    //    Если sidecar чужого супервизора — чужой экземпляр не трогаем.
+    let stop_ours = match &sidecar {
+        Some(sc) => sc.supervisor_pid == child_pid,
+        None => true,
+    };
+    if stop_ours {
+        if let Err(e) = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
+            eprintln!("light dev: --detach: не удалось остановить дочерний экземпляр: {e}");
+        }
+    }
+
+    // 2) Дожидаемся выхода ребёнка (до ~2 с), затем добиваем и собираем.
+    if !child_reaped {
+        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut reaped = false;
+        while std::time::Instant::now() < wait_deadline && !reaped {
+            match child.try_wait() {
+                Ok(_) => reaped = true,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+        if !reaped {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    // 3) Best-effort финализация сессий (идемпотентно): созданной родителем
+    //    и (всего) из sidecar.
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(id) = session_id {
+        ids.push(id.clone());
+    }
+    if let Some(sc) = &sidecar {
+        if let Some(id) = &sc.session_id {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    for id in &ids {
+        let _ = light_fw_cli_core::session::finalize_session(project_root, id);
+    }
+
+    // 4) Убираем sidecar текущего ребёнка (best effort); чужой не трогаем.
+    if let Some(sc) = &sidecar {
+        if sc.supervisor_pid == child_pid {
+            let _ = std::fs::remove_file(sidecar_path);
+        }
+    }
+
+    // 5) Печатаем JSON провала и хвост лога. Снимок — свежий sidecar (прочитан
+    // до `stop`, только если принадлежит нашему ребёнку); если его нет (или он
+    // чужой) — fallback к последнему увиденному трекером (`last_snapshot`).
+    let json_snapshot = select_failure_snapshot(&sidecar, &last_snapshot, child_pid);
+    let out = build_failure_json(
+        child_pid,
+        json_snapshot,
+        DEVTOOLS_PORT,
+        session_dir.as_deref(),
+        log_path,
+        failure,
+    );
+    if let Ok(s) = serde_json::to_string(&out) {
+        println!("{s}");
+    }
+    print_log_tail(log_path);
+}
+
 /// ТЗ 0.25.0 S1.6 (BUG-08): фоновый запуск `light dev --detach`.
 ///
 /// Спавнит **себя** (те же аргументы, но без `--detach`) как отдельный процесс
@@ -580,6 +748,10 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     if let Some(id) = &session_id {
         cmd.env("LIGHT_DEV_AGENT_SESSION", id);
     }
+    // FIX-TZ §1.1 (B): помечаем дочернего как child `--detach`: при провале он
+    // оставит sidecar с финальным снимком (`Failed/Failed`), чтобы мы прочитали
+    // честный `build_status`/`phase` для failure-JSON (и сами удалили файл).
+    cmd.env(ENV_DETACH_CHILD, "1");
     cmd.stdout(Stdio::from(stdout_handle));
     cmd.stderr(Stdio::from(stderr_handle));
     // Не наследуем stdin (чтобы дочерний не блокировался на prompt):
@@ -622,7 +794,30 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             unsafe { SetHandleInformation(std::io::stderr().as_raw_handle(), HANDLE_INHERIT, 0) };
     }
 
-    let mut child = cmd.spawn()?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("light dev: --detach: не удалось запустить дочерний процесс: {e}");
+            // FIX-TZ §1.1: при ошибке spawn печатаем failure-JSON, финализуем
+            // созданную `--agent`-сессию (best effort) и выходим с кодом 1.
+            let out = build_failure_json(
+                0,
+                None,
+                DEVTOOLS_PORT,
+                session_dir.as_deref(),
+                &log_path,
+                DetachFailure::ChildExited,
+            );
+            if let Ok(s) = serde_json::to_string(&out) {
+                println!("{s}");
+            }
+            print_log_tail(&log_path);
+            if let Some(id) = &session_id {
+                let _ = light_fw_cli_core::session::finalize_session(project_root, id);
+            }
+            return Ok(1);
+        }
+    };
     let pid = child.id();
 
     // ТЗ 0.25.0 S1.6: честный статус фоновых запусков. [`DetachTracker`]
@@ -641,9 +836,16 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     let deadline = std::time::Instant::now() + timeout;
     let mut tracker = DetachTracker::new(pid, deadline);
 
+    // Указывает, был ли дочерний процесс уже реапен (завершён и собран).
+    // `try_wait` не позволяет отличить «ещё жив» от «уже собран», поэтому
+    // следим за этим явно: в провале это позволяет не ждать повторного выхода.
+    let mut child_reaped = false;
     let decision = loop {
         let child_exit = match child.try_wait() {
-            Ok(status) => status,
+            Ok(status) => {
+                child_reaped = true;
+                status
+            }
             Err(e) => {
                 eprintln!("light dev: --detach: ошибка try_wait: {e}");
                 None
@@ -660,63 +862,12 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         }
     };
 
-    // Вывод JSON и уборка при провале (с учётом гонки удаления sidecar).
-    // `Pending` теоретически недостижим после цикла (он ломится только по
-    // `Ready`/`Failed`); обрабатываем его как тайм-аут для безопасности.
-    let mut emit_failure = |failure: DetachFailure| {
-        // Гонка: `Drop` дочернего удаляет sidecar до следующего опроса, поэтому
-        // факты берём из последнего снимка (`tracker.last()`).
-        let last = tracker.last();
-        // `build_status`: факт из последнего снимка; если дочерний вышел до
-        // готовности, а снимок не успели прочитать — `failed` (fallback для
-        // гонки удаления sidecar).
-        let build_status = match last {
-            Some(sc) if sc.build_status == BuildStatus::Succeeded => BuildStatus::Succeeded,
-            _ => BuildStatus::Failed,
-        };
-        let out = serde_json::json!({
-            "ok": false,
-            "pid": pid,
-            "supervisor_pid": pid,
-            "app_pid": last.and_then(|sc| sc.app_pid),
-            "devtools_port": DEVTOOLS_PORT,
-            "web_port": last.and_then(|sc| sc.web_port),
-            "phase": "failed",
-            "build_status": build_status,
-            "app_ready": false,
-            // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу
-            // созданной сессии (относительно корня проекта).
-            "session_dir": session_dir.as_deref(),
-            "log": log_path.display().to_string(),
-            "log_path": log_path.display().to_string(),
-            "error": failure.as_str(),
-        });
-        if let Ok(s) = serde_json::to_string(&out) {
-            println!("{s}");
-        }
-        // Хвост лога (последние 20 строк) в stderr — как раньше.
-        let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-        let last_20: Vec<&str> = text.lines().rev().take(20).collect();
-        for line in last_20.iter().rev() {
-            eprintln!("light dev: --detach: {line}");
-        }
-        // Финализируем сессию (best effort, идемпотентно): дочерний мог уже
-        // закрыть её через `SessionGuard::Drop` — либо был убит до Drop.
-        if let Some(id) = &session_id {
-            let _ = light_fw_cli_core::session::finalize_session(project_root, id);
-        }
-        // Уборка (ТЗ 4.4.5): не оставлять живой supervisor/приложение и sidecar
-        // текущего дочернего экземпляра. `instance::stop` работает по sidecar
-        // и не трогает чужие процессы на 9229.
-        if let Err(e) = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
-            eprintln!("light dev: --detach: не удалось остановить дочерний экземпляр: {e}");
-        }
-        // Страховка: если `instance::stop` не смог убить супервизора, а он всё ещё
-        // жив — убиваем напрямую (дочерний не должен переживать parent-проверку).
-        if let Ok(None) = child.try_wait() {
-            let _ = child.kill();
-        }
-    };
+    // Уборка и вывод JSON при провале/тайм-ауте — в [`cleanup_and_emit_failure`]:
+    // сначала останавливаем/убиваем текущего дочернего экземпляра (только если
+    // sidecar принадлежит нам — чужой экземпляр не трогаем), ждём его выхода,
+    // финализируем сессию, удаляем sidecar — и только затем печатаем JSON
+    // провала. `Pending` теоретически недостижим после цикла (он ломится только
+    // по `Ready`/`Failed`); обрабатываем его как тайм-аут для безопасности.
 
     match decision {
         DetachDecision::Ready(info) => {
@@ -756,13 +907,35 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             Ok(0)
         }
         DetachDecision::Failed(failure) => {
-            emit_failure(failure);
+            cleanup_and_emit_failure(
+                child,
+                child_reaped,
+                pid,
+                project_root,
+                &sidecar_path,
+                &session_id,
+                &session_dir,
+                &log_path,
+                tracker.last().cloned(),
+                failure,
+            );
             Ok(1)
         }
         DetachDecision::Pending => {
             // Недостижимо: цикл ломится только по `Ready`/`Failed`.
             // Для безопасности — как тайм-аут.
-            emit_failure(DetachFailure::Timeout);
+            cleanup_and_emit_failure(
+                child,
+                child_reaped,
+                pid,
+                project_root,
+                &sidecar_path,
+                &session_id,
+                &session_dir,
+                &log_path,
+                tracker.last().cloned(),
+                DetachFailure::Timeout,
+            );
             Ok(1)
         }
     }
@@ -894,5 +1067,212 @@ mod tests {
         let args = dev_args();
         let child_args = build_detached_child_args(&args);
         assert_eq!(child_args, vec!["dev"]);
+    }
+
+    /// Собирает тестовый `Sidecar` для проверок `build_failure_json`.
+    fn test_sidecar(
+        supervisor_pid: u32,
+        phase: DevPhase,
+        build_status: BuildStatus,
+        app_pid: Option<u32>,
+        web_port: Option<u16>,
+    ) -> Sidecar {
+        Sidecar {
+            schema: 1,
+            supervisor_pid,
+            app_pid,
+            devtools_port: 9229,
+            web_port,
+            ready: false,
+            phase,
+            build_status,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        }
+    }
+
+    /// FIX-TZ §1.1: без снимка — `phase`/`build_status` = `failed`, pid =
+    /// `child_pid`, `app_pid`/`web_port` = null.
+    #[test]
+    fn build_failure_json_without_snapshot() {
+        let json = build_failure_json(
+            1234,
+            None,
+            9229,
+            Some(".light/agent-sessions/abc"),
+            Path::new("/tmp/dev-detach.log"),
+            DetachFailure::Timeout,
+        );
+        assert_eq!(json["ok"].as_bool(), Some(false), "ok == false");
+        assert_eq!(json["pid"].as_u64(), Some(1234), "pid");
+        assert_eq!(json["supervisor_pid"].as_u64(), Some(1234), "supervisor_pid");
+        assert!(json["app_pid"].is_null(), "app_pid null");
+        assert_eq!(json["devtools_port"].as_u64(), Some(9229), "devtools_port");
+        assert!(json["web_port"].is_null(), "web_port null");
+        assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("failed"),
+            "build_status failed"
+        );
+        assert_eq!(json["app_ready"].as_bool(), Some(false), "app_ready false");
+        assert_eq!(
+            json["session_dir"].as_str(),
+            Some(".light/agent-sessions/abc"),
+            "session_dir"
+        );
+        assert_eq!(json["error"].as_str(), Some("timeout"), "error timeout");
+    }
+
+    /// FIX-TZ §1.1: со своим снимком — факты (`phase`, `build_status`,
+    /// `app_pid`, `web_port`) берутся из него; `build_status` **не** сводится
+    /// (`running` остаётся `running`).
+    #[test]
+    fn build_failure_json_with_own_snapshot() {
+        let sc = test_sidecar(
+            1234,
+            DevPhase::Building,
+            BuildStatus::Running,
+            Some(5678),
+            Some(9228),
+        );
+        let json = build_failure_json(
+            1234,
+            Some(&sc),
+            9229,
+            None,
+            Path::new("/tmp/x.log"),
+            DetachFailure::AppFailed,
+        );
+        assert_eq!(json["phase"].as_str(), Some("building"), "phase building");
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("running"),
+            "build_status running (не сводится)"
+        );
+        assert_eq!(json["app_pid"].as_u64(), Some(5678), "app_pid");
+        assert_eq!(json["web_port"].as_u64(), Some(9228), "web_port");
+        assert!(json["session_dir"].is_null(), "session_dir null");
+        assert_eq!(json["error"].as_str(), Some("app_failed"), "error app_failed");
+    }
+
+    /// FIX-TZ §1.1: со снимком `pending`/`succeeded` — факты сохраняются
+    /// (`pending` не превращается в `failed`, `succeeded` остаётся).
+    #[test]
+    fn build_failure_json_snapshot_pending_and_succeeded() {
+        let pending = test_sidecar(1234, DevPhase::Starting, BuildStatus::Pending, None, None);
+        let json = build_failure_json(
+            1234,
+            Some(&pending),
+            9229,
+            None,
+            Path::new("/tmp/x.log"),
+            DetachFailure::ChildExited,
+        );
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("pending"),
+            "build_status pending (не failed)"
+        );
+        assert_eq!(json["phase"].as_str(), Some("starting"), "phase starting");
+
+        let succeeded = test_sidecar(1234, DevPhase::Ready, BuildStatus::Succeeded, Some(1), None);
+        let json = build_failure_json(
+            1234,
+            Some(&succeeded),
+            9229,
+            None,
+            Path::new("/tmp/x.log"),
+            DetachFailure::Timeout,
+        );
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("succeeded"),
+            "build_status succeeded"
+        );
+        assert_eq!(json["phase"].as_str(), Some("ready"), "phase ready");
+    }
+
+    /// FIX-TZ §1.1: снимок **чужого** супервизора не используется — факты
+    /// считаются отсутствующими (`failed`).
+    #[test]
+    fn build_failure_json_ignores_foreign_snapshot() {
+        let sc = test_sidecar(
+            9999,
+            DevPhase::Ready,
+            BuildStatus::Succeeded,
+            Some(1),
+            None,
+        );
+        let json = build_failure_json(
+            1234,
+            Some(&sc),
+            9229,
+            None,
+            Path::new("/tmp/x.log"),
+            DetachFailure::Timeout,
+        );
+        assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("failed"),
+            "build_status failed"
+        );
+        assert!(json["app_pid"].is_null(), "app_pid null");
+    }
+
+    /// FIX-TZ §1.1: свой снимок `Failed/Failed` — JSON честно `phase:"failed"`,
+    /// `build_status:"failed"`, `error:"build_failed"` (не сводится к другим).
+    #[test]
+    fn build_failure_json_failed_snapshot() {
+        let sc = test_sidecar(1234, DevPhase::Failed, BuildStatus::Failed, None, None);
+        let json = build_failure_json(
+            1234,
+            Some(&sc),
+            9229,
+            None,
+            Path::new("/tmp/x.log"),
+            DetachFailure::BuildFailed,
+        );
+        assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
+        assert_eq!(
+            json["build_status"].as_str(),
+            Some("failed"),
+            "build_status failed"
+        );
+        assert_eq!(json["error"].as_str(), Some("build_failed"), "error build_failed");
+    }
+
+    /// FIX-TZ §1.1: свежий sidecar (`Failed/Failed`, свой) перекрывает
+    /// устаревший `last` (`Running`) — используется фактический финальный снимок.
+    #[test]
+    fn select_failure_snapshot_fresh_overrides_stale() {
+        let fresh = Some(test_sidecar(1234, DevPhase::Failed, BuildStatus::Failed, None, None));
+        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let snap = select_failure_snapshot(&fresh, &last, 1234);
+        assert_eq!(snap.unwrap().phase, DevPhase::Failed, "phase fresh (failed)");
+        assert_eq!(snap.unwrap().build_status, BuildStatus::Failed, "build_status fresh (failed)");
+    }
+
+    /// FIX-TZ §1.1: свежий sidecar отсутствует → fallback к `last`.
+    #[test]
+    fn select_failure_snapshot_falls_back_to_last() {
+        let fresh = None;
+        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let snap = select_failure_snapshot(&fresh, &last, 1234);
+        assert_eq!(snap.unwrap().build_status, BuildStatus::Running, "build_status from last");
+    }
+
+    /// FIX-TZ §1.1: свежий sidecar чужого супервизора не используется → fallback к
+    /// `last` (свой).
+    #[test]
+    fn select_failure_snapshot_ignores_foreign_fresh() {
+        let fresh = Some(test_sidecar(9999, DevPhase::Failed, BuildStatus::Failed, None, None));
+        let last = Some(test_sidecar(1234, DevPhase::Building, BuildStatus::Running, None, None));
+        let snap = select_failure_snapshot(&fresh, &last, 1234);
+        assert_eq!(snap.unwrap().build_status, BuildStatus::Running, "build_status from last");
     }
 }
