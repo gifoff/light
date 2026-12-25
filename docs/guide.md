@@ -2291,12 +2291,19 @@ light dev --stop
 ```
 
 Идемпотентна: если ничего не запущено — «нет запущенного экземпляра light dev»,
-код 0. Останавливает supervisor и приложение, освобождает порты 9228/9229.
-`light devtools session stop` также останавливает экземпляр (best-effort).
+код 0. Останавливает supervisor и приложение (по sidecar + lock); чужие
+процессы на порту 9229 не затрагивает и не считает ошибкой. Финализирует
+активную agent-сессию (пишет `summary.md`).
+`light devtools session stop` также останавливает экземпляр (best-effort) и
+финализирует активную agent-сессию (`summary.md`).
 
 `light dev --detach` печатает PID и **фактические** порты из sidecar
-`.light/dev-instance.json`; если фоновый запуск не удался — `{"ok":false,…}`,
-хвост лога и код 1.
+`.light/dev-instance.json`; ждёт warm-up build и готовности приложения (handshake,
+до 120 с по умолчанию, настраивается `--timeout <SEC>`); если фоновый запуск не
+удался — `{"ok":false,…}`, хвост лога и код 1. Поля JSON: `ok`, `pid`,
+`devtools_port`, `web_port`, `log`, `log_path`, `app_pid`, `supervisor_pid`,
+`phase`, `build_status`, `app_ready`, `session_dir`; `build_status`/`phase` —
+фактические, из sidecar-снимка (или `failed` при отсутствии снимка).
 
 #### Кэш и его инвалидация
 
@@ -2466,7 +2473,7 @@ light devtools shot > raw.b64; certutil -decode raw.b64 out.png
     ├── actions.jsonl               # по одной строке JSON на действие
     ├── screenshots/                 # 001_shot.png, 002_shot.png, …
     ├── state/                       # снимки состояния/VDOM (если сохранены)
-    └── summary.md                   # генерируется при `session stop`
+    └── summary.md                   # при `session stop`, выходе приложения, `--stop`, kill или вытеснении
 ```
 
 Каждая запись в `actions.jsonl`:
@@ -2494,6 +2501,10 @@ light devtools session stop             # → "Session stopped: …"; пишет
 ```bash
 light dev --agent                      # сессия создаётся перед spawn;
                                        # summary.md — при выходе процесса
+                                       # (или при `light dev --stop` /
+                                       # `light devtools session stop`)
+light dev --agent --detach             # сессия создаётся родителем, дочерний
+                                       # привязывает её (id в JSON: "session_dir")
 ```
 
 `summary.md` — компактный Markdown-отчёт с реальной датой начала и окончания
@@ -2501,6 +2512,10 @@ light dev --agent                      # сессия создаётся пер�
 счётчиками `Actions:` / `Screenshots:` и нумерованной хроникой всех команд —
 то, что агент может напрямую приложить к своему отчёту вместе со
 скриншотами из `screenshots/`.
+
+`light devtools session stop`: если нет ни активной сессии, ни запущенного
+экземпляра — `no active session` (exit 1); если экземпляр запущен, но активной
+сессии нет — останавливает экземпляр (exit 0).
 
 ### Web UI DevTools (0.18+)
 

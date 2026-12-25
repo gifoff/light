@@ -39,18 +39,27 @@ light init my-headless --headless            # headless-проект (без GUI
 `dashboard`, `devtools-demo`, `multi-window`, `async-counter` лежат в `examples/`
 (запуск — через `light dev` или `cargo run -p example-…`).
 
-### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--yes] [--no] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
+### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--yes] [--no] [--no-web] [--web-port <ПОРТ>] [--timeout <SEC>] [EXTRA...]`
 
 Запускает приложение с горячей перезагрузкой (HTML/CSS/PNG + `.rs`) и сохранением
 состояния через DevTools. Перед запуском автоматически проверяет наличие
 недостающих компонентов.
 
-- `--agent` — создаёт сессию для автономного тестирования UI через `light devtools`;
+- `--agent` — создаёт сессию `.light/agent-sessions/<id>/` для автономного
+  тестирования UI через `light devtools` (`actions.jsonl`, `current`);
+  `summary.md` пишется при выходе приложения, `light dev --stop`,
+  `light devtools session stop`, внешнем kill или вытеснении новым `light dev`.
+  При `--detach --agent` сессию создаёт родитель (`session_dir` в JSON), а
+  дочерний процесс привязывается к ней;
 - `--detach` — **фоновый запуск** (0.21.0; с 0.22.0 — с подтверждением готовности):
-  спавнит процесс, ждёт, пока тот займёт порты и запишет sidecar (до 45 с), и печатает
-  JSON `{ok, pid, devtools_port, web_port, log}` с **фактическими** портами
-  (`web_port: null` при `--no-web`). Если запуск не удался — `{"ok":false,…}`,
-  последние строки лога и код 1. Лог: `.light/agent-sessions/dev-detach.log`.
+  спавнит процесс, ждёт warm-up build и готовности приложения (handshake DevTools
+  `PING`→`PONG`, до **120 с** по умолчанию, настраивается через `--timeout <SEC>`), и печатает
+  JSON `{ok, pid, devtools_port, web_port, log, log_path, app_pid, supervisor_pid, phase, build_status, app_ready, session_dir}`
+  с **фактическими** портами (`web_port: null` при `--no-web`, `session_dir: null`
+  без `--agent`). Если запуск не удался — `{"ok":false,…}` (с фактическим
+  `build_status`/`phase` из sidecar-снимка; `failed`/`failed` при отсутствии снимка;
+  `error`: `build_failed`/`app_failed`/`timeout`/`child_exited`), последние строки
+  лога и код 1. Лог: `.light/agent-sessions/dev-detach.log`.
   Остановка: `light dev --stop` (также `light devtools session stop` или
   `taskkill /PID <pid>` (Windows) / `kill -9 <pid>` (Linux/macOS));
 - `--verbose` — подробные логи (debounce, hash-dedup, notify events);
@@ -63,8 +72,13 @@ light init my-headless --headless            # headless-проект (без GUI
 - `--web-port <ПОРТ>` — порт Web UI DevTools (по умолчанию 9228); включает Web UI,
   даже если `dev.devtools.web.enabled=false`. Порт фиксированный, фолбэка нет:
   если занят — код 1 (обход: `--no-web` или другой порт);
+- `--timeout <SEC>` — сколько секунд ждать готовности при `--detach`
+  (warm-up build + handshake DevTools); диапазон 1..=3600; по умолчанию 120;
+  не передаётся в cargo; при `--detach` форвардится дочернему `light dev`;
 - `--stop` — остановить запущенный экземпляр `light dev` в текущем проекте
-  (supervisor + приложение), освободить порты 9228/9229 и выйти. Идемпотентен:
+  (supervisor + приложение) по sidecar + lock и выйти. Не затрагивает чужие
+  процессы на порту 9229 (не считает их ошибкой). Финализирует активную
+  agent-сессию (пишет `summary.md`, относительный путь с `/`). Идемпотентен:
   если ничего не запущено — «нет запущенного экземпляра light dev», код 0;
 - дополнительные аргументы (включая `--release`, `--`) передаются в `cargo run` как есть.
 
@@ -74,7 +88,9 @@ light init my-headless --headless            # headless-проект (без GUI
 действует и для экземпляра из другого проекта. Порты фиксированы: DevTools
 `127.0.0.1:9229`, Web UI `127.0.0.1:9228`. Если порт занят не-Light процессом —
 код 1 с PID и подсказкой (чужой процесс CLI не убивает). Если приложение не
-смогло занять DevTools-порт — код 2.
+смогло занять DevTools-порт — код 2. Примечание: `light dev --stop` чужие процессы
+на порту 9229 не убивает и не вызывает ошибку — в этом случае возвращает «нет
+запущенного экземпляра light dev» (код 0).
 
 ```bash
 light dev              # hot-reload
@@ -89,7 +105,7 @@ light dev --stop       # остановить запущенный экземп�
 Пример вывода `--detach`:
 
 ```json
-{"ok":true,"pid":12345,"devtools_port":9229,"web_port":9228,"log":".light/agent-sessions/dev-detach.log"}
+{"app_pid":12346,"app_ready":true,"build_status":"succeeded","devtools_port":9229,"log":".light/agent-sessions/dev-detach.log","log_path":".light/agent-sessions/dev-detach.log","ok":true,"phase":"ready","pid":12345,"session_dir":null,"supervisor_pid":12345,"web_port":9228}
 ```
 
 Порты в выводе — фактические (из sidecar); при `--no-web` — `"web_port": null`.

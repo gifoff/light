@@ -77,7 +77,7 @@ Light предоставляет headless-инструменты для авто
    ```
    Вывод (JSON + человекочитаемые строки):
    ```
-   {"ok":true,"pid":12345,"devtools_port":9229,"web_port":9228,"log":".light/agent-sessions/dev-detach.log"}
+   {"app_pid":12346,"app_ready":true,"build_status":"succeeded","devtools_port":9229,"log":".light/agent-sessions/dev-detach.log","log_path":".light/agent-sessions/dev-detach.log","ok":true,"phase":"ready","pid":12345,"session_dir":".light/agent-sessions/2026-12-25_14-34-04_b8e50","supervisor_pid":12345,"web_port":9228}
    PID: 12345
    DevTools port: 9229
    Web UI: http://127.0.0.1:9228/
@@ -86,12 +86,17 @@ Light предоставляет headless-инструменты для авто
    ```
    Внутри создаётся `.light/agent-sessions/<id>/`; каждый вызов
    `light devtools` пишется в `actions.jsonl`. С 0.22.0 `--detach` ждёт
-   готовности (sidecar `.light/dev-instance.json`) и печатает фактические
-   порты; при провале — JSON `{"ok":false,…}`, хвост лога и код 1.
+   warm-up build и готовности приложения (handshake, по умолчанию **120 с**,
+   настраивается через `--timeout <SEC>`, диапазон 1..=3600) и печатает
+   фактические порты; при провале — JSON `{"ok":false,…}` (с фактическим
+   `build_status`/`phase` из sidecar; `error` — `build_failed`/`app_failed`/
+   `timeout`/`child_exited`), хвост лога и код 1.
    Повторный `light dev` останавливает предыдущий экземпляр (последний
    выигрывает), порты фиксированы: 9229 DevTools, 9228 Web UI.
    Подожди 3–5 секунд после возврата из `--detach` (пока окно откроется),
    прежде чем вызывать `light devtools`.
+   `light dev --stop` останавливает экземпляр и закрывает agent-сессию
+   (пишет `summary.md`).
 2. **Скриншот:** `light devtools shot --path shots` → сохраняет PNG в
    `shots/<YYYYMMDD_HHMMSS>.png`. Без `--path` печатает сырой base64 в stdout.
 3. **Поиск элемента:** `light devtools find --tag button --text "+1"` →

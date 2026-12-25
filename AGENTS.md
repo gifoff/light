@@ -445,8 +445,8 @@ PR.
 С 0.21.0 фоновый запуск встроен в CLI — PowerShell/`Start-Process` не нужны.
 
 ```bash
-light dev --agent --detach --no-web      # JSON {ok,pid,devtools_port,web_port,log}
-# {"ok":true,"pid":12345,"devtools_port":9229,"web_port":9228,...}
+light dev --agent --detach --no-web      # JSON {ok,pid,devtools_port,web_port,log,log_path,app_pid,supervisor_pid,phase,build_status,app_ready,session_dir}
+# {"ok":true,"pid":12345,"devtools_port":9229,"web_port":null,"log":".light/agent-sessions/dev-detach.log","log_path":".light/agent-sessions/dev-detach.log","app_ready":true,"build_status":"succeeded","phase":"ready","session_dir":".light/agent-sessions/<id>"}
 # подождать 3-5 с, пока откроется окно
 
 light devtools find --tag button --text "+1"   # {key, tag, rect}
@@ -464,7 +464,7 @@ light devtools state                     # {window_token, vdom, state, layout}
 light devtools tree
 light devtools shot --path shots         # shots/<YYYYMMDD_HHMMSS>.png
 light devtools session stop              # summary.md
-light dev --stop                         # остановить supervisor + приложение
+light dev --stop                         # остановить supervisor + приложение и закрыть agent-сессию (summary.md)
 ```
 
 - **Ключи в runtime-режиме (0.22.0; `@scroll` — с 0.23.0).** Если у элемента есть
