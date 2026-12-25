@@ -613,6 +613,21 @@ fn wait_or_kill_child(child: &mut std::process::Child, child_reaped: bool) -> bo
     reaped
 }
 
+/// FIX-TZ §1.1.1: перечитывает sidecar после stop/wait (он мог измениться или
+/// быть удалён дочерним `Drop`) и удаляет его, если он остался и принадлежит
+/// нашему ребёнку (`supervisor_pid == child_pid`); чужой не трогаем. Best
+/// effort: ошибки удаления игнорируются.
+fn remove_own_sidecar(sidecar_path: &Path, child_pid: u32) {
+    let sidecar = std::fs::read_to_string(sidecar_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
+    if let Some(sc) = &sidecar
+        && sc.supervisor_pid == child_pid
+    {
+        let _ = std::fs::remove_file(sidecar_path);
+    }
+}
+
 /// Уборка и вывод JSON провала `light dev --detach` (FIX-TZ §1.1).
 ///
 /// Порядок:
@@ -681,14 +696,7 @@ fn cleanup_and_emit_failure(
     // 4) Перечитываем sidecar после stop/wait (он мог измениться или быть
     //    удалён дочерним `Drop`): если остался и принадлежит нашему ребёнку —
     //    удаляем (best effort); чужой не трогаем.
-    let sidecar_after = std::fs::read_to_string(&sidecar_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
-    if let Some(sc) = &sidecar_after
-        && sc.supervisor_pid == child_pid
-    {
-        let _ = std::fs::remove_file(&sidecar_path);
-    }
+    remove_own_sidecar(&sidecar_path, child_pid);
 
     // 5) Печатаем JSON провала и хвост лога. Снимок — свежий sidecar (прочитан
     // до `stop`, только если принадлежит нашему ребёнку); если его нет (или он
