@@ -245,20 +245,21 @@ pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
 pub struct SessionGuard {
     cwd: PathBuf,
     id: String,
+    /// Завершена ли сессия явным [`SessionGuard::finish`]; [`Drop`] не
+    /// дублирует финализацию.
+    finished: bool,
 }
 
 impl SessionGuard {
     /// Создаёт новую сессию; если была активная `current` — сначала
-    /// best-effort финализирует её, чтобы не оставлять сироту без
-    /// `summary.md`.
+    /// best-effort финализирует её ([`start_session_replacing_active`]), чтобы
+    /// не оставлять сироту без `summary.md`.
     pub fn start_agent_session(cwd: &Path) -> Result<SessionGuard> {
-        if let Some(id) = active_session_id(cwd) {
-            let _ = finalize_session(cwd, &id);
-        }
-        let id = start_session(cwd)?;
+        let id = start_session_replacing_active(cwd)?;
         Ok(Self {
             cwd: cwd.to_path_buf(),
             id,
+            finished: false,
         })
     }
 
@@ -276,7 +277,18 @@ impl SessionGuard {
         Ok(Self {
             cwd: cwd.to_path_buf(),
             id: id.to_owned(),
+            finished: false,
         })
+    }
+
+    /// Финализирует сессию и возвращает путь к `summary.md` (или `None`, если
+    /// каталога сессии нет). Повторный/последующий [`Drop`] не перезаписывает
+    /// `summary.md` (флаг `finished` + идемпотентность [`finalize_session`]),
+    /// без ошибок и паник.
+    pub fn finish(mut self) -> Result<Option<PathBuf>> {
+        let result = finalize_session(&self.cwd, &self.id);
+        self.finished = true;
+        result
     }
 
     /// ID сессии (имя каталога).
@@ -312,9 +324,26 @@ pub fn resolve_agent_session(cwd: &Path, env_id: Option<&str>) -> Result<Session
     }
 }
 
+/// ТЗ 0.25.0 S1.5 (FIX-TZ §1.1.5): создаёт новую сессию, прежде чем
+/// best-effort финализирует предыдущую активную (`current`), чтобы не
+/// оставлять сироту без `summary.md`. Возвращает id новой сессии.
+///
+/// Используется в [`SessionGuard::start_agent_session`] и в `run_detached`
+/// перед созданием сессии при `--detach --agent`.
+pub fn start_session_replacing_active(cwd: &Path) -> Result<String> {
+    if let Some(id) = active_session_id(cwd) {
+        let _ = finalize_session(cwd, &id);
+    }
+    start_session(cwd)
+}
+
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        // Ошибки в Drop не паникуют.
+        // Ошибки в Drop не паникуют. Если finish() уже финализировал — не
+        // дублируем (идемпотентно, но избегаем лишней записи).
+        if self.finished {
+            return;
+        }
         let _ = finalize_session(&self.cwd, &self.id);
     }
 }
@@ -714,5 +743,51 @@ mod tests {
             .count();
         assert_eq!(before, after, "attach не создаёт вторую сессию");
         drop(guard);
+    }
+
+    /// FIX-TZ §1.5.1: `finish()` финализирует сессию (`summary.md` + снятие
+    /// `current`) и возвращает путь; последующий `Drop` не перезаписывает
+    /// `summary.md` (без паник).
+    #[test]
+    fn session_guard_finish_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let guard = SessionGuard::start_agent_session(dir.path()).expect("start");
+        let id = guard.id().to_owned();
+        let summary = guard
+            .finish()
+            .expect("finish")
+            .expect("путь к summary");
+        assert!(summary.is_file(), "summary.md существует");
+        assert!(!current_marker_path(dir.path()).exists(), "current снят");
+        // guard потреблён finish(); его Drop уже прошёл безопасно. Повторная
+        // финализация — тот же путь, без перезаписи.
+        let before = std::fs::metadata(&summary).expect("metadata before");
+        let again = finalize_session(dir.path(), &id).expect("finalize again");
+        assert_eq!(again, Some(summary.clone()), "второй финализар возвращает тот же путь");
+        assert_eq!(
+            std::fs::metadata(&summary).expect("metadata after").len(),
+            before.len(),
+            "summary не перезаписан"
+        );
+    }
+
+    /// FIX-TZ §1.1.5: `start_session_replacing_active` финализирует предыдущую
+    /// активную сессию (у неё появляется `summary.md`) и создаёт новую;
+    /// `current` указывает на новую.
+    #[test]
+    fn start_session_replacing_active_finalizes_previous() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_a = start_session(dir.path()).expect("start A");
+        let id_b = start_session_replacing_active(dir.path()).expect("start B");
+        assert_ne!(id_a, id_b, "создан новый id");
+        assert!(
+            sessions_dir(dir.path()).join(&id_a).join(SUMMARY_FILE).is_file(),
+            "A финализирована (есть summary.md)"
+        );
+        assert_eq!(
+            active_session_id(dir.path()),
+            Some(id_b.clone()),
+            "current → B"
+        );
     }
 }
