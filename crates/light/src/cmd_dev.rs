@@ -499,6 +499,21 @@ fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
     child_args
 }
 
+/// Относительный путь к файлу относительно корня проекта.
+///
+/// Удаляет префикс `project_root`, нормализует разделители в `/` и убирает
+/// ведущие `./`/`.\`. Результат — project-relative путь с `/` независимо от
+/// ОС (например, `.light/agent-sessions/dev-detach.log`).
+///
+/// FIX-TZ §1.1.4: используется для полей `log`/`log_path` в JSON
+/// `light dev --detach` (успех и провал), чтобы в ответе всегда был единый
+/// project-relative формат.
+fn relative_project_path(project_root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(project_root).unwrap_or(path);
+    let s = rel.to_string_lossy().replace('\\', "/");
+    s.strip_prefix("./").unwrap_or(&s).to_string()
+}
+
 /// Формирует JSON-ответ провала `light dev --detach` (чистая функция).
 ///
 /// Снимок sidecar используется только если принадлежит нашему ребёнку
@@ -512,6 +527,7 @@ fn build_failure_json(
     devtools_port: u16,
     session_dir: Option<&str>,
     log_path: &Path,
+    project_root: &Path,
     failure: DetachFailure,
 ) -> serde_json::Value {
     // Снимок — только если принадлежит нашему ребёнку.
@@ -522,6 +538,8 @@ fn build_failure_json(
         .unwrap_or(BuildStatus::Failed);
     let app_pid = ours.and_then(|sc| sc.app_pid);
     let web_port = ours.and_then(|sc| sc.web_port);
+    // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/`.
+    let log_rel = relative_project_path(project_root, log_path);
     serde_json::json!({
         "ok": false,
         "pid": child_pid,
@@ -535,8 +553,8 @@ fn build_failure_json(
         // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу созданной
         // сессии (относительно корня проекта).
         "session_dir": session_dir,
-        "log": log_path.display().to_string(),
-        "log_path": log_path.display().to_string(),
+        "log": log_rel.clone(),
+        "log_path": log_rel,
         "error": failure.as_str(),
     })
 }
@@ -662,6 +680,7 @@ fn cleanup_and_emit_failure(
         DEVTOOLS_PORT,
         session_dir.as_deref(),
         log_path,
+        project_root,
         failure,
     );
     if let Ok(s) = serde_json::to_string(&out) {
@@ -815,6 +834,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
                 DEVTOOLS_PORT,
                 session_dir.as_deref(),
                 &log_path,
+                project_root,
                 DetachFailure::ChildExited,
             );
             if let Ok(s) = serde_json::to_string(&out) {
@@ -883,6 +903,8 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             // Вывод для агента: JSON с PID и фактическими портами (из sidecar).
             // Это stdout (по ТЗ), stderr остаётся пустым (мы уже ничего там не
             // печатали после eprintln выше — тот ушёл в TTY родителя).
+            // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/`.
+            let log_rel = relative_project_path(project_root, &log_path);
             let out = serde_json::json!({
                 "ok": true,
                 "pid": pid,
@@ -896,8 +918,9 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
                 // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу
                 // созданной сессии (относительно корня проекта).
                 "session_dir": session_dir.as_deref(),
-                "log": log_path.display().to_string(),
-                "log_path": log_path.display().to_string(),
+                // FIX-TZ §1.1.4: project-relative с `/`.
+                "log": log_rel.clone(),
+                "log_path": log_rel,
             });
             if let Ok(s) = serde_json::to_string(&out) {
                 println!("{s}");
@@ -1106,7 +1129,8 @@ mod tests {
             None,
             9229,
             Some(".light/agent-sessions/abc"),
-            Path::new("/tmp/dev-detach.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::Timeout,
         );
         assert_eq!(json["ok"].as_bool(), Some(false), "ok == false");
@@ -1151,7 +1175,8 @@ mod tests {
             Some(&sc),
             9229,
             None,
-            Path::new("/tmp/x.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::AppFailed,
         );
         assert_eq!(json["phase"].as_str(), Some("building"), "phase building");
@@ -1180,7 +1205,8 @@ mod tests {
             Some(&pending),
             9229,
             None,
-            Path::new("/tmp/x.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::ChildExited,
         );
         assert_eq!(
@@ -1196,7 +1222,8 @@ mod tests {
             Some(&succeeded),
             9229,
             None,
-            Path::new("/tmp/x.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::Timeout,
         );
         assert_eq!(
@@ -1217,7 +1244,8 @@ mod tests {
             Some(&sc),
             9229,
             None,
-            Path::new("/tmp/x.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::Timeout,
         );
         assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
@@ -1239,7 +1267,8 @@ mod tests {
             Some(&sc),
             9229,
             None,
-            Path::new("/tmp/x.log"),
+            Path::new(".light/agent-sessions/dev-detach.log"),
+            Path::new("."),
             DetachFailure::BuildFailed,
         );
         assert_eq!(json["phase"].as_str(), Some("failed"), "phase failed");
