@@ -587,6 +587,32 @@ fn print_log_tail(log_path: &Path) {
     }
 }
 
+/// Дожидаемся выхода ребёнка: опрос `try_wait` до ~2 с, если ребёнок ещё жив —
+/// `kill` и `wait`. Возвращает, был ли ребёнок собран (`reaped`).
+///
+/// FIX-TZ §1.1.1: `try_wait` возвращает `Ok(None)`, когда процесс ещё жив;
+/// reaped-флаг ставится **только** на `Ok(Some(status))`. Вынесено в отдельную
+/// функцию, чтобы логика ожидания была покрыта unit-тестом.
+fn wait_or_kill_child(child: &mut std::process::Child, child_reaped: bool) -> bool {
+    if child_reaped {
+        return true;
+    }
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut reaped = false;
+    while std::time::Instant::now() < wait_deadline && !reaped {
+        match child.try_wait() {
+            Ok(Some(_)) => reaped = true,
+            Ok(None) | Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+        reaped = true;
+    }
+    reaped
+}
+
 /// Уборка и вывод JSON провала `light dev --detach` (FIX-TZ §1.1).
 ///
 /// Порядок:
@@ -598,7 +624,8 @@ fn print_log_tail(log_path: &Path) {
 ///    чтобы `Drop`/sidecar освободились.
 /// 3. Best-effort финализировать сессию (`session_id`, созданную родителем, и
 ///    `session_id` из sidecar — идемпотентно).
-/// 4. Убедиться, что sidecar текущего ребёнка удалён (если остался).
+/// 4. Перечитать sidecar после stop/wait; если он остался и принадлежит нашему
+///    ребёнку — удалить (best effort).
 /// 5. Только затем печатать JSON провала и хвост лога.
 fn cleanup_and_emit_failure(
     mut child: std::process::Child,
@@ -633,20 +660,7 @@ fn cleanup_and_emit_failure(
     }
 
     // 2) Дожидаемся выхода ребёнка (до ~2 с), затем добиваем и собираем.
-    if !child_reaped {
-        let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut reaped = false;
-        while std::time::Instant::now() < wait_deadline && !reaped {
-            match child.try_wait() {
-                Ok(_) => reaped = true,
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            }
-        }
-        if !reaped {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+    wait_or_kill_child(&mut child, child_reaped);
 
     // 3) Best-effort финализация сессий (идемпотентно): созданной родителем
     //    и (всего) из sidecar.
@@ -664,8 +678,13 @@ fn cleanup_and_emit_failure(
         let _ = light_fw_cli_core::session::finalize_session(project_root, id);
     }
 
-    // 4) Убираем sidecar текущего ребёнка (best effort); чужой не трогаем.
-    if let Some(sc) = &sidecar
+    // 4) Перечитываем sidecar после stop/wait (он мог измениться или быть
+    //    удалён дочерним `Drop`): если остался и принадлежит нашему ребёнку —
+    //    удаляем (best effort); чужой не трогаем.
+    let sidecar_after = std::fs::read_to_string(&sidecar_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
+    if let Some(sc) = &sidecar_after
         && sc.supervisor_pid == child_pid
     {
         let _ = std::fs::remove_file(&sidecar_path);
@@ -869,13 +888,14 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     let mut tracker = DetachTracker::new(pid, deadline);
 
     // Указывает, был ли дочерний процесс уже реапен (завершён и собран).
-    // `try_wait` не позволяет отличить «ещё жив» от «уже собран», поэтому
-    // следим за этим явно: в провале это позволяет не ждать повторного выхода.
+    // FIX-TZ §1.1.1: `try_wait` возвращает `Ok(None)`, когда процесс ещё жив, и
+    // `Ok(Some(status))`, когда завершён; `child_reaped` ставится только во
+    // втором случае, чтобы в провале не пропускать ожидание живого ребёнка.
     let mut child_reaped = false;
     let decision = loop {
         let child_exit = match child.try_wait() {
             Ok(status) => {
-                child_reaped = true;
+                child_reaped = status.is_some();
                 status
             }
             Err(e) => {
