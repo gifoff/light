@@ -26,8 +26,15 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::lifecycle::{BuildStatus, DevEvent, DevPhase, DevState, transition};
+
 /// Схемная версия sidecar-файла `.light/dev-instance.json`.
 pub const SIDECAR_SCHEMA: u32 = 1;
+/// Env-флаг: процесс является дочерним `light dev --detach`. Родитель передаёт
+/// его, чтобы при провале (выходе до `Ready`) child оставлял sidecar с финальным
+/// снимком (`Failed/Failed`) — родитель прочитает его для честного failure-JSON
+/// и сам удалит файл при уборке (FIX-TZ §1.1).
+pub const ENV_DETACH_CHILD: &str = "LIGHT_DEV_DETACH_CHILD";
 /// Сколько ждать sidecar, пока владелец lock его не запишет.
 const SIDECAR_RETRY: Duration = Duration::from_secs(2);
 /// Сколько ждать освобождения lock после остановки предыдущего экземпляра.
@@ -92,12 +99,18 @@ pub enum InstanceError {
 ///   "devtools_port": 9229,
 ///   "web_port": 9228,
 ///   "ready": true,
+///   "phase": "ready",
+///   "build_status": "succeeded",
+///   "session_id": "2026-12-05_12-00-00_a1b2c",
 ///   "workspace_root": "C:\\...",
 ///   "package_root": "C:\\...",
 ///   "binary": "C:\\...\\target\\hot-run\\app-....exe",
 ///   "started_at": "2026-12-05T12:00:00Z"
 /// }
 /// ```
+///
+/// Поля `phase`, `build_status` и `session_id` добавлены аддитивно и читаются
+/// старыми версиями с `#[serde(default)]` (не сериализуются, если `None`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Sidecar {
     /// Схемная версия.
@@ -112,6 +125,16 @@ pub struct Sidecar {
     pub web_port: Option<u16>,
     /// Готов ли экземпляр (Web UI поднялся) для работы.
     pub ready: bool,
+    /// Фаза жизненного цикла (см. [`crate::dev::lifecycle::DevPhase`]).
+    #[serde(default)]
+    pub phase: DevPhase,
+    /// Статус сборки (см. [`crate::dev::lifecycle::BuildStatus`]).
+    #[serde(default)]
+    pub build_status: BuildStatus,
+    /// ID agent-сессии (`--agent`; `None`, если сессия нет).
+    /// Сериализуется только при `Some` (не `null`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// Корень воркспейса.
     pub workspace_root: Option<PathBuf>,
     /// Корень пакета.
@@ -131,6 +154,10 @@ pub struct DevInstance {
     lock_file: File,
     sidecar_path: PathBuf,
     state: Sidecar,
+    /// FIX-TZ §1.1 (B): это дочерний процесс `light dev --detach`. При выходе
+    /// до готовности (`phase != Ready`) оставляет sidecar, чтобы родитель
+    /// прочитал финальный снимок и сам его удалил при уборке.
+    detach_child: bool,
 }
 
 impl DevInstance {
@@ -201,6 +228,17 @@ impl DevInstance {
                         });
                     }
                 }
+                // FIX-TZ §1.6: финализируем сессию вытесненного экземпляра
+                // **после** успешного освобождения lock (best effort,
+                // summary.md), до записи нового sidecar. ID берём из sidecar,
+                // прочитанного на шаге 2 (старый экземпляр мог удалить его
+                // сам при своём остановке). При Timeout выше мы возвращаемся
+                // раньше — сессию живого экземпляра не финализируем.
+                if let Some(sc) = &sidecar
+                    && let Some(session_id) = &sc.session_id
+                {
+                    let _ = super::super::session::finalize_session(project_root, session_id);
+                }
             }
             Err(e) => return Err(InstanceError::from(std::io::Error::from(e))),
         }
@@ -218,10 +256,23 @@ impl DevInstance {
                 });
             }
             // Это Light — останавливаем.
-            let app_pid = read_sidecar(&sidecar_path)
+            let sidecar = read_sidecar(&sidecar_path);
+            let app_pid = sidecar
+                .as_ref()
                 .and_then(|sc| sc.app_pid)
                 .or_else(|| pid_on_port(devtools_port));
             stop_light_on_port(devtools_port, app_pid)?;
+        }
+
+        // 3.5) FIX-TZ §1.6: stale-sidecar с `session_id` и без живого
+        // экземпляра (порт свободен): старый экземпляр умер нечисто и не
+        // успел очиститься — best-effort финалируем его сессию до перезаписи
+        // sidecar. Идемпотентно: для живого экземпляра сессия уже
+        // финализована (занятый lock / порт-ветка).
+        if let Some(sc) = read_sidecar(&sidecar_path)
+            && let Some(session_id) = &sc.session_id
+        {
+            let _ = super::super::session::finalize_session(project_root, session_id);
         }
 
         // 4) Пишем sidecar.
@@ -232,6 +283,9 @@ impl DevInstance {
             devtools_port,
             web_port,
             ready: false,
+            phase: DevPhase::Starting,
+            build_status: BuildStatus::Pending,
+            session_id: None,
             workspace_root: super::watch::resolve_workspace_root(project_root),
             package_root: Some(project_root.to_path_buf()),
             binary: None,
@@ -243,12 +297,41 @@ impl DevInstance {
             lock_file,
             sidecar_path,
             state,
+            detach_child: std::env::var(ENV_DETACH_CHILD)
+                .map(|v| v == "1")
+                .unwrap_or(false),
         })
     }
 
     /// Пишет `ready = true` и фактический web_port (`None` при `--no-web`).
+    ///
+    /// Совместимость: тонкая обёртка над [`Self::set_web_port`] +
+    /// [`DevEvent::AppReady`]. Не вызывается из `cmd_dev::run` до готовности
+    /// приложения (см. ТЗ 0.25.0 S1.6): готовность ставится только после
+    /// DevTools handshake.
     pub fn mark_ready(&mut self, web_port: Option<u16>) -> std::io::Result<()> {
-        self.state.ready = true;
+        self.set_web_port(web_port)?;
+        self.apply_event(DevEvent::AppReady)
+    }
+
+    /// Применяет событие жизненного цикла из [`lifecycle`] и сохраняет sidecar.
+    pub fn apply_event(&mut self, event: DevEvent) -> std::io::Result<()> {
+        let state = DevState {
+            phase: self.state.phase,
+            build_status: self.state.build_status,
+            ready: self.state.ready,
+            app_pid: self.state.app_pid,
+        };
+        let next = transition(state, event);
+        self.state.phase = next.phase;
+        self.state.build_status = next.build_status;
+        self.state.ready = next.ready;
+        self.state.app_pid = next.app_pid;
+        self.persist()
+    }
+
+    /// Записывает фактический web-порт после бинда (не выставляет `ready`).
+    pub fn set_web_port(&mut self, web_port: Option<u16>) -> std::io::Result<()> {
         self.state.web_port = web_port;
         self.persist()
     }
@@ -263,6 +346,23 @@ impl DevInstance {
     pub fn clear_app_pid(&mut self) -> std::io::Result<()> {
         self.state.app_pid = None;
         self.persist()
+    }
+
+    /// Записывает ID agent-сессии в sidecar (`--agent`, best effort).
+    ///
+    /// Нужна для остановки по sidecar (`stop`, eviction): сессия финализируется
+    /// даже если `SessionGuard` не успел выполнить `Drop`.
+    pub fn set_session_id(&mut self, session_id: Option<String>) -> std::io::Result<()> {
+        self.state.session_id = session_id;
+        self.persist()
+    }
+
+    /// FIX-TZ §1.1 (B): помечает экземпляр как дочерний `light dev --detach`.
+    /// При этом `Drop` оставляет sidecar при выходе до `Ready`, чтобы родитель
+    /// прочитал финальный снимок. Публично — для тестов (в производстве флаг
+    /// читается из env в [`Self::acquire`]).
+    pub fn set_detach_child(&mut self, v: bool) {
+        self.detach_child = v;
     }
 
     /// PID супервизора (этого процесса).
@@ -283,8 +383,16 @@ impl DevInstance {
 
 impl Drop for DevInstance {
     fn drop(&mut self) {
-        // Удаляем sidecar, но НЕ dev.lock.
-        let _ = std::fs::remove_file(&self.sidecar_path);
+        // FIX-TZ §1.1 (B): дочерний `light dev --detach` (флаг `detach_child`),
+        // вышедший до готовности (`phase != Ready`), оставляет sidecar — родителю
+        // нужен финальный снимок (`Failed/Failed`) для честного failure-JSON;
+        // родитель удалит файл при уборке. Во всех остальных случаях (обычный
+        // `light dev`, или выход в `Ready`) sidecar удаляется как раньше.
+        // Lock в любом случае отпускаем.
+        let keep_sidecar = self.detach_child && self.state.phase != DevPhase::Ready;
+        if !keep_sidecar {
+            let _ = std::fs::remove_file(&self.sidecar_path);
+        }
         let _ = self.lock_file.unlock();
     }
 }
@@ -292,8 +400,16 @@ impl Drop for DevInstance {
 /// Останавливает запущенный экземпляр `light dev` в `project_root` и возвращает
 /// [`StopOutcome`].
 ///
-/// Если экземпляра нет (нет sidecar и порт свободен) — [`StopOutcome::NoInstance`].
-/// Если порт занят чужим процессом — [`InstanceError::ForeignPort`].
+/// Если экземпляра нет (нет sidecar, порт свободен **или занят чужим
+/// процессом**) — [`StopOutcome::NoInstance`]: чужой процесс не трогаем и не
+/// возвращаем [`InstanceError::ForeignPort`] — `stop` успешен (exit 0), даже
+/// если порт после остановки занят.
+///
+/// Единственная ошибка кроме I/O: [`InstanceError::Timeout`] (lock не
+/// освобождён за отведённое время после убийства супервизора).
+///
+/// ТЗ 0.25.0 S1.5 (BUG-13): остановка идёт по sidecar + lock, не по порту;
+/// session из sidecar финализируется best-effort (`summary.md`).
 pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, InstanceError> {
     let light_dir = project_root.join(".light");
     let lock_path = light_dir.join("dev.lock");
@@ -304,18 +420,10 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
 
     // 2) Нет sidecar: решение по порту.
     if sidecar.is_none() {
-        if !is_port_open(devtools_port) {
+        if !is_port_open(devtools_port) || !ping(devtools_port) {
+            // Порт свободен либо занят чужим процессом (не отвечает как
+            // Light): не трогаем, экземпляра нет.
             return Ok(StopOutcome::NoInstance);
-        }
-        if !ping(devtools_port) {
-            eprintln!(
-                "light dev: порт {devtools_port} занят не-Light процессом (pid {:?}) — остановите его вручную",
-                pid_on_port(devtools_port)
-            );
-            return Err(InstanceError::ForeignPort {
-                port: devtools_port,
-                pid: pid_on_port(devtools_port),
-            });
         }
         // Light на порту без sidecar (осиротевший экземпляр) — останавливаем по порту.
         let pid = pid_on_port(devtools_port);
@@ -340,6 +448,7 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
     let sidecar = sidecar.unwrap();
     let supervisor_pid = sidecar.supervisor_pid;
     let app_pid = sidecar.app_pid;
+    let session_id = sidecar.session_id.clone();
 
     // 3) Sidecar есть. Пытаемся занять lock: если супервизор жив, он его держит.
     let lock_file = OpenOptions::new()
@@ -356,9 +465,19 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
     };
 
     if !locked {
-        // Супервизор держит lock — убиваем его (tree; на Windows унесёт и app).
+        // Супервизор держит lock. Сначала мягко останавливаем приложение
+        // (SHUTDOWN) — только если порт отвечает как Light; чужой порт не
+        // трогаем. Затем убиваем дерево супервизора.
+        if is_port_open(devtools_port) && ping(devtools_port) {
+            let _ = send_shutdown(devtools_port);
+        }
         if supervisor_pid > 0 && supervisor_pid != std::process::id() {
             let _ = kill_pid(supervisor_pid, true);
+            // На Unix tree-kill не реализован — убиваем app дополнительно.
+            #[cfg(unix)]
+            if let Some(p) = app_pid {
+                let _ = kill_pid(p, false);
+            }
         }
         if !wait_lock(&lock_file, LOCK_WAIT) {
             // Всё ещё занят — убиваем app напрямую.
@@ -372,39 +491,27 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
                 });
             }
         }
-    }
-
-    // 4) Lock свободен. Убеждаемся, что app остановлен и порт свободен.
-    if is_port_open(devtools_port) {
-        if ping(devtools_port) {
-            send_shutdown(devtools_port);
-            if !wait_port_free(devtools_port, PORT_CLOSE_WAIT) {
-                let pid = app_pid.or_else(|| pid_on_port(devtools_port));
-                if let Some(p) = pid {
-                    let _ = kill_pid(p, false);
-                }
-                if !wait_port_free(devtools_port, PORT_CLOSE_WAIT_AFTER_KILL) {
-                    return Err(InstanceError::Timeout {
-                        resource: "port 9229",
-                        timeout: PORT_CLOSE_WAIT_AFTER_KILL,
-                    });
-                }
-            }
-        } else {
-            // Чужой процесс занял порт в процессе остановки.
-            eprintln!(
-                "light dev: порт {devtools_port} занят не-Light процессом (pid {:?}) — остановите его вручную",
-                pid_on_port(devtools_port)
-            );
-            return Err(InstanceError::ForeignPort {
-                port: devtools_port,
-                pid: pid_on_port(devtools_port),
-            });
+    } else {
+        // Lock свободен: протухший sidecar. Не убиваем `supervisor_pid` — PID
+        // мог быть переиспользован. Приложение останавливаем best-effort:
+        // SHUTDOWN, если отвечает как Light, иначе kill app_pid (ошибку
+        // «процесса нет» игнорируем).
+        if is_port_open(devtools_port) && ping(devtools_port) {
+            let _ = send_shutdown(devtools_port);
+        } else if let Some(p) = app_pid {
+            let _ = kill_pid(p, false);
         }
     }
 
-    // 5) Удаляем sidecar.
+    // 4) Удаляем sidecar, отпускаем lock.
     let _ = std::fs::remove_file(&sidecar_path);
+    let _ = lock_file.unlock();
+
+    // 5) Best-effort финализация session из sidecar (summary.md, снятие
+    //    current). Идемпотентно: повторный вызов не портит summary.
+    if let Some(id) = session_id {
+        let _ = super::super::session::finalize_session(project_root, &id);
+    }
 
     Ok(StopOutcome::Stopped {
         supervisor_pid: Some(supervisor_pid),
@@ -674,6 +781,14 @@ fn wait_port_free(port: u16, timeout: Duration) -> bool {
     }
 }
 
+/// Читает текущий sidecar из `<project_root>/.light/dev-instance.json`.
+///
+/// Публичный доступ для родителя `--detach` и остальных компонентов: битый или
+/// отсутствующий sidecar → `None`.
+pub fn current_sidecar(project_root: &Path) -> Option<Sidecar> {
+    read_sidecar(&project_root.join(".light").join("dev-instance.json"))
+}
+
 /// Читает sidecar из `path`; `None` при отсутствии файла или ошибке разбора.
 fn read_sidecar(path: &Path) -> Option<Sidecar> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -751,6 +866,9 @@ mod tests {
             devtools_port: 9229,
             web_port: Some(9228),
             ready: true,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: Some("2026-12-05_12-00-00_a1b2c".to_owned()),
             workspace_root: Some(PathBuf::from("/ws")),
             package_root: Some(PathBuf::from("/pkg")),
             binary: Some(PathBuf::from("/target/hot-run/app.exe")),
@@ -762,6 +880,32 @@ mod tests {
         // Битый JSON → None, без паники.
         std::fs::write(&path, "это не json").expect("write bad");
         assert!(read_sidecar(&path).is_none());
+    }
+
+    /// Старый sidecar без полей `phase`/`build_status` (schema 1)
+    /// десериализуется с дефолтами: `Starting`/`Pending`.
+    #[test]
+    fn legacy_sidecar_without_new_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dev-instance.json");
+        let legacy = r#"{
+            "schema": 1,
+            "supervisor_pid": 1234,
+            "app_pid": null,
+            "devtools_port": 9229,
+            "web_port": null,
+            "ready": false,
+            "workspace_root": "/ws",
+            "package_root": "/pkg",
+            "binary": null,
+            "started_at": "2026-12-05T12:00:00Z"
+        }"#;
+        std::fs::write(&path, legacy).expect("write");
+        let read = read_sidecar(&path).expect("read");
+        assert_eq!(read.phase, DevPhase::Starting);
+        assert_eq!(read.build_status, BuildStatus::Pending);
+        assert_eq!(read.supervisor_pid, 1234);
+        assert!(!read.ready);
     }
 
     /// Lock занят → после освобождения можно занять.
@@ -898,6 +1042,255 @@ mod tests {
         );
     }
 
+    /// `stop` с чужим листенером на порту (без sidecar) → `NoInstance`,
+    /// листенер не трогается (BUG-13).
+    #[test]
+    fn stop_ignores_foreign_listener() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        // Чужой процесс не отвечает PONG — держим коннектор в фоне.
+        let handle = std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let _ = stream;
+            }
+        });
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(outcome, StopOutcome::NoInstance),
+            "ожидался NoInstance, получили {outcome:?}"
+        );
+        // Листенер жив.
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+            "чужой листенер должен продолжить слушать"
+        );
+        drop(handle);
+    }
+
+    /// `stop` с протухшим sidecar (lock свободен, мёртвые PID): не убивает
+    /// `supervisor_pid` (PID может быть переиспользован), удаляет sidecar,
+    /// возвращает `Stopped`.
+    #[test]
+    fn stop_stale_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависит от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            // `app_pid: None` — чтобы тест не пытался убить чужой процесс
+            // (PID 5454 мог быть переиспользован); kill app_pid по sidecar —
+            // E2E-покрытие.
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(
+                outcome,
+                StopOutcome::Stopped {
+                    supervisor_pid: Some(4242),
+                    app_pid: None
+                }
+            ),
+            "ожидался Stopped, получили {outcome:?}"
+        );
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar удалён"
+        );
+    }
+
+    /// `stop` финализирует session из sidecar (`session_id`): `summary.md`
+    /// появляется, маркер `current` снимается (BUG-11).
+    #[test]
+    fn stop_finalizes_session_from_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session_id = crate::session::start_session(dir.path()).expect("start session");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависит от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: Some(session_id.clone()),
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(outcome, StopOutcome::Stopped { .. }),
+            "ожидался Stopped, получили {outcome:?}"
+        );
+        let session_dir = dir
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join(&session_id);
+        assert!(
+            session_dir.join("summary.md").is_file(),
+            "summary.md сгенерирован"
+        );
+        assert!(
+            !dir.path()
+                .join(".light")
+                .join("agent-sessions")
+                .join("current")
+                .exists(),
+            "current снят"
+        );
+    }
+
+    /// FIX-TZ §1.6: `session_id` в sidecar сериализуется только при `Some`
+    /// (ключ отсутствует при `None`, не `null`); legacy JSON без новых полей
+    /// десериализуется в `Starting`/`Pending`/`None`.
+    #[test]
+    fn sidecar_session_id_serde() {
+        let base = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 1234,
+            app_pid: None,
+            devtools_port: 9229,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Starting,
+            build_status: BuildStatus::Pending,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        // `None` → ключ `session_id` в JSON отсутствует (не `null`).
+        let v = serde_json::to_value(&base).expect("to_value");
+        assert!(
+            !v.as_object().unwrap().contains_key("session_id"),
+            "при None ключ session_id отсутствует"
+        );
+        // `Some(id)` → ключ присутствует.
+        let with_id = Sidecar {
+            session_id: Some("2026-12-05_12-00-00_a1b2c".to_owned()),
+            ..base
+        };
+        let v = serde_json::to_value(&with_id).expect("to_value");
+        assert_eq!(
+            v.get("session_id").and_then(|x| x.as_str()),
+            Some("2026-12-05_12-00-00_a1b2c"),
+            "при Some ключ session_id присутствует"
+        );
+        // Legacy JSON без `phase`/`build_status`/`session_id` → дефолты.
+        let legacy = r#"{
+            "schema": 1,
+            "supervisor_pid": 1234,
+            "app_pid": null,
+            "devtools_port": 9229,
+            "web_port": null,
+            "ready": false,
+            "workspace_root": "/ws",
+            "package_root": "/pkg",
+            "binary": null,
+            "started_at": "2026-12-05T12:00:00Z"
+        }"#;
+        let read: Sidecar = serde_json::from_str(legacy).expect("from_str");
+        assert_eq!(read.phase, DevPhase::Starting);
+        assert_eq!(read.build_status, BuildStatus::Pending);
+        assert_eq!(read.session_id, None);
+    }
+
+    /// FIX-TZ §1.6: `acquire` с свободным lock + свободным портом + stale
+    /// sidecar с `session_id` финализирует сессию (summary.md, current снят)
+    /// и пишет новый sidecar с `session_id=None`.
+    #[test]
+    fn acquire_finalizes_stale_sidecar_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        // Создаём сессию, на которую указывает stale sidecar.
+        let session_id = crate::session::start_session(dir.path()).expect("start session");
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: Some(session_id.clone()),
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        // Сессия stale sidecar финализирована.
+        let session_dir = dir
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join(&session_id);
+        assert!(
+            session_dir.join("summary.md").is_file(),
+            "summary.md сгенерирован"
+        );
+        assert!(
+            !dir.path()
+                .join(".light")
+                .join("agent-sessions")
+                .join("current")
+                .exists(),
+            "current снят"
+        );
+        // Новый sidecar: session_id == None (ключ отсутствует в JSON).
+        let new_sidecar = current_sidecar(dir.path()).expect("read new sidecar");
+        assert_eq!(
+            new_sidecar.session_id, None,
+            "новый sidecar имеет session_id=None"
+        );
+        drop(instance);
+    }
+
     /// `InstanceError::ForeignPort` в выводе упоминает PID.
     #[test]
     fn instance_error_display_mentions_pid() {
@@ -908,5 +1301,83 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("9229"), "не хватает порта: {msg}");
         assert!(msg.contains("9999"), "не хватает PID: {msg}");
+    }
+
+    /// FIX-TZ §1.1 (B): дочерний `light dev --detach` (`detach_child`), вышедший
+    /// до готовности (`Failed`), оставляет sidecar — родитель читает финальный
+    /// снимок и удаляет файл при уборке. Падает на коде до B (там sidecar всегда
+    /// удалялся в `Drop`).
+    #[test]
+    fn detach_child_keeps_sidecar_on_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        instance.set_detach_child(true);
+        // Starting → Building → Failed.
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildFailed)
+            .expect("build failed");
+        drop(instance);
+        assert!(
+            dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен остаться (detach_child + Failed)"
+        );
+    }
+
+    /// FIX-TZ §1.1 (B): без флага `detach_child` sidecar удаляется при выходе —
+    /// поведение обычного `light dev` не меняется.
+    #[test]
+    fn non_detach_child_removes_sidecar_on_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        // `detach_child` = false (env `LIGHT_DEV_DETACH_CHILD` не установлен).
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildFailed)
+            .expect("build failed");
+        drop(instance);
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен быть удалён (без detach_child)"
+        );
+    }
+
+    /// FIX-TZ §1.1 (B): даже с флагом `detach_child`, выход в `Ready` удаляет
+    /// sidecar (нормальный последующий выход готового экземпляра).
+    #[test]
+    fn detach_child_removes_sidecar_on_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        instance.set_detach_child(true);
+        // Starting → Building → (Succeeded) → StartingApp → Ready.
+        instance
+            .apply_event(DevEvent::BuildStarted)
+            .expect("build started");
+        instance
+            .apply_event(DevEvent::BuildSucceeded)
+            .expect("build succeeded");
+        instance
+            .apply_event(DevEvent::AppSpawned(1234))
+            .expect("app spawned");
+        instance.apply_event(DevEvent::AppReady).expect("app ready");
+        drop(instance);
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar должен быть удалён (detach_child + Ready)"
+        );
     }
 }

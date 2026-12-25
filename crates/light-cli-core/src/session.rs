@@ -140,21 +140,54 @@ fn actions_path(cwd: &Path, id: &str) -> PathBuf {
     sessions_dir(cwd).join(id).join(ACTIONS_FILE)
 }
 
-/// Закрывает активную сессию: снимает маркер `current`, генерирует
-/// `summary.md` (хронологию) и возвращает путь к нему.
-pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
-    if !sessions_dir(cwd).join(id).is_dir() {
-        return Err(SessionError::NoActiveSession);
+/// Финализирует сессию `id` идемпотентно:
+/// * каталога сессии нет → `Ok(None)`;
+/// * `summary.md` уже есть → вернуть существующий путь без перезаписи (маркер
+///   `current` снимается, если он указывает на `id`);
+/// * иначе снять `current` (если совпадает), обновить `state/session.json`
+///   (`ended_at`), записать `summary.md`, вернуть путь.
+///
+/// ТЗ 0.25.0 S1.5 (BUG-11): используется во всех точках остановки — `Drop`
+/// [`SessionGuard`], `light dev --stop`, eviction в `DevInstance::acquire`,
+/// повторный вызов не падает и не портит `summary.md`.
+pub fn finalize_session(cwd: &Path, id: &str) -> Result<Option<PathBuf>> {
+    let session_dir = sessions_dir(cwd).join(id);
+    if !session_dir.is_dir() {
+        return Ok(None);
     }
-    let marker = current_marker_path(cwd);
-    if let Ok(cur) = fs::read_to_string(&marker)
+    // Снимаем маркер `current`, если он указывает на эту сессию.
+    if let Ok(cur) = fs::read_to_string(current_marker_path(cwd))
         && cur.trim() == id
     {
-        let _ = fs::remove_file(&marker);
+        let _ = fs::remove_file(current_marker_path(cwd));
     }
-    let session_dir = sessions_dir(cwd).join(id);
-    let actions = actions_path(cwd, id);
-    let lines = fs::read_to_string(&actions).unwrap_or_default();
+    let summary_path = session_dir.join(SUMMARY_FILE);
+    // Уже финализирована — не перезаписываем summary.
+    if summary_path.is_file() {
+        return Ok(Some(summary_path));
+    }
+    // ТЗ 0.16.1, задача 3: `Started:`/`Ended:` — из метаданных сессии
+    // (`state/session.json`), а не из первого/последнего действия. Так даты
+    // есть и у пустых сессий. `Started:` берётся из `started_at`; `Ended:` —
+    // текущее время. Если метаданные отсутствуют (например, сессия создана
+    // старой версией) — `?`.
+    let now = now_rfc3339();
+    let meta = read_session_meta(cwd, id).unwrap_or(Value::Null);
+    let started = meta
+        .get("started_at")
+        .and_then(|t| t.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("?")
+        .to_owned();
+    // Фиксируем `ended_at` в метаданных на случай повторного чтения.
+    let mut new_meta = meta.clone();
+    if let Value::Object(m) = &mut new_meta {
+        m.insert("ended_at".into(), Value::String(now.clone()));
+    } else {
+        new_meta = serde_json::json!({ "started_at": started.clone(), "ended_at": now.clone() });
+    }
+    write_session_meta(cwd, id, &new_meta);
+    let lines = fs::read_to_string(actions_path(cwd, id)).unwrap_or_default();
     let mut entries: Vec<serde_json::Value> = Vec::new();
     for line in lines.lines() {
         let line = line.trim();
@@ -165,28 +198,6 @@ pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
             entries.push(v);
         }
     }
-    // ТЗ 0.16.1, задача 3: `Started:`/`Ended:` — из метаданных сессии
-    // (`state/session.json`), а не из первого/последнего действия. Так даты
-    // есть и у пустых сессий. `Started:` берётся из `started_at`; `Ended:` —
-    // текущее время (только здесь вызывается `stop()`). Если метаданные
-    // отсутствуют (например, сессия создана старой версией) — `?`.
-    let now = now_rfc3339();
-    let meta = read_session_meta(cwd, id).unwrap_or(Value::Null);
-    let started = meta
-        .get("started_at")
-        .and_then(|t| t.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("?")
-        .to_owned();
-    let ended = now.clone();
-    // Фиксируем `ended_at` в метаданных на случай повторного чтения.
-    let mut new_meta = meta.clone();
-    if let Value::Object(m) = &mut new_meta {
-        m.insert("ended_at".into(), Value::String(ended.clone()));
-    } else {
-        new_meta = serde_json::json!({ "started_at": started.clone(), "ended_at": ended.clone() });
-    }
-    write_session_meta(cwd, id, &new_meta);
     let screenshots = entries
         .iter()
         .filter_map(|e| e.get("screenshot").and_then(|s| s.as_str()))
@@ -194,7 +205,7 @@ pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
     let mut md = String::new();
     md.push_str("# Agent Session Summary\n\n");
     md.push_str(&format!("- **Started:** {started}\n"));
-    md.push_str(&format!("- **Ended:** {ended}\n"));
+    md.push_str(&format!("- **Ended:** {now}\n"));
     md.push_str(&format!("- **Actions:** {}\n", entries.len()));
     md.push_str(&format!("- **Screenshots:** {screenshots}\n\n"));
     md.push_str("## Sequence\n\n");
@@ -208,13 +219,133 @@ pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
             .unwrap_or_default();
         md.push_str(&format!("{}) `{ts}` — **{cmd}**{shot}\n", i + 1));
     }
-    let summary_path = session_dir.join(SUMMARY_FILE);
-    // Обеспечиваем наличие каталога (защита от гонок на macOS).
-    if let Some(parent) = summary_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     fs::write(&summary_path, md)?;
-    Ok(summary_path)
+    Ok(Some(summary_path))
+}
+
+/// Закрывает активную сессию: снимает маркер `current`, генерирует
+/// `summary.md` (хронологию) и возвращает путь к нему.
+///
+/// Отсутствующий каталог сессии — ошибка `NoActiveSession` (контракт, на
+/// который опираются тесты `crates/light-cli-core/tests/session.rs`).
+pub fn stop_session(cwd: &Path, id: &str) -> Result<PathBuf> {
+    if !sessions_dir(cwd).join(id).is_dir() {
+        return Err(SessionError::NoActiveSession);
+    }
+    match finalize_session(cwd, id)? {
+        Some(path) => Ok(path),
+        None => Err(SessionError::NoActiveSession),
+    }
+}
+
+/// RAII-guard agent-сессии: при выходе из области (любой путь — успешный,
+/// ошибка, kill-сигнал в другом процессе) сессия финализируется
+/// [`finalize_session`] (`summary.md` + снятие маркера `current`).
+#[derive(Debug)]
+pub struct SessionGuard {
+    cwd: PathBuf,
+    id: String,
+    /// Завершена ли сессия явным [`SessionGuard::finish`]; [`Drop`] не
+    /// дублирует финализацию.
+    finished: bool,
+}
+
+impl SessionGuard {
+    /// Создаёт новую сессию; если была активная `current` — сначала
+    /// best-effort финализирует её ([`start_session_replacing_active`]), чтобы
+    /// не оставлять сироту без `summary.md`.
+    pub fn start_agent_session(cwd: &Path) -> Result<SessionGuard> {
+        let id = start_session_replacing_active(cwd)?;
+        Ok(Self {
+            cwd: cwd.to_path_buf(),
+            id,
+            finished: false,
+        })
+    }
+
+    /// Привязывает уже созданную сессию (например, родителем при
+    /// `--detach --agent`): вторая сессия не создаётся, чужие не финализируются.
+    ///
+    /// `id` валидируется как простое имя каталога ([`is_valid_session_id`]):
+    /// пустой, `.`/`..`, id с разделителями пути (`/`, `\`) →
+    /// [`SessionError::NoActiveSession`] (не выход за `.light/agent-sessions`).
+    /// Отсутствующий каталог — [`SessionError::NoActiveSession`].
+    pub fn attach_agent_session(cwd: &Path, id: &str) -> Result<SessionGuard> {
+        if !is_valid_session_id(id) || !sessions_dir(cwd).join(id).is_dir() {
+            return Err(SessionError::NoActiveSession);
+        }
+        Ok(Self {
+            cwd: cwd.to_path_buf(),
+            id: id.to_owned(),
+            finished: false,
+        })
+    }
+
+    /// Финализирует сессию и возвращает путь к `summary.md` (или `None`, если
+    /// каталога сессии нет). Повторный/последующий [`Drop`] не перезаписывает
+    /// `summary.md` (флаг `finished` + идемпотентность [`finalize_session`]),
+    /// без ошибок и паник.
+    pub fn finish(mut self) -> Result<Option<PathBuf>> {
+        let result = finalize_session(&self.cwd, &self.id);
+        self.finished = true;
+        result
+    }
+
+    /// ID сессии (имя каталога).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Путь к каталогу сессии.
+    pub fn dir(&self) -> PathBuf {
+        sessions_dir(&self.cwd).join(&self.id)
+    }
+}
+
+/// Идентификатор сессии — простое имя каталога: не пустой, не `.`/`..`, без
+/// разделителей пути (`/`, `\`). См. FIX-TZ §1.2: защищает
+/// [`SessionGuard::attach_agent_session`] от выхода за `.light/agent-sessions`
+/// и парсинга относительных путей.
+fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains('/') && !id.contains('\\')
+}
+
+/// ТЗ 0.25.0 S1.5 (FIX-TZ §1.2): резолвит agent-сессию для `light dev`.
+///
+/// Непустой `env_id` — привязываемся к существующей сессии
+/// ([`SessionGuard::attach_agent_session`]); пустой/отсутствующий/невалидный id
+/// или несуществующий каталог — создаём новую (`start_agent_session`), чтобы
+/// `--agent` всегда запускал приложение, а не упал на `Ok(1)`.
+pub fn resolve_agent_session(cwd: &Path, env_id: Option<&str>) -> Result<SessionGuard> {
+    match env_id {
+        None | Some("") => SessionGuard::start_agent_session(cwd),
+        Some(id) => SessionGuard::attach_agent_session(cwd, id)
+            .or_else(|_| SessionGuard::start_agent_session(cwd)),
+    }
+}
+
+/// ТЗ 0.25.0 S1.5 (FIX-TZ §1.1.5): создаёт новую сессию, прежде чем
+/// best-effort финализирует предыдущую активную (`current`), чтобы не
+/// оставлять сироту без `summary.md`. Возвращает id новой сессии.
+///
+/// Используется в [`SessionGuard::start_agent_session`] и в `run_detached`
+/// перед созданием сессии при `--detach --agent`.
+pub fn start_session_replacing_active(cwd: &Path) -> Result<String> {
+    if let Some(id) = active_session_id(cwd) {
+        let _ = finalize_session(cwd, &id);
+    }
+    start_session(cwd)
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        // Ошибки в Drop не паникуют. Если finish() уже финализировал — не
+        // дублируем (идемпотентно, но избегаем лишней записи).
+        if self.finished {
+            return;
+        }
+        let _ = finalize_session(&self.cwd, &self.id);
+    }
 }
 
 /// Записывает одно действие в actions.jsonl активной сессии (если она есть).
@@ -294,11 +425,28 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Текущее время в RFC3339 (UTC), например `2026-12-25T05:24:57Z`.
 fn now_rfc3339() -> String {
     let d = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    format_unix(d.as_secs()).replace('_', "T") + ":00Z"
+    format_rfc3339(d.as_secs())
+}
+
+/// Форматирует unix-секунды как валидный RFC3339 (UTC): `YYYY-MM-DDTHH:MM:SSZ`.
+///
+/// Используется для `started_at`/`ended_at` в `state/session.json` и `summary.md`
+/// (docs обещает RFC3339). Для имён каталогов сессий используйте
+/// [`format_unix`] (с разделителем `_`).
+fn format_rfc3339(secs: u64) -> String {
+    // Гражданская дата из unix-секунд (просто, без зависимостей).
+    let days = (secs / 86400) as i64;
+    let sod = (secs % 86400) as u32;
+    let h = sod / 3600;
+    let m = (sod % 3600) / 60;
+    let s = sod % 60;
+    let (y, mo, day) = civil_from_days(days);
+    format!("{y:04}-{mo:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
 fn format_unix(secs: u64) -> String {
@@ -371,5 +519,289 @@ mod tests {
             "ended_at задан после stop"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// FIX-TZ §1.5.3: `now_rfc3339` — валидный RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`),
+    /// а не `YYYY-MM-DDTHH-MM-SS:00Z` (до фикса тайм-часть была через `-`).
+    #[test]
+    fn now_rfc3339_is_valid_rfc3339() {
+        let ts = now_rfc3339();
+        // Паттерн: 4-2-2 цифры + T + 2-2-2 цифры + Z, ровно 20 символов.
+        assert_eq!(ts.len(), 20, "длина RFC3339 без микросекунд: {ts:?}");
+        assert!(
+            ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-',
+            "даты в {ts:?}"
+        );
+        assert!(ts.as_bytes()[10] == b'T', "T в {ts:?}");
+        assert!(
+            ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':',
+            "':' в {ts:?}"
+        );
+        assert!(ts.as_bytes()[19] == b'Z', "Z в {ts:?}");
+        assert!(
+            ts.chars().enumerate().all(|(i, c)| match i {
+                4 | 7 | 10 | 13 | 16 | 19 => c == '-' || c == 'T' || c == ':' || c == 'Z',
+                _ => c.is_ascii_digit(),
+            }),
+            "цифры и сепараторы в правильных местах: {ts:?}"
+        );
+    }
+
+    /// FIX-TZ §1.5.3: чистая функция `format_rfc3339` — epoch 0 →
+    /// `1970-01-01T00:00:00Z`.
+    #[test]
+    fn format_rfc3339_epoch_zero() {
+        assert_eq!(format_rfc3339(0), "1970-01-01T00:00:00Z");
+    }
+
+    /// FIX-TZ §1.5.3: чистая функция `format_rfc3339` — известная точка.
+    #[test]
+    fn format_rfc3339_known_point() {
+        // 2026-12-25T05:24:57Z = 1798176297 с от epoch (проверка алгоритма).
+        assert_eq!(format_rfc3339(1_798_176_297), "2026-12-25T05:24:57Z");
+    }
+
+    /// `finalize_session`: каталога сессии нет → `Ok(None)` (без ошибки).
+    #[test]
+    fn finalize_session_missing_dir_returns_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(
+            matches!(finalize_session(dir.path(), "no-such-session"), Ok(None)),
+            "expected Ok(None)"
+        );
+    }
+
+    /// `finalize_session`: финализация → `summary.md`, `current` снят,
+    /// `ended_at` зафиксирован; второй вызов — идемпотентен (тот же путь,
+    /// summary не перезаписан).
+    #[test]
+    fn finalize_session_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = start_session(dir.path()).expect("start");
+        record_action(dir.path(), "find", &Value::Null, &Value::Null, None).expect("record");
+        let summary = finalize_session(dir.path(), &id).expect("finalize");
+        let summary = summary.expect("путь к summary");
+        assert!(summary.is_file(), "summary.md существует");
+        assert!(!current_marker_path(dir.path()).exists(), "current снят");
+        let text = std::fs::read_to_string(&summary).expect("read summary");
+        assert!(text.contains("**Actions:** 1"), "счётчик действий: {text}");
+        // Вторая финализация — идемпотентна: тот же путь, без перезаписи.
+        let before = std::fs::metadata(&summary).expect("metadata before");
+        let again = finalize_session(dir.path(), &id).expect("finalize again");
+        assert_eq!(
+            again,
+            Some(summary.clone()),
+            "второй финализар возвращает тот же путь"
+        );
+        assert_eq!(
+            std::fs::metadata(&summary).expect("metadata after").len(),
+            before.len(),
+            "summary не перезаписан"
+        );
+    }
+
+    /// `finalize_session`: summary уже есть, `current` указывает на другую
+    /// сессию — summary не трогаем, чужой маркер не снимаем.
+    #[test]
+    fn finalize_session_existing_summary_keeps_other_current() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_a = start_session(dir.path()).expect("start A");
+        let id_b = start_session(dir.path()).expect("start B"); // current → B
+        let summary_a = finalize_session(dir.path(), &id_a).expect("finalize A");
+        assert!(summary_a.expect("path A").is_file(), "summary A существует");
+        assert_eq!(
+            active_session_id(dir.path()),
+            Some(id_b.clone()),
+            "current всё ещё на B"
+        );
+    }
+
+    /// `SessionGuard`: `start_agent_session` создаёт сессию, `Drop` её
+    /// финализирует; `attach_agent_session` привязывает существующую и
+    /// отдаёт `NoActiveSession` для несуществующего id.
+    #[test]
+    fn session_guard_start_attach_and_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = start_session(dir.path()).expect("start");
+        // Attach на существующую сессию.
+        let guard = SessionGuard::attach_agent_session(dir.path(), &id).expect("attach");
+        assert_eq!(guard.id(), id);
+        assert_eq!(guard.dir(), sessions_dir(dir.path()).join(&id));
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path())
+                .join(&id)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "Drop финализирует сессию"
+        );
+        // Attach на несуществующую сессию — NoActiveSession.
+        let err = SessionGuard::attach_agent_session(dir.path(), "no-such")
+            .expect_err("no active session");
+        assert!(matches!(err, SessionError::NoActiveSession));
+        // start_agent_session: новая сессия, active-маркер обновлён.
+        let guard = SessionGuard::start_agent_session(dir.path()).expect("start_agent");
+        let new_id = guard.id().to_owned();
+        assert_ne!(new_id, id, "создан новый id");
+        assert_eq!(active_session_id(dir.path()), Some(new_id.clone()));
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path())
+                .join(&new_id)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "Drop финализирует (start)"
+        );
+        // start_agent_session финализирует предыдущую активную сессию.
+        let id_prev = start_session(dir.path()).expect("start prev");
+        let guard = SessionGuard::start_agent_session(dir.path()).expect("start_agent prev");
+        assert!(
+            sessions_dir(dir.path())
+                .join(&id_prev)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "предыдущая сессия финализирована"
+        );
+        drop(guard);
+    }
+
+    /// FIX-TZ §1.2: `resolve_agent_session` — пустой/отсутствующий/невалидный/
+    /// несуществующий id создаёт новую сессию (fallback), а валидный id
+    /// привязывает существующую (не создаёт вторую).
+    #[test]
+    fn resolve_agent_session_fallback_and_attach() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // None → новая сессия.
+        let guard = resolve_agent_session(dir.path(), None).expect("none");
+        assert_eq!(active_session_id(dir.path()), Some(guard.id().to_owned()));
+        drop(guard);
+
+        // Some("") → новая сессия.
+        let guard = resolve_agent_session(dir.path(), Some("")).expect("empty");
+        assert_eq!(active_session_id(dir.path()), Some(guard.id().to_owned()));
+        drop(guard);
+
+        // Some("missing") → fallback: каталога нет, создаём новый id; «missing»
+        // не создаётся.
+        let guard = resolve_agent_session(dir.path(), Some("missing")).expect("missing");
+        assert_ne!(guard.id(), "missing", "fallback создаёт новый id");
+        assert!(
+            !sessions_dir(dir.path()).join("missing").is_dir(),
+            "missing не создаётся"
+        );
+        let id = guard.id().to_owned();
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path())
+                .join(&id)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "fallback-сессия финализирована"
+        );
+
+        // Some("../x") → fallback: невалидный id (не выход за agent-sessions).
+        let guard = resolve_agent_session(dir.path(), Some("../x")).expect("../x");
+        assert_ne!(guard.id(), "../x", "fallback создаёт новый id");
+        let id = guard.id().to_owned();
+        drop(guard);
+        assert!(
+            sessions_dir(dir.path())
+                .join(&id)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "fallback-сессия финализирована"
+        );
+
+        // Валидный созданный id → attach: второй каталог не создаётся.
+        let id = start_session(dir.path()).expect("start");
+        let before = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        let guard = resolve_agent_session(dir.path(), Some(&id)).expect("valid");
+        assert_eq!(guard.id(), id);
+        let after = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        assert_eq!(before, after, "attach не создаёт вторую сессию");
+        drop(guard);
+    }
+
+    /// FIX-TZ §1.2/§1.5.2: `attach_agent_session` валидирует id как простое
+    /// имя каталога — пустой, `.`, `..`, id с `/` или `\` → `NoActiveSession`
+    /// (не выход за `.light/agent-sessions`).
+    #[test]
+    fn attach_agent_session_rejects_invalid_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "../a/b"] {
+            let err = SessionGuard::attach_agent_session(dir.path(), bad)
+                .expect_err(&format!("{bad:?} должен быть отклонён"));
+            assert!(
+                matches!(err, SessionError::NoActiveSession),
+                "для {bad:?} ожидается NoActiveSession"
+            );
+        }
+        // Валидный id: используется без создания второго каталога.
+        let id = start_session(dir.path()).expect("start");
+        let before = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        let guard = SessionGuard::attach_agent_session(dir.path(), &id).expect("attach");
+        assert_eq!(guard.id(), id);
+        let after = fs::read_dir(sessions_dir(dir.path()))
+            .expect("read dir")
+            .count();
+        assert_eq!(before, after, "attach не создаёт вторую сессию");
+        drop(guard);
+    }
+
+    /// FIX-TZ §1.5.1: `finish()` финализирует сессию (`summary.md` + снятие
+    /// `current`) и возвращает путь; последующий `Drop` не перезаписывает
+    /// `summary.md` (без паник).
+    #[test]
+    fn session_guard_finish_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let guard = SessionGuard::start_agent_session(dir.path()).expect("start");
+        let id = guard.id().to_owned();
+        let summary = guard.finish().expect("finish").expect("путь к summary");
+        assert!(summary.is_file(), "summary.md существует");
+        assert!(!current_marker_path(dir.path()).exists(), "current снят");
+        // guard потреблён finish(); его Drop уже прошёл безопасно. Повторная
+        // финализация — тот же путь, без перезаписи.
+        let before = std::fs::metadata(&summary).expect("metadata before");
+        let again = finalize_session(dir.path(), &id).expect("finalize again");
+        assert_eq!(
+            again,
+            Some(summary.clone()),
+            "второй финализар возвращает тот же путь"
+        );
+        assert_eq!(
+            std::fs::metadata(&summary).expect("metadata after").len(),
+            before.len(),
+            "summary не перезаписан"
+        );
+    }
+
+    /// FIX-TZ §1.1.5: `start_session_replacing_active` финализирует предыдущую
+    /// активную сессию (у неё появляется `summary.md`) и создаёт новую;
+    /// `current` указывает на новую.
+    #[test]
+    fn start_session_replacing_active_finalizes_previous() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id_a = start_session(dir.path()).expect("start A");
+        let id_b = start_session_replacing_active(dir.path()).expect("start B");
+        assert_ne!(id_a, id_b, "создан новый id");
+        assert!(
+            sessions_dir(dir.path())
+                .join(&id_a)
+                .join(SUMMARY_FILE)
+                .is_file(),
+            "A финализирована (есть summary.md)"
+        );
+        assert_eq!(
+            active_session_id(dir.path()),
+            Some(id_b.clone()),
+            "current → B"
+        );
     }
 }

@@ -10,6 +10,16 @@
   (используется `cargo metadata --all-features` + синтез из манифеста/реестра).
 - `light add` теперь гарантирует, что добавленная feature достижима из `[features].default`;
   `light remove` очищает висячие ссылки на удалённые feature.
+- BUG-08: `light dev --detach` ждёт warm-up build и готовности приложения (DevTools handshake)
+  до печати JSON; новый флаг `--timeout <SEC>` (дефолт 120 с); на Windows дочерний процесс
+  не наследует пайпы stdout/stderr (нет hangs/потери выхода).
+- BUG-11: `--agent` сессия создаётся до spawn и финализируется по всем путям (guard Drop,
+  detach-провал, внешний kill через sidecar, `stop`, `devtools session stop`); сессия не
+  остаётся без `summary.md` и с маркером `current`. При `--detach --agent` предыдущая активная
+  сессия финализируется (`summary.md`) при замене.
+- BUG-13: `light dev --stop` работает по sidecar + lock, а не по порту; чужой листенер на 9229
+  больше не возвращает `ForeignPort` (exit 1) — теперь `NoInstance` (exit 0), чужой процесс не
+  убивается; защита от PID-reuse.
 
 ### Added
 
@@ -17,12 +27,20 @@
   `light build`/`light dev`; переменная окружения `LIGHT_NONINTERACTIVE`; TTY-промпт
   с тайм-аутом 30 сек; non-TTY без `--yes` → exit 1 со списком и подсказкой
   (без чтения stdin и сети).
+- `--timeout <SEC>` для `light dev --detach`: длительность ожидания warm-up build и готовности
+  приложения (диапазон 1..=3600, дефолт 120 с); не передаётся в cargo.
+- Расширены JSON `light dev --detach` (успех и провал): `log`/`log_path` (project-relative, `/`),
+  `app_pid`, `supervisor_pid`, `phase`, `build_status`, `app_ready`, `session_dir`.
 
 ### Changed
 
 - Non-TTY без `--yes`: раньше компоненты устанавливались автоматически, теперь — exit 1
   со списком и инструкцией `light add`.
   **Миграция:** добавьте `--yes` в CI/агентские скрипты для сохранения прежнего поведения.
+- `light dev --stop` больше не возвращает ошибку при чужом процессе на 9229 (exit 0 / `NoInstance`);
+  финализирует активную agent-сессию (`summary.md`).
+- `light dev --detach` при провале сборки/готовности теперь печатает `{"ok":false,…}` (exit 1)
+  с фактическим `build_status`/`phase` из sidecar-снимка.
 
 ## [0.24.0] - 2026-12-22
 
