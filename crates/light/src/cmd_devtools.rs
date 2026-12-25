@@ -243,15 +243,11 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                 println!("Session started: .light/agent-sessions/{id}");
             }
             SessionAction::Stop => {
-                let cur = light_fw_cli_core::session::active_session_id(&cwd)
-                    .ok_or_else(|| anyhow::anyhow!("no active session"))?;
-                let summary = light_fw_cli_core::session::stop_session(&cwd, &cur)?;
-                println!(
-                    "Session stopped. Summary: {:?}",
-                    summary.strip_prefix(&cwd)?
-                );
-                // ТЗ PHASE3-04: останавливаем и экземпляр `light dev` (lock +
-                // sidecar + порты 9228/9229) — best effort, как и сессия.
+                // ТЗ 0.25.0 S1.5 (BUG-11 + BUG-13): останавливаем экземпляр по
+                // sidecar (не возвращаем ForeignPort; чужой процесс на 9229 не
+                // трогаем), затем финализируем активную сессию (идемпотентно —
+                // `stop` мог уже финализировать сессию из sidecar).
+                let active_id = light_fw_cli_core::session::active_session_id(&cwd);
                 let outcome = light_fw_cli_core::dev::instance::stop(
                     &cwd,
                     light_fw_cli_core::dev::DEVTOOLS_PORT,
@@ -262,7 +258,7 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                         app_pid,
                     }) => {
                         println!(
-                            "light dev instance stopped: supervisor {}, app {}; ports 9228/9229 freed",
+                            "light dev instance stopped: supervisor {}, app {}",
                             supervisor_pid
                                 .map(|p| p.to_string())
                                 .unwrap_or_else(|| "-".to_owned()),
@@ -271,12 +267,31 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                                 .unwrap_or_else(|| "-".to_owned())
                         );
                     }
-                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {}
+                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {
+                        if active_id.is_none() {
+                            // Ни сессии, ни экземпляра: прежний контракт.
+                            return Err(anyhow::anyhow!("no active session"));
+                        }
+                    }
                     Err(e) => {
                         eprintln!(
                             "light devtools session stop: не удалось остановить instance: {e}"
                         );
                         return Ok(1);
+                    }
+                }
+                if let Some(id) = active_id {
+                    match light_fw_cli_core::session::finalize_session(&cwd, &id) {
+                        Ok(Some(summary)) => {
+                            println!(
+                                "Session stopped. Summary: {:?}",
+                                summary.strip_prefix(&cwd).unwrap_or(&summary)
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!(
+                            "light devtools session stop: не удалось финализировать сессию: {e}"
+                        ),
                     }
                 }
             }

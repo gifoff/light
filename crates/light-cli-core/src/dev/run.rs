@@ -75,6 +75,40 @@ pub fn run_with_instance(
     instance: &mut DevInstance,
 ) -> std::result::Result<i32, std::io::Error> {
     let cwd = std::env::current_dir()?;
+    // ТЗ 0.25.0 S1.5 (BUG-11): `--agent` — автоматически создаём (или
+    // привязываем при `--detach --agent`) session recorder ДО warm-up build и
+    // spawn приложения. Guard живёт до любого выхода (успех, ошибка сборки,
+    // ошибка spawn, тайм-аут handshake, падение/выход приложения, ошибка
+    // watcher) и финализирует сессию (summary.md).
+    let _agent_session = if args.agent {
+        // `--detach --agent`: родитель создал сессию и передал id через
+        // `LIGHT_DEV_AGENT_SESSION` — привязываемся, не создаём вторую.
+        let guard = match std::env::var("LIGHT_DEV_AGENT_SESSION") {
+            Ok(id) if !id.is_empty() => {
+                super::super::session::SessionGuard::attach_agent_session(&cwd, &id)
+            }
+            _ => super::super::session::SessionGuard::start_agent_session(&cwd),
+        };
+        match guard {
+            Ok(guard) => {
+                // Best effort: фиксируем session id в sidecar, чтобы при
+                // внешнем убийстве (`--stop`, eviction) сессию можно было
+                // финализировать по sidecar.
+                let _ = instance.set_session_id(Some(guard.id().to_owned()));
+                eprintln!(
+                    "light dev: agent session: .light/agent-sessions/{}",
+                    guard.id()
+                );
+                Some(guard)
+            }
+            Err(e) => {
+                eprintln!("light dev: не удалось создать agent-сессию: {e}");
+                return Ok(1);
+            }
+        }
+    } else {
+        None
+    };
     // Имя пакета: явное значение из CLI или автоопределение по cwd.
     let resolved = args
         .package

@@ -348,27 +348,27 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
 /// `light dev` в текущем проекте и выходит.
 ///
 /// Порядок:
-/// 1. активная agent-сессия → `stop_session` (summary.md), best effort;
-/// 2. [`light_fw_cli_core::dev::instance::stop`] (lock + sidecar + порт);
+/// 1. активная agent-сессия → `finalize_session` (summary.md), best effort;
+/// 2. [`light_fw_cli_core::dev::instance::stop`] (sidecar + lock; порт 9229
+///    не проверяется, чужие процессы не трогаются);
 /// 3. `NoInstance` → «нет запущенного экземпляра light dev», exit 0;
-/// 4. `Stopped` → «остановлен supervisor <pid>, app <pid>; порты 9228/9229
-///    свободны», exit 0;
+/// 4. `Stopped` → «остановлен supervisor <pid>, app <pid>», exit 0 (текст
+///    не утверждает, что порты свободны — они могут быть заняты чужим
+///    процессом);
 /// 5. `Err` → eprintln + exit 1.
 fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
-    // 1) Активная agent-сессия: останавливаем (best effort, summary.md).
-    if let Some(id) = light_fw_cli_core::session::active_session_id(project_root) {
-        match light_fw_cli_core::session::stop_session(project_root, &id) {
-            Ok(summary) => {
-                println!(
-                    "Session stopped. Summary: {:?}",
-                    summary.strip_prefix(project_root).unwrap_or(&summary)
-                );
-            }
-            Err(e) => eprintln!("light dev: не удалось остановить agent-сессию: {e}"),
-        }
+    // 1) Активная agent-сессия: финализируем (best effort, summary.md).
+    if let Some(id) = light_fw_cli_core::session::active_session_id(project_root)
+        && let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id)
+    {
+        println!(
+            "Session stopped. Summary: {:?}",
+            summary.strip_prefix(project_root).unwrap_or(&summary)
+        );
     }
 
-    // 2) Останавливаем экземпляр (sidecar + порт DevTools).
+    // 2) Останавливаем экземпляр (sidecar + lock; даже если порт 9229 занят
+    //    чужим процессом — не трогаем его).
     let outcome = match light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
         Ok(o) => o,
         Err(e) => {
@@ -388,7 +388,7 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
             app_pid,
         } => {
             println!(
-                "остановлен supervisor {}, app {}; порты 9228/9229 свободны",
+                "остановлен supervisor {}, app {}",
                 supervisor_pid
                     .map(|p| p.to_string())
                     .unwrap_or_else(|| "-".to_owned()),
@@ -445,6 +445,21 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         .append(true)
         .open(&log_path)?;
 
+    // ТЗ 0.25.0 S1.5 (BUG-11): `--agent` — родитель создаёт сессию ДО spawn
+    // и передаёт id дочернему через `LIGHT_DEV_AGENT_SESSION` (дочерний
+    // `attach_agent_session`, не создаёт вторую сессию). Без `--agent` —
+    // сессия не создаётся.
+    let session_id: Option<String> = if args.agent {
+        let id = light_fw_cli_core::session::start_session(project_root)?;
+        Some(id)
+    } else {
+        None
+    };
+    // Путь к сессии относительно корня проекта для JSON-ответа.
+    let session_dir: Option<String> = session_id
+        .as_ref()
+        .map(|id| format!(".light/agent-sessions/{id}"));
+
     // Аргументы дочернего: `dev` + все те же аргументы, кроме `--detach`.
     // `--detach` исключён из argv (иначе рекурсивный detach).
     let child_args = build_detached_child_args(args);
@@ -459,6 +474,10 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     // (не привязан к его жизненному циклу), на Windows и Unix.
     let mut cmd = Command::new(&self_path);
     cmd.args(&child_args);
+    // Передаём id сессии дочернему (`--detach --agent`).
+    if let Some(id) = &session_id {
+        cmd.env("LIGHT_DEV_AGENT_SESSION", id);
+    }
     cmd.stdout(Stdio::from(stdout_handle));
     cmd.stderr(Stdio::from(stderr_handle));
     // Не наследуем stdin (чтобы дочерний не блокировался на prompt):
@@ -563,8 +582,9 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             "phase": "failed",
             "build_status": build_status,
             "app_ready": false,
-            // ТЗ 0.25.0 S1.5: без `--agent` сессия не создаётся — `null`.
-            "session_dir": null,
+            // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу
+            // созданной сессии (относительно корня проекта).
+            "session_dir": session_dir.as_deref(),
             "log": log_path.display().to_string(),
             "log_path": log_path.display().to_string(),
             "error": failure.as_str(),
@@ -577,6 +597,11 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
         let last_20: Vec<&str> = text.lines().rev().take(20).collect();
         for line in last_20.iter().rev() {
             eprintln!("light dev: --detach: {line}");
+        }
+        // Финализируем сессию (best effort, идемпотентно): дочерний мог уже
+        // закрыть её через `SessionGuard::Drop` — либо был убит до Drop.
+        if let Some(id) = &session_id {
+            let _ = light_fw_cli_core::session::finalize_session(project_root, id);
         }
         // Уборка (ТЗ 4.4.5): не оставлять живой supervisor/приложение и sidecar
         // текущего дочернего экземпляра. `instance::stop` работает по sidecar
@@ -606,8 +631,9 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
                 "phase": info.phase,
                 "build_status": info.build_status,
                 "app_ready": true,
-                // ТЗ 0.25.0 S1.5: без `--agent` сессия не создаётся — `null`.
-                "session_dir": null,
+                // ТЗ 0.25.0 S1.5: `null` без `--agent`; иначе путь к каталогу
+                // созданной сессии (относительно корня проекта).
+                "session_dir": session_dir.as_deref(),
                 "log": log_path.display().to_string(),
                 "log_path": log_path.display().to_string(),
             });

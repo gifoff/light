@@ -328,6 +328,7 @@ mod tests {
             started_at: "2026-12-05T12:00:00Z".to_owned(),
             phase,
             build_status,
+            session_id: None,
         }
     }
 

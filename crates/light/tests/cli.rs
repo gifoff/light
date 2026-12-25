@@ -1369,6 +1369,18 @@ impl Drop for DevInstanceGuard {
     }
 }
 
+/// Поднимает чужой листенер на 9229 с retries (на случай TIME_WAIT после
+/// остановки предыдущего экземпляра).
+fn bind_9229() -> std::net::TcpListener {
+    for _ in 0..20 {
+        if let Ok(l) = std::net::TcpListener::bind("127.0.0.1:9229") {
+            return l;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    panic!("не удалось занять 127.0.0.1:9229");
+}
+
 /// ТЗ PHASE3-04: `light dev --stop` идемпотентен: второй вызов тоже exit 0
 /// и тот же текст (ничего не создаётся/не ломается при повторном вызове).
 #[test]
@@ -1520,6 +1532,240 @@ fn dev_detach_fails_on_build_error_and_reports_failure_json() {
     assert!(
         !dir.path().join(".light").join("dev-instance.json").exists(),
         "sidecar удалён после провала"
+    );
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-13): `light dev --stop` не трогает чужой листенер на
+/// 9229: выход 0, сообщение «нет запущенного экземпляра», листенер жив.
+#[test]
+fn dev_stop_ignores_foreign_listener_on_9229() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("dev-stop-foreign");
+    // Поднимаем чужой листенер на 9229 (sidecar в scratch-каталоге нет).
+    let listener = bind_9229();
+    let output = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("нет запущенного экземпляра light dev"),
+        "не найден текст в stdout: {stdout}"
+    );
+    // Листенер всё ещё слушает (connect проходит).
+    assert!(
+        std::net::TcpStream::connect("127.0.0.1:9229").is_ok(),
+        "чужой листенер должен продолжить слушать"
+    );
+    // Sidecar не создан.
+    assert!(
+        !scratch
+            .path()
+            .join(".light")
+            .join("dev-instance.json")
+            .exists(),
+        "sidecar не создан"
+    );
+    // Листенер удаляется в конце теста (drop).
+    let _ = listener;
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-11 + BUG-13 + BUG-08): `light dev --detach --agent`
+/// создаёт сессию, записывает действия, и `light dev --stop` её закрывает.
+#[test]
+fn dev_agent_detach_session_lifecycle_and_stop() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], true, "ok == true");
+    // session_dir — относительный путь `.light/agent-sessions/<id>`.
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    assert!(
+        session_dir.starts_with(".light/agent-sessions/"),
+        "session_dir: {session_dir}"
+    );
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        session_path.join("actions.jsonl").exists(),
+        "actions.jsonl существует"
+    );
+    // summary.md ещё нет.
+    assert!(
+        !session_path.join("summary.md").exists(),
+        "summary.md ещё нет"
+    );
+    // current указывает на <id>.
+    let id = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir");
+    let current = std::fs::read_to_string(
+        dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current"),
+    )
+    .expect("read current");
+    assert_eq!(current.trim(), id, "current == id");
+
+    // `light devtools tree` (логируется в actions.jsonl; dummy отвечает null).
+    let tree = light()
+        .arg("devtools")
+        .arg("tree")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools tree");
+    assert!(tree.status.success(), "devtools tree exit 0");
+    let actions =
+        std::fs::read_to_string(session_path.join("actions.jsonl")).expect("read actions");
+    assert!(
+        actions.contains("tree"),
+        "actions.jsonl содержит tree: {actions}"
+    );
+
+    // `light dev --stop` → exit 0, сессия закрыта, summary.md появился.
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    let summary = session_path.join("summary.md");
+    assert!(summary.exists(), "summary.md появился");
+    let summary_text = std::fs::read_to_string(&summary).expect("read summary");
+    assert!(summary_text.contains("Actions:"), "summary имеет Actions:");
+    assert!(
+        summary_text.contains("**Actions:** 1") || summary_text.contains("**Actions:** 2"),
+        "Actions >= 1: {summary_text}"
+    );
+    assert!(
+        !summary_text.contains("Started:** ?"),
+        "Started: {summary_text}"
+    );
+    assert!(
+        !summary_text.contains("Ended:** ?"),
+        "Ended: {summary_text}"
+    );
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+
+    // Вторая `light dev --stop` идемпотентна.
+    let stop2 = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(stop2.status.success(), "второй stop exit 0");
+
+    // Чужой листенер на 9229 после остановки: stop всё равно exit 0, листенер жив.
+    let listener = bind_9229();
+    let stop3 = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(stop3.status.success(), "stop с чужим листенером exit 0");
+    assert!(
+        std::net::TcpStream::connect("127.0.0.1:9229").is_ok(),
+        "чужой листенер жив"
+    );
+    let _ = listener;
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-11 на провале): `--detach --agent` создаёт сессию ДО
+/// spawn, и при провале сборки сессия всё равно закрывается (summary.md).
+#[test]
+fn dev_agent_detach_failure_still_finalizes_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-no-feature");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], false, "ok == false");
+    assert_eq!(json["app_ready"], false, "app_ready == false");
+    assert_eq!(json["build_status"], "failed", "build_status == failed");
+    // session_dir не null (родитель создал сессию до spawn).
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    assert!(!session_dir.is_empty(), "session_dir не пуст");
+    // Каталог сессии и summary.md существуют.
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        session_path.join("summary.md").exists(),
+        "summary.md существует"
+    );
+    // current не указывает на неё (удалён).
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
     );
     let _ = guard;
 }

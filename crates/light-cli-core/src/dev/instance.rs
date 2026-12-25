@@ -96,6 +96,7 @@ pub enum InstanceError {
 ///   "ready": true,
 ///   "phase": "ready",
 ///   "build_status": "succeeded",
+///   "session_id": "2026-12-05_12-00-00_a1b2c",
 ///   "workspace_root": "C:\\...",
 ///   "package_root": "C:\\...",
 ///   "binary": "C:\\...\\target\\hot-run\\app-....exe",
@@ -103,8 +104,8 @@ pub enum InstanceError {
 /// }
 /// ```
 ///
-/// Поля `phase` и `build_status` добавлены аддитивно и читаются старыми
-/// версиями с `#[serde(default)]` (не сериализуются, если `None`).
+/// Поля `phase`, `build_status` и `session_id` добавлены аддитивно и читаются
+/// старыми версиями с `#[serde(default)]` (не сериализуются, если `None`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Sidecar {
     /// Схемная версия.
@@ -125,6 +126,9 @@ pub struct Sidecar {
     /// Статус сборки (см. [`crate::dev::lifecycle::BuildStatus`]).
     #[serde(default)]
     pub build_status: BuildStatus,
+    /// ID agent-сессии (`--agent`; `None`, если сессия нет).
+    #[serde(default)]
+    pub session_id: Option<String>,
     /// Корень воркспейса.
     pub workspace_root: Option<PathBuf>,
     /// Корень пакета.
@@ -194,6 +198,11 @@ impl DevInstance {
                             .unwrap_or_else(|| "-".to_owned())
                     );
                     stop_light_on_port(devtools_port, sc.app_pid)?;
+                    // ТЗ 0.25.0 S1.5 (BUG-11): финализируем сессию вытесненного
+                    // экземпляра (best effort, summary.md) до нового sidecar.
+                    if let Some(session_id) = &sc.session_id {
+                        let _ = super::super::session::finalize_session(project_root, session_id);
+                    }
                 } else {
                     // Sidecar нет — останавливаем по порту (может быть
                     // чужой процесс или осиротевший экземпляр).
@@ -231,10 +240,19 @@ impl DevInstance {
                 });
             }
             // Это Light — останавливаем.
-            let app_pid = read_sidecar(&sidecar_path)
+            let sidecar = read_sidecar(&sidecar_path);
+            let app_pid = sidecar
+                .as_ref()
                 .and_then(|sc| sc.app_pid)
                 .or_else(|| pid_on_port(devtools_port));
             stop_light_on_port(devtools_port, app_pid)?;
+            // ТЗ 0.25.0 S1.5 (BUG-11): финализируем сессию останавливаемого
+            // экземпляра (best effort, summary.md).
+            if let Some(sc) = &sidecar
+                && let Some(session_id) = &sc.session_id
+            {
+                let _ = super::super::session::finalize_session(project_root, session_id);
+            }
         }
 
         // 4) Пишем sidecar.
@@ -247,6 +265,7 @@ impl DevInstance {
             ready: false,
             phase: DevPhase::Starting,
             build_status: BuildStatus::Pending,
+            session_id: None,
             workspace_root: super::watch::resolve_workspace_root(project_root),
             package_root: Some(project_root.to_path_buf()),
             binary: None,
@@ -306,6 +325,15 @@ impl DevInstance {
         self.persist()
     }
 
+    /// Записывает ID agent-сессии в sidecar (`--agent`, best effort).
+    ///
+    /// Нужна для остановки по sidecar (`stop`, eviction): сессия финализируется
+    /// даже если `SessionGuard` не успел выполнить `Drop`.
+    pub fn set_session_id(&mut self, session_id: Option<String>) -> std::io::Result<()> {
+        self.state.session_id = session_id;
+        self.persist()
+    }
+
     /// PID супервизора (этого процесса).
     pub fn supervisor_pid(&self) -> u32 {
         self.state.supervisor_pid
@@ -333,8 +361,16 @@ impl Drop for DevInstance {
 /// Останавливает запущенный экземпляр `light dev` в `project_root` и возвращает
 /// [`StopOutcome`].
 ///
-/// Если экземпляра нет (нет sidecar и порт свободен) — [`StopOutcome::NoInstance`].
-/// Если порт занят чужим процессом — [`InstanceError::ForeignPort`].
+/// Если экземпляра нет (нет sidecar, порт свободен **или занят чужим
+/// процессом**) — [`StopOutcome::NoInstance`]: чужой процесс не трогаем и не
+/// возвращаем [`InstanceError::ForeignPort`] — `stop` успешен (exit 0), даже
+/// если порт после остановки занят.
+///
+/// Единственная ошибка кроме I/O: [`InstanceError::Timeout`] (lock не
+/// освобождён за отведённое время после убийства супервизора).
+///
+/// ТЗ 0.25.0 S1.5 (BUG-13): остановка идёт по sidecar + lock, не по порту;
+/// session из sidecar финализируется best-effort (`summary.md`).
 pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, InstanceError> {
     let light_dir = project_root.join(".light");
     let lock_path = light_dir.join("dev.lock");
@@ -345,18 +381,10 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
 
     // 2) Нет sidecar: решение по порту.
     if sidecar.is_none() {
-        if !is_port_open(devtools_port) {
+        if !is_port_open(devtools_port) || !ping(devtools_port) {
+            // Порт свободен либо занят чужим процессом (не отвечает как
+            // Light): не трогаем, экземпляра нет.
             return Ok(StopOutcome::NoInstance);
-        }
-        if !ping(devtools_port) {
-            eprintln!(
-                "light dev: порт {devtools_port} занят не-Light процессом (pid {:?}) — остановите его вручную",
-                pid_on_port(devtools_port)
-            );
-            return Err(InstanceError::ForeignPort {
-                port: devtools_port,
-                pid: pid_on_port(devtools_port),
-            });
         }
         // Light на порту без sidecar (осиротевший экземпляр) — останавливаем по порту.
         let pid = pid_on_port(devtools_port);
@@ -381,6 +409,7 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
     let sidecar = sidecar.unwrap();
     let supervisor_pid = sidecar.supervisor_pid;
     let app_pid = sidecar.app_pid;
+    let session_id = sidecar.session_id.clone();
 
     // 3) Sidecar есть. Пытаемся занять lock: если супервизор жив, он его держит.
     let lock_file = OpenOptions::new()
@@ -397,9 +426,19 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
     };
 
     if !locked {
-        // Супервизор держит lock — убиваем его (tree; на Windows унесёт и app).
+        // Супервизор держит lock. Сначала мягко останавливаем приложение
+        // (SHUTDOWN) — только если порт отвечает как Light; чужой порт не
+        // трогаем. Затем убиваем дерево супервизора.
+        if is_port_open(devtools_port) && ping(devtools_port) {
+            let _ = send_shutdown(devtools_port);
+        }
         if supervisor_pid > 0 && supervisor_pid != std::process::id() {
             let _ = kill_pid(supervisor_pid, true);
+            // На Unix tree-kill не реализован — убиваем app дополнительно.
+            #[cfg(unix)]
+            if let Some(p) = app_pid {
+                let _ = kill_pid(p, false);
+            }
         }
         if !wait_lock(&lock_file, LOCK_WAIT) {
             // Всё ещё занят — убиваем app напрямую.
@@ -413,39 +452,27 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
                 });
             }
         }
-    }
-
-    // 4) Lock свободен. Убеждаемся, что app остановлен и порт свободен.
-    if is_port_open(devtools_port) {
-        if ping(devtools_port) {
-            send_shutdown(devtools_port);
-            if !wait_port_free(devtools_port, PORT_CLOSE_WAIT) {
-                let pid = app_pid.or_else(|| pid_on_port(devtools_port));
-                if let Some(p) = pid {
-                    let _ = kill_pid(p, false);
-                }
-                if !wait_port_free(devtools_port, PORT_CLOSE_WAIT_AFTER_KILL) {
-                    return Err(InstanceError::Timeout {
-                        resource: "port 9229",
-                        timeout: PORT_CLOSE_WAIT_AFTER_KILL,
-                    });
-                }
-            }
-        } else {
-            // Чужой процесс занял порт в процессе остановки.
-            eprintln!(
-                "light dev: порт {devtools_port} занят не-Light процессом (pid {:?}) — остановите его вручную",
-                pid_on_port(devtools_port)
-            );
-            return Err(InstanceError::ForeignPort {
-                port: devtools_port,
-                pid: pid_on_port(devtools_port),
-            });
+    } else {
+        // Lock свободен: протухший sidecar. Не убиваем `supervisor_pid` — PID
+        // мог быть переиспользован. Приложение останавливаем best-effort:
+        // SHUTDOWN, если отвечает как Light, иначе kill app_pid (ошибку
+        // «процесса нет» игнорируем).
+        if is_port_open(devtools_port) && ping(devtools_port) {
+            let _ = send_shutdown(devtools_port);
+        } else if let Some(p) = app_pid {
+            let _ = kill_pid(p, false);
         }
     }
 
-    // 5) Удаляем sidecar.
+    // 4) Удаляем sidecar, отпускаем lock.
     let _ = std::fs::remove_file(&sidecar_path);
+    let _ = lock_file.unlock();
+
+    // 5) Best-effort финализация session из sidecar (summary.md, снятие
+    //    current). Идемпотентно: повторный вызов не портит summary.
+    if let Some(id) = session_id {
+        let _ = super::super::session::finalize_session(project_root, &id);
+    }
 
     Ok(StopOutcome::Stopped {
         supervisor_pid: Some(supervisor_pid),
@@ -802,6 +829,7 @@ mod tests {
             ready: true,
             phase: DevPhase::Ready,
             build_status: BuildStatus::Succeeded,
+            session_id: Some("2026-12-05_12-00-00_a1b2c".to_owned()),
             workspace_root: Some(PathBuf::from("/ws")),
             package_root: Some(PathBuf::from("/pkg")),
             binary: Some(PathBuf::from("/target/hot-run/app.exe")),
@@ -972,6 +1000,138 @@ mod tests {
         assert!(
             matches!(outcome, StopOutcome::NoInstance),
             "ожидался NoInstance, получили {outcome:?}"
+        );
+    }
+
+    /// `stop` с чужим листенером на порту (без sidecar) → `NoInstance`,
+    /// листенер не трогается (BUG-13).
+    #[test]
+    fn stop_ignores_foreign_listener() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        // Чужой процесс не отвечает PONG — держим коннектор в фоне.
+        let handle = std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                let _ = stream;
+            }
+        });
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(outcome, StopOutcome::NoInstance),
+            "ожидался NoInstance, получили {outcome:?}"
+        );
+        // Листенер жив.
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+            "чужой листенер должен продолжить слушать"
+        );
+        drop(handle);
+    }
+
+    /// `stop` с протухшим sidecar (lock свободен, мёртвые PID): не убивает
+    /// `supervisor_pid` (PID может быть переиспользован), удаляет sidecar,
+    /// возвращает `Stopped`.
+    #[test]
+    fn stop_stale_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависит от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            // `app_pid: None` — чтобы тест не пытался убить чужой процесс
+            // (PID 5454 мог быть переиспользован); kill app_pid по sidecar —
+            // E2E-покрытие.
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(
+                outcome,
+                StopOutcome::Stopped {
+                    supervisor_pid: Some(4242),
+                    app_pid: None
+                }
+            ),
+            "ожидался Stopped, получили {outcome:?}"
+        );
+        assert!(
+            !dir.path().join(".light").join("dev-instance.json").exists(),
+            "sidecar удалён"
+        );
+    }
+
+    /// `stop` финализирует session из sidecar (`session_id`): `summary.md`
+    /// появляется, маркер `current` снимается (BUG-11).
+    #[test]
+    fn stop_finalizes_session_from_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session_id = crate::session::start_session(dir.path()).expect("start session");
+        // Свободный порт (TcpListener → drop) — чтобы тест не зависит от 9229.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            app_pid: None,
+            devtools_port: port,
+            web_port: None,
+            ready: false,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: Some(session_id.clone()),
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        let outcome = stop(dir.path(), port).expect("stop");
+        assert!(
+            matches!(outcome, StopOutcome::Stopped { .. }),
+            "ожидался Stopped, получили {outcome:?}"
+        );
+        let session_dir = dir
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join(&session_id);
+        assert!(
+            session_dir.join("summary.md").is_file(),
+            "summary.md сгенерирован"
+        );
+        assert!(
+            !dir.path()
+                .join(".light")
+                .join("agent-sessions")
+                .join("current")
+                .exists(),
+            "current снят"
         );
     }
 
