@@ -414,13 +414,13 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
 
     // 3) Best-effort финализуем активную сессию (идемпотентно: `stop` уже мог
     //    финализировать sidecar-сессию) и печатаем путь к summary.md.
-    if let Some(id) = active_id {
-        if let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id) {
-            println!(
-                "Session stopped. Summary: {}",
-                relative_summary_path(&summary, project_root)
-            );
-        }
+    if let Some(id) = active_id
+        && let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id)
+    {
+        println!(
+            "Session stopped. Summary: {}",
+            relative_summary_path(&summary, project_root)
+        );
     }
 
     // 4) / 5) / 6)
@@ -556,7 +556,7 @@ fn select_failure_snapshot<'a>(
     fresh
         .as_ref()
         .filter(|sc| sc.supervisor_pid == child_pid)
-        .or_else(|| last.as_ref())
+        .or(last.as_ref())
 }
 
 /// Выводит хвост лога (последние 20 строк) в stderr.
@@ -584,18 +584,21 @@ fn print_log_tail(log_path: &Path) {
 fn cleanup_and_emit_failure(
     mut child: std::process::Child,
     child_reaped: bool,
-    child_pid: u32,
     project_root: &Path,
-    sidecar_path: &Path,
     session_id: &Option<String>,
-    session_dir: &Option<String>,
     log_path: &Path,
     last_snapshot: Option<Sidecar>,
     failure: DetachFailure,
 ) {
+    let child_pid = child.id();
+    let sidecar_path = project_root.join(".light").join("dev-instance.json");
+    let session_dir: Option<String> = session_id
+        .as_ref()
+        .map(|id| format!(".light/agent-sessions/{id}"));
+
     // Снимок sidecar (свежий): решает, чьё это sidecar и можно ли его
     // остановить.
-    let sidecar = std::fs::read_to_string(sidecar_path)
+    let sidecar = std::fs::read_to_string(&sidecar_path)
         .ok()
         .and_then(|text| serde_json::from_str::<Sidecar>(&text).ok());
 
@@ -605,10 +608,9 @@ fn cleanup_and_emit_failure(
         Some(sc) => sc.supervisor_pid == child_pid,
         None => true,
     };
-    if stop_ours {
-        if let Err(e) = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT) {
-            eprintln!("light dev: --detach: не удалось остановить дочерний экземпляр: {e}");
-        }
+    if stop_ours && let Err(e) = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT)
+    {
+        eprintln!("light dev: --detach: не удалось остановить дочерний экземпляр: {e}");
     }
 
     // 2) Дожидаемся выхода ребёнка (до ~2 с), затем добиваем и собираем.
@@ -633,22 +635,21 @@ fn cleanup_and_emit_failure(
     if let Some(id) = session_id {
         ids.push(id.clone());
     }
-    if let Some(sc) = &sidecar {
-        if let Some(id) = &sc.session_id {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
+    if let Some(sc) = &sidecar
+        && let Some(id) = &sc.session_id
+        && !ids.contains(id)
+    {
+        ids.push(id.clone());
     }
     for id in &ids {
         let _ = light_fw_cli_core::session::finalize_session(project_root, id);
     }
 
     // 4) Убираем sidecar текущего ребёнка (best effort); чужой не трогаем.
-    if let Some(sc) = &sidecar {
-        if sc.supervisor_pid == child_pid {
-            let _ = std::fs::remove_file(sidecar_path);
-        }
+    if let Some(sc) = &sidecar
+        && sc.supervisor_pid == child_pid
+    {
+        let _ = std::fs::remove_file(&sidecar_path);
     }
 
     // 5) Печатаем JSON провала и хвост лога. Снимок — свежий sidecar (прочитан
@@ -918,11 +919,8 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             cleanup_and_emit_failure(
                 child,
                 child_reaped,
-                pid,
                 project_root,
-                &sidecar_path,
                 &session_id,
-                &session_dir,
                 &log_path,
                 tracker.last().cloned(),
                 failure,
@@ -935,11 +933,8 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             cleanup_and_emit_failure(
                 child,
                 child_reaped,
-                pid,
                 project_root,
-                &sidecar_path,
                 &session_id,
-                &session_dir,
                 &log_path,
                 tracker.last().cloned(),
                 DetachFailure::Timeout,

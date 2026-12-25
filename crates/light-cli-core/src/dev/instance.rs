@@ -234,10 +234,10 @@ impl DevInstance {
                 // прочитанного на шаге 2 (старый экземпляр мог удалить его
                 // сам при своём остановке). При Timeout выше мы возвращаемся
                 // раньше — сессию живого экземпляра не финализируем.
-                if let Some(sc) = &sidecar {
-                    if let Some(session_id) = &sc.session_id {
-                        let _ = super::super::session::finalize_session(project_root, session_id);
-                    }
+                if let Some(sc) = &sidecar
+                    && let Some(session_id) = &sc.session_id
+                {
+                    let _ = super::super::session::finalize_session(project_root, session_id);
                 }
             }
             Err(e) => return Err(InstanceError::from(std::io::Error::from(e))),
@@ -269,10 +269,10 @@ impl DevInstance {
         // успел очиститься — best-effort финалируем его сессию до перезаписи
         // sidecar. Идемпотентно: для живого экземпляра сессия уже
         // финализована (занятый lock / порт-ветка).
-        if let Some(sc) = read_sidecar(&sidecar_path) {
-            if let Some(session_id) = &sc.session_id {
-                let _ = super::super::session::finalize_session(project_root, session_id);
-            }
+        if let Some(sc) = read_sidecar(&sidecar_path)
+            && let Some(session_id) = &sc.session_id
+        {
+            let _ = super::super::session::finalize_session(project_root, session_id);
         }
 
         // 4) Пишем sidecar.

@@ -267,10 +267,10 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                 if let Some(id) = active_id.clone() {
                     ids.push(id);
                 }
-                if let Some(id) = sidecar_id.clone() {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
+                if let Some(id) = sidecar_id.clone()
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
                 }
                 for id in &ids {
                     match light_fw_cli_core::session::finalize_session(&cwd, id) {
