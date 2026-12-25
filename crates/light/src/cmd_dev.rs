@@ -1522,4 +1522,30 @@ mod tests {
             started.elapsed().as_secs()
         );
     }
+
+    /// FIX-TZ §1.1.1: `remove_own_sidecar` — удаляет sidecar, если он принадлежит
+    /// нашему ребёнку (`supervisor_pid == child_pid`); чужой не трогает; при
+    /// отсутствии файла — без ошибок.
+    #[test]
+    fn remove_own_sidecar_removes_own_not_foreign() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sidecar_path = dir.path().join("dev-instance.json");
+
+        // Свой sidecar (supervisor_pid == child_pid) — удаляется.
+        let own = test_sidecar(1234, DevPhase::Failed, BuildStatus::Failed, None, None);
+        std::fs::write(&sidecar_path, serde_json::to_string(&own).expect("ser")).expect("write");
+        remove_own_sidecar(&sidecar_path, 1234);
+        assert!(!sidecar_path.exists(), "свой sidecar удалён");
+
+        // Чужой sidecar (supervisor_pid != child_pid) — не трогаем.
+        let foreign = test_sidecar(9999, DevPhase::Ready, BuildStatus::Succeeded, Some(1), None);
+        std::fs::write(&sidecar_path, serde_json::to_string(&foreign).expect("ser")).expect("write");
+        remove_own_sidecar(&sidecar_path, 1234);
+        assert!(sidecar_path.exists(), "чужой sidecar не удалён");
+
+        // Файла нет — без ошибок (вручную удаляем чужой, затем вызов).
+        std::fs::remove_file(&sidecar_path).expect("remove");
+        remove_own_sidecar(&sidecar_path, 1234);
+        assert!(!sidecar_path.exists(), "отсутствие sidecar не ошибка");
+    }
 }
