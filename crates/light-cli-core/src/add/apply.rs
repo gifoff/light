@@ -104,6 +104,9 @@ fn do_add(
     for req in &plan.requires {
         edit::add_dep_to_feature(&mut doc, &plan.feature, &req.name)?;
     }
+    // Variant A: гарантируем, что фича достижима из `default` — иначе компонент
+    // окажется в «мёртвой» фиче, которую никто не включает.
+    edit::ensure_feature_reachable_from_default(&mut doc, &plan.feature)?;
     std::fs::write(&cargo_path, doc.to_string())?;
 
     // Этап 2 Plugin API: если `--force` «вытеснил» прежних владельцев общих

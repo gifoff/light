@@ -282,6 +282,70 @@ mod tests {
         assert!(!args.preserve_state);
     }
 
+    /// `--timeout <secs>` вынимается из аргументов (не попадает в cargo).
+    #[test]
+    fn parse_timeout_flag() {
+        let args = parse_dev_command(&["my-app".into(), "--timeout".into(), "60".into()]);
+        assert_eq!(args.timeout, Some(Duration::from_secs(60)));
+        assert_eq!(args.package.as_deref(), Some("my-app"));
+        assert!(args.extra_cargo_args.is_empty(), "--timeout не в cargo");
+    }
+
+    /// Форма `--timeout=<secs>`.
+    #[test]
+    fn parse_timeout_equals_form() {
+        let args = parse_dev_command(&["--timeout=30".into()]);
+        assert_eq!(args.timeout, Some(Duration::from_secs(30)));
+        assert!(
+            args.extra_cargo_args.is_empty(),
+            "--timeout=<secs> не в cargo"
+        );
+    }
+
+    /// Нечисловое значение `--timeout` игнорируется (дефолт), без паники.
+    #[test]
+    fn parse_timeout_invalid_ignored() {
+        let args = parse_dev_command(&["--timeout".into(), "abc".into()]);
+        assert!(args.timeout.is_none());
+        assert!(args.extra_cargo_args.is_empty());
+    }
+
+    /// Нулевое значение `--timeout` игнорируется (дефолт), без паники.
+    #[test]
+    fn parse_timeout_zero_ignored() {
+        let args = parse_dev_command(&["--timeout".into(), "0".into()]);
+        assert!(args.timeout.is_none());
+    }
+
+    /// `--timeout` и его значение не попадают в cargo-аргументы.
+    #[test]
+    fn parse_timeout_not_in_cargo_args() {
+        let args = parse_dev_command(&[
+            "my-app".into(),
+            "--timeout".into(),
+            "90".into(),
+            "--release".into(),
+        ]);
+        assert_eq!(args.timeout, Some(Duration::from_secs(90)));
+        assert_eq!(args.extra_cargo_args, vec!["--release".to_owned()]);
+    }
+
+    /// По умолчанию timeout = None.
+    #[test]
+    fn parse_timeout_default_none() {
+        let args = parse_dev_command(&[]);
+        assert!(args.timeout.is_none());
+    }
+
+    /// `DEFAULT_READY_TIMEOUT` равен 120 секунд.
+    #[test]
+    fn default_ready_timeout_is_120s() {
+        assert_eq!(
+            crate::dev::args::DEFAULT_READY_TIMEOUT,
+            Duration::from_secs(120)
+        );
+    }
+
     /// `.html` → `ChangeKind::Html`.
     #[test]
     fn classify_html_file() {

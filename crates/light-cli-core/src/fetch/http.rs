@@ -1,5 +1,5 @@
 use super::types::CrateSearchResult;
-use crate::error::Result;
+use crate::error::{Error, Result};
 /// Быстрая проверка доступности crates.io (HEAD-запрос с таймаутом 5 с).
 pub fn ping_crates_io() -> bool {
     use std::time::Duration;
@@ -329,26 +329,53 @@ pub fn fetch_owners(
     }
 }
 
-/// Скачивает `.crate`-архив: `GET <download_url>/<name>/<version>/download`.
+/// Получает sha256 checksum `.crate` из API версии:
+/// `GET {url}/api/v1/crates/{name}/{version}` → `version.checksum`.
+///
+/// Возвращает нормализованный (нижний регистр) checksum. При 404 —
+/// [`Error::ComponentNotFound`]; при ошибке сети/отсутствии/битом
+/// checksum — понятная ошибка; непроверенный архив не скачивается.
+#[cfg(feature = "network")]
+pub fn fetch_crate_checksum(
+    name: &str,
+    version: &str,
+    config: &crate::registry_config::RegistryConfig,
+) -> Result<String> {
+    use std::time::Duration;
+
+    let base = config.url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/crates/{name}/{version}");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let response = client
+        .get(&url)
+        .header("User-Agent", "light-fw-cli (crate checksum)")
+        .send()?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(Error::ComponentNotFound(format!("{name} v{version}")));
+    }
+    let response = response.error_for_status()?;
+    let body = response.text()?;
+    super::download::parse_version_checksum(&body)
+}
+
+/// Скачивает `.crate`-архив:
+/// 1. получает sha256 из API версии (`GET {url}/api/v1/crates/{name}/{version}`);
+/// 2. строит URL через [`RegistryConfig::download_url_for`]
+///    (crates.io static layout: `<download_url>/crates/<name>/<name>-<version>.crate`);
+/// 3. скачивает через [`Downloader`] (3 попытки, задержка 500 мс) и проверяет sha256.
 #[cfg(feature = "network")]
 pub fn fetch_crate_archive(
     name: &str,
     version: &str,
     config: &crate::registry_config::RegistryConfig,
 ) -> Result<Vec<u8>> {
-    use std::time::Duration;
-
-    let base = config.download_url.trim_end_matches('/');
-    let url = format!("{base}/{name}/{version}/download");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let response = client
-        .get(&url)
-        .header("User-Agent", "light-fw-cli (crate download)")
-        .send()?
-        .error_for_status()?;
-    Ok(response.bytes()?.to_vec())
+    let checksum = fetch_crate_checksum(name, version, config)?;
+    let url = config.download_url_for(name, version);
+    let transport = super::download::ReqwestTransport::new()?;
+    let downloader = super::download::Downloader::default_with(transport);
+    downloader.download(&url, Some(&checksum))
 }
 
 #[cfg(test)]

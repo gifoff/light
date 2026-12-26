@@ -188,6 +188,68 @@ elements = ["checkbox", "radio", "select", "option"]
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// BUG-10 (регрессия): опциональная **реестровая** зависимость
+    /// (`version = "0.23.0", optional = true`) не видна в `cargo metadata`
+    /// без `--all-features`, поэтому `load_installed` возвращала пустой список
+    /// и `light check`/`light dev` объявляли `<checkbox>` «не установлен».
+    ///
+    /// Фикстура — изолированный workspace с пустым `src` и опциональной
+    /// реестровой зависимостью; реальный `cargo metadata` (не mock).
+    /// Старый код (без `--all-features`) не видит компонент → падает;
+    /// новый (с `--all-features` + синтез) видит → проходит.
+    #[test]
+    fn load_installed_sees_optional_registry_dependency() {
+        use crate::check::build_check_report;
+
+        let dir = std::env::temp_dir().join("light-fw-cli-meta-optional-reg");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app/src")).unwrap();
+        std::fs::create_dir_all(dir.join("app/templates")).unwrap();
+        std::fs::write(
+            dir.join("app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\n\
+             light-fw-element-form = { version = \"0.23.0\", optional = true }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("app/src/lib.rs"), "").unwrap();
+        std::fs::write(
+            dir.join("app/templates/index.html"),
+            "<div>\n  <checkbox required />\n</div>\n",
+        )
+        .unwrap();
+
+        // load_installed должен видеть опциональную реестровую зависимость.
+        let installed = load_installed(&dir.join("app")).expect("load_installed");
+        let names: Vec<&str> = installed.iter().map(|m| m.crate_name.as_str()).collect();
+        assert!(
+            names.contains(&"light-fw-element-form"),
+            "опциональная реестровая зависимость не видна (BUG-10): {:?}",
+            names
+        );
+
+        // build_check_report должен считать компонент установленным, а не
+        // «доступным», и не считать `checkbox` неизвестным.
+        let report = build_check_report(&dir.join("app")).expect("build_check_report");
+        let installed_names: Vec<&str> = report
+            .installed
+            .iter()
+            .map(|c| c.crate_name.as_str())
+            .collect();
+        assert!(
+            installed_names.contains(&"light-fw-element-form"),
+            "build_check_report не видит установленный компонент: {:?}",
+            installed_names
+        );
+        let available_tags: Vec<&str> = report.available.iter().map(|a| a.tag.as_str()).collect();
+        assert!(
+            !available_tags.contains(&"checkbox"),
+            "`checkbox` не должен быть в available: {:?}",
+            available_tags
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn validate_ok_for_compatible_component() {
         let valid_manifest = valid_manifest();

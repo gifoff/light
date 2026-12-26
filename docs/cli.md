@@ -18,7 +18,10 @@ cargo install light
 
 Создаёт новый проект Light (`ИМЯ` — имя проекта и крейта). Флаг `--with`
 подключает компоненты (форм, валидации), `--template` — готовый showcase-шаблон,
-`--minimal` — только `Cargo.toml` и `src/main.rs`. **`--headless` (0.21.0)** —
+`--minimal` — не создаёт `.gitignore` и `light.lock`; остальной скелет создаётся
+как обычно (`Cargo.toml`, `src/main.rs`, `.cargo/config.toml`, `light.config.json`,
+`AGENTS.md`, `templates/…`; для `--headless` — свой набор без GUI-файлов).
+**`--headless` (0.21.0)** —
 порождает проект без GUI: зависимость только `light-fw-core = { version = "0.24", default-features = false }`
 (без winit, без окна), `main.rs` содержит пример с `Property` + `watch` (реактивный
 счётчик, подписчик печатает новое значение). Для чистой реактивной логики.
@@ -39,30 +42,46 @@ light init my-headless --headless            # headless-проект (без GUI
 `dashboard`, `devtools-demo`, `multi-window`, `async-counter` лежат в `examples/`
 (запуск — через `light dev` или `cargo run -p example-…`).
 
-### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--no-auto-install] [--no-web] [--web-port <ПОРТ>] [EXTRA...]`
+### `light dev [ПАКЕТ] [--agent] [--detach] [--stop] [--verbose] [--clean] [--preserve-state] [--yes] [--no] [--no-web] [--web-port <ПОРТ>] [--timeout <SEC>] [EXTRA...]`
 
 Запускает приложение с горячей перезагрузкой (HTML/CSS/PNG + `.rs`) и сохранением
 состояния через DevTools. Перед запуском автоматически проверяет наличие
 недостающих компонентов.
 
-- `--agent` — создаёт сессию для автономного тестирования UI через `light devtools`;
+- `--agent` — создаёт сессию `.light/agent-sessions/<id>/` для автономного
+  тестирования UI через `light devtools` (`actions.jsonl`, `current`);
+  `summary.md` пишется при выходе приложения, `light dev --stop`,
+  `light devtools session stop`, внешнем kill или вытеснении новым `light dev`.
+  При `--detach --agent` сессию создаёт родитель (`session_dir` в JSON), а
+  дочерний процесс привязывается к ней;
 - `--detach` — **фоновый запуск** (0.21.0; с 0.22.0 — с подтверждением готовности):
-  спавнит процесс, ждёт, пока тот займёт порты и запишет sidecar (до 45 с), и печатает
-  JSON `{ok, pid, devtools_port, web_port, log}` с **фактическими** портами
-  (`web_port: null` при `--no-web`). Если запуск не удался — `{"ok":false,…}`,
-  последние строки лога и код 1. Лог: `.light/agent-sessions/dev-detach.log`.
+  спавнит процесс, ждёт warm-up build и готовности приложения (handshake DevTools
+  `PING`→`PONG`, до **120 с** по умолчанию, настраивается через `--timeout <SEC>`), и печатает
+  JSON `{ok, pid, devtools_port, web_port, log, log_path, app_pid, supervisor_pid, phase, build_status, app_ready, session_dir}`
+  с **фактическими** портами (`web_port: null` при `--no-web`, `session_dir: null`
+  без `--agent`). Если запуск не удался — `{"ok":false,…}` (с фактическим
+  `build_status`/`phase` из sidecar-снимка; `failed`/`failed` при отсутствии снимка;
+  `error`: `build_failed`/`app_failed`/`timeout`/`child_exited`), последние строки
+  лога и код 1. Лог: `.light/agent-sessions/dev-detach.log`.
   Остановка: `light dev --stop` (также `light devtools session stop` или
   `taskkill /PID <pid>` (Windows) / `kill -9 <pid>` (Linux/macOS));
 - `--verbose` — подробные логи (debounce, hash-dedup, notify events);
 - `--clean` — полный сброс кэша dev-сборки перед стартом;
 - `--preserve-state` — сохранять `state.json` между всеми запусками;
-- `--no-auto-install` — не устанавливать недостающие компоненты автоматически;
+- `--yes` — устанавливать недостающие компоненты автоматически, не спрашивая;
+- `--no` (алиас `--no-auto-install`) — не устанавливать недостающие компоненты
+  автоматически: показать список и инструкции `light add`;
 - `--no-web` — отключить Web UI DevTools (не запускать HTTP-сервер);
 - `--web-port <ПОРТ>` — порт Web UI DevTools (по умолчанию 9228); включает Web UI,
   даже если `dev.devtools.web.enabled=false`. Порт фиксированный, фолбэка нет:
   если занят — код 1 (обход: `--no-web` или другой порт);
+- `--timeout <SEC>` — сколько секунд ждать готовности при `--detach`
+  (warm-up build + handshake DevTools); диапазон 1..=3600; по умолчанию 120;
+  не передаётся в cargo; при `--detach` форвардится дочернему `light dev`;
 - `--stop` — остановить запущенный экземпляр `light dev` в текущем проекте
-  (supervisor + приложение), освободить порты 9228/9229 и выйти. Идемпотентен:
+  (supervisor + приложение) по sidecar + lock и выйти. Не затрагивает чужие
+  процессы на порту 9229 (не считает их ошибкой). Финализирует активную
+  agent-сессию (пишет `summary.md`, относительный путь с `/`). Идемпотентен:
   если ничего не запущено — «нет запущенного экземпляра light dev», код 0;
 - дополнительные аргументы (включая `--release`, `--`) передаются в `cargo run` как есть.
 
@@ -72,7 +91,9 @@ light init my-headless --headless            # headless-проект (без GUI
 действует и для экземпляра из другого проекта. Порты фиксированы: DevTools
 `127.0.0.1:9229`, Web UI `127.0.0.1:9228`. Если порт занят не-Light процессом —
 код 1 с PID и подсказкой (чужой процесс CLI не убивает). Если приложение не
-смогло занять DevTools-порт — код 2.
+смогло занять DevTools-порт — код 2. Примечание: `light dev --stop` чужие процессы
+на порту 9229 не убивает и не вызывает ошибку — в этом случае возвращает «нет
+запущенного экземпляра light dev» (код 0).
 
 ```bash
 light dev              # hot-reload
@@ -87,14 +108,14 @@ light dev --stop       # остановить запущенный экземп�
 Пример вывода `--detach`:
 
 ```json
-{"ok":true,"pid":12345,"devtools_port":9229,"web_port":9228,"log":".light/agent-sessions/dev-detach.log"}
+{"app_pid":12346,"app_ready":true,"build_status":"succeeded","devtools_port":9229,"log":".light/agent-sessions/dev-detach.log","log_path":".light/agent-sessions/dev-detach.log","ok":true,"phase":"ready","pid":12345,"session_dir":null,"supervisor_pid":12345,"web_port":9228}
 ```
 
 Порты в выводе — фактические (из sidecar); при `--no-web` — `"web_port": null`.
 Если фоновый запуск не удался (порт занят, ошибка сборки), выводится
 `{"ok":false,…}` с хвостом лога и код возврата 1.
 
-### `light build [ПУТЬ] [-r|--release] [--no-release] [-f FEATURES] [--no-default-features] [--no-auto-install] [EXTRA...]`
+### `light build [ПУТЬ] [-r|--release] [--no-release] [-f FEATURES] [--no-default-features] [--yes] [--no] [EXTRA...]`
 
 Собирает приложение в release-режиме (`cargo build --release`). Перед сборкой
 автоматически проверяет недостающие компоненты. После сборки выводит путь к
@@ -102,7 +123,9 @@ light dev --stop       # остановить запущенный экземп�
 
 Флаги: `-r`/`--release` (по умолчанию), `--no-release` (debug-сборка),
 `-f FEATURES` (включить фичи, через запятую), `--no-default-features`,
-`--no-auto-install` (не устанавливать недостающие компоненты автоматически).
+`--yes` (устанавливать недостающие компоненты автоматически, не спрашивая),
+`--no` (алиас `--no-auto-install`; не устанавливать — показать список и
+инструкции `light add`). `--yes` и `--no` взаимоисключающи.
 
 ```bash
 light build              # сборка в текущем каталоге
@@ -112,6 +135,24 @@ light build --no-release # debug-сборка
 ```
 
 Дополнительные аргументы после `--` передаются в `cargo build` как есть.
+
+**Политика автоустановки компонентов (0.25.0, `light build` и `light dev`):**
+
+- `--yes` — установить все недостающие компоненты без вопросов; `--no` — не
+  устанавливать, показать список и команды `light add <name>`; одновременно
+  `--yes` и `--no` передать нельзя (ошибка аргументов, код 2).
+- `LIGHT_NONINTERACTIVE=1` (или `true`, регистронезависимо) включает
+  неинтерактивный режим для `light build`/`light dev` (на `light add`,
+  `light publish` и `light search` не влияет).
+- Неинтерактивный запуск (stdin не TTY, `LIGHT_NONINTERACTIVE=1` или
+  `light dev --agent`) без `--yes`: печатает список недостающих компонентов и
+  `light add <name>`, завершается с кодом 1, не читая stdin и не обращаясь к сети.
+- Интерактивный запуск (TTY) без `--yes`/`--no`: единый промпт
+  `Установить …? (Y/n):` с тайм-аутом 30 секунд; пустой ответ/`y`/`yes` —
+  установка, `n`/тайм-аут/EOF — без установки (для обязательных недостающих
+  компонентов — код 1; для доступных тегов-плагинов в `light dev` — предупреждение
+  и продолжение сборки).
+- `--detach` пробрасывает `--yes`/`--no` дочернему процессу `light dev`.
 
 ### `light add КОМПОНЕНТ [версия] [--force] [--pre]`
 
@@ -190,6 +231,8 @@ light add light-fw-ui --features widget-list  # фича крейта-компо
 
 Код возврата: `1`, если есть «Доступно», «Неизвестно» или «Конфликты» и задан
 `--strict`; иначе `0`.
+При ошибке чтения проекта (путь не существует или в каталоге нет `Cargo.toml`)
+— код возврата `1` и сообщение в stderr.
 
 ```bash
 light check                    # отчёт по текущему каталогу

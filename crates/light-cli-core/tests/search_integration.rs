@@ -50,6 +50,32 @@ fn test_config(base: &str, download: &str) -> RegistryConfig {
     }
 }
 
+/// sha256 архива (hex, нижний регистр) — как в crates.io API
+/// (`version.checksum`).
+fn checksum_of(archive: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(archive);
+    hex::encode(hasher.finalize())
+}
+
+/// Монтирует version API (`/api/v1/crates/<name>/<version>`) с checksum
+/// архива.
+async fn mount_version_api(server: &MockServer, name: &str, version: &str, checksum: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/crates/{name}/{version}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/json")
+                .set_body_string(
+                    serde_json::json!({ "version": { "checksum": checksum } }).to_string(),
+                ),
+        )
+        .mount(server)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn search_ranking_official_first() {
     let server = MockServer::start().await;
@@ -260,8 +286,15 @@ components = []
     );
     let archive = crate_bytes(&cargo_toml);
 
+    // Version API: checksum для проверки целостности перед скачиванием.
+    let checksum = checksum_of(&archive);
+    mount_version_api(&server, "light-widget-datepicker", "0.20.0", &checksum).await;
+
+    // Static-layout URL: /crates/<name>/<name>-<version>.crate.
     Mock::given(method("GET"))
-        .and(path_regex(r"/light-widget-datepicker/0\.20\.0/download.*"))
+        .and(path(
+            "/crates/light-widget-datepicker/light-widget-datepicker-0.20.0.crate",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("Content-Type", "application/octet-stream")
@@ -304,8 +337,13 @@ edition = "2024"
 "#;
     let archive = crate_bytes(cargo_toml);
 
+    let checksum = checksum_of(&archive);
+    mount_version_api(&server, "light-widget-broken", "0.1.0", &checksum).await;
+
     Mock::given(method("GET"))
-        .and(path_regex(r"/light-widget-broken/0\.1\.0/download.*"))
+        .and(path(
+            "/crates/light-widget-broken/light-widget-broken-0.1.0.crate",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("Content-Type", "application/octet-stream")
@@ -361,8 +399,13 @@ components = []
 "#;
     let archive = crate_bytes(cargo_toml);
 
+    let checksum = checksum_of(&archive);
+    mount_version_api(&server, "light-widget-future", "0.1.0", &checksum).await;
+
     Mock::given(method("GET"))
-        .and(path_regex(r"/light-widget-future/0\.1\.0/download.*"))
+        .and(path(
+            "/crates/light-widget-future/light-widget-future-0.1.0.crate",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("Content-Type", "application/octet-stream")
@@ -392,6 +435,56 @@ components = []
             );
         }
         other => panic!("expected Fatal(IncompatibleCore), got {other:?}"),
+    }
+}
+
+/// BUG-02: version API возвращает checksum от других байтов → `download_crate`
+/// возвращает Err с текстом `sha256`; валидация метаданных не вызывается.
+#[tokio::test(flavor = "multi_thread")]
+async fn download_crate_rejects_checksum_mismatch() {
+    let server = MockServer::start().await;
+
+    let cargo_toml = r#"
+[package]
+name = "light-widget-mismatch"
+version = "0.1.0"
+edition = "2024"
+"#;
+    let archive = crate_bytes(cargo_toml);
+
+    // Checksum других байтов — не совпадает с архивом.
+    let wrong_checksum = checksum_of(b"other bytes");
+
+    mount_version_api(&server, "light-widget-mismatch", "0.1.0", &wrong_checksum).await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/crates/light-widget-mismatch/light-widget-mismatch-0.1.0.crate",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("Content-Type", "application/octet-stream")
+                .set_body_bytes(archive),
+        )
+        .mount(&server)
+        .await;
+
+    let uri = server.uri();
+    let result = tokio::task::spawn_blocking(move || {
+        let config = test_config(&uri, &uri);
+        let client = RegistryClient::new(config);
+        client.download_crate("light-widget-mismatch", "0.1.0")
+    })
+    .await
+    .expect("spawn_blocking join");
+    match result {
+        Ok(bytes) => panic!("download should fail on checksum mismatch, got {bytes:?}"),
+        Err(e) => {
+            let msg = e.to_string();
+            assert!(msg.contains("sha256"), "получено: {msg}");
+            assert!(msg.contains("ожидался"), "получено: {msg}");
+            assert!(msg.contains("получен"), "получено: {msg}");
+        }
     }
 }
 

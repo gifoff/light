@@ -154,13 +154,15 @@ Light можно назвать первым GUI-фреймворком для R
 
 ```bash
 light dev --agent                 # Запускает приложение + записывает сессию агента
+light dev --agent --detach        # Фоновый запуск с сессией (JSON с session_dir, терминал свободен)
 light devtools tree               # JSON-дерево VDOM
 light devtools find --tag button  # Найти элемент (ключ + координаты)
 light devtools click --key .0.1   # Программный клик
 light devtools shot --path shots  # Сделать скриншот (PNG)
+light dev --stop                  # Остановить экземпляр + закрыть сессию (summary.md)
 ```
 
-Флаг `--agent` создаёт `.light/agent-sessions/<id>/` с журналом действий (`actions.jsonl`) и генерирует `summary.md` — готовый отчёт с доказательствами для агента.
+Флаг `--agent` создаёт `.light/agent-sessions/<id>/` с журналом действий (`actions.jsonl`) и генерирует `summary.md` (отчёт с доказательствами для агента) при выходе приложения, `light dev --stop` или `light devtools session stop`. `--detach` — фоновый запуск с подтверждением готовности (warm-up build + handshake, по умолчанию 120 с, настраивается `--timeout <SEC>`); JSON содержит `session_dir`, `app_ready`, `build_status`, `phase`, `log`/`log_path`.
 
 ## Управление компонентами (CLI)
 
@@ -177,7 +179,7 @@ light search light-fw --json             # JSON-вывод для скрипто
 секцией `registry` в `light.config.json`). Результаты ранжируются: официальный
 (owner `gifoff`) → совпадение имени с запросом → количество загрузок.
 
-Если вы используете компонент в шаблоне, но забыли его установить, `light dev` или `light build` автоматически обнаружат это и предложат установить (в неинтерактивном режиме — установят сами).
+Если вы используете компонент в шаблоне, но забыли его установить, `light dev` или `light build` автоматически обнаружат это и предложат установить. В неинтерактивном режиме (non-TTY, CI, `light dev --agent`) компоненты ставятся только с явным `--yes`: без него команда выведет список недостающих компонентов и `light add <name>` и завершится с кодом 1. `LIGHT_NONINTERACTIVE=1` включает неинтерактивный режим.
 
 ## Крейты воркспейса
 

@@ -106,6 +106,102 @@ fn check_basic_project_succeeds() {
         .stdout(predicate::str::contains("Установлено: нет"));
 }
 
+/// T-01: `light check` на несуществующем пути (`--path`) — exit 1, понятная
+/// ошибка в stderr, пустой stdout (без «Установлено»/`installed`).
+#[test]
+fn check_nonexistent_path_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg("--path")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+    assert!(
+        err.contains(missing.display().to_string().as_str()),
+        "stderr должен содержать путь: {err}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("Установлено"),
+        "stdout не должен содержать 'Установлено': {stdout}"
+    );
+    assert!(
+        !stdout.contains("installed"),
+        "stdout не должен содержать 'installed': {stdout}"
+    );
+}
+
+/// T-01: позиционный аргумент — то же поведение (`--path`/позиция).
+#[test]
+fn check_nonexistent_path_positional_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent-pos");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+}
+
+/// T-01: `--format json` на несуществующем пути — exit 1, stderr с ошибкой,
+/// не печатает фиктивный успешный JSON.
+#[test]
+fn check_nonexistent_path_json_format_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent-json");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg("--format")
+        .arg("json")
+        .arg("--path")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("installed"),
+        "stdout не должен содержать фиктивный JSON: {stdout}"
+    );
+}
+
+/// T-01: существующий каталог без `Cargo.toml` — exit 1, `Cargo.toml не найден`.
+#[test]
+fn check_directory_without_cargo_toml_fails() {
+    let scratch = scratch_dir("check-no-cargo-toml");
+    let output = light()
+        .arg("check")
+        .arg("--path")
+        .arg(scratch.path())
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+}
+
 #[test]
 fn check_reports_missing_component() {
     light()
@@ -114,6 +210,55 @@ fn check_reports_missing_component() {
         .assert()
         .success()
         .stdout(predicate::str::contains("light-fw-element-form"));
+}
+
+/// C3: `light check --path <ПУТЬ>` работает наравне с позиционным аргументом.
+/// Запуск из временного каталога доказывает, что используется именно флаг.
+#[test]
+fn check_accepts_path_flag() {
+    let scratch = scratch_dir("check-path-flag");
+    light()
+        .arg("check")
+        .arg("--path")
+        .arg(fixture("missing-form"))
+        .current_dir(scratch.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("light-fw-element-form"));
+}
+
+/// C3: `--path` и позиционный путь взаимоисключаемы (clap exit 2).
+#[test]
+fn check_path_flag_and_positional_conflict() {
+    let output = light()
+        .arg("check")
+        .arg(fixture("missing-form"))
+        .arg("--path")
+        .arg(fixture("basic-project"))
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code().unwrap(), 2);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("cannot be used with") || err.contains("conflict"),
+        "stderr={err:?}"
+    );
+    assert!(err.contains("--path"), "stderr={err:?}");
+}
+
+/// C3: help `light check` содержит `--path` и `[PATH]`.
+#[test]
+fn check_help_contains_path() {
+    let output = light()
+        .arg("check")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(var.contains("--path"), "help не содержит --path: {var}");
+    assert!(var.contains("PATH"), "help не содержит PATH: {var}");
 }
 
 #[test]
@@ -444,6 +589,71 @@ fn update_dry_run_reports_change() {
         text.contains("light-fw-element-form = \"0.0.1\""),
         "не изменено: {text}"
     );
+}
+
+/// C3: `light update --all` — явный аналог режима без COMPONENT.
+#[test]
+fn update_all_dry_run_reports_change() {
+    let workspace = temp_copy("outdated-project");
+    let project = workspace.path().to_path_buf();
+    // Эталонная версия — из того же bundled-реестра, который использует CLI.
+    let v = light_fw_cli_core::registry::ComponentRegistry::builtin()
+        .by_name("light-fw-element-form")
+        .expect("bundled registry must contain light-fw-element-form")
+        .latest_version
+        .to_string();
+    let output = light()
+        .arg("update")
+        .arg("--all")
+        .arg(&project)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        var.contains(&format!("→ {v}")),
+        "stdout={var:?}, ожидалось → {v}"
+    );
+    let text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read");
+    assert!(
+        text.contains("light-fw-element-form = \"0.0.1\""),
+        "не изменено: {text}"
+    );
+}
+
+/// C3: `--all` и явный COMPONENT взаимоисключаемы (clap exit 2).
+#[test]
+fn update_all_conflicts_with_component() {
+    let output = light()
+        .arg("update")
+        .arg(fixture("outdated-project"))
+        .arg("light-fw-element-form")
+        .arg("--all")
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code().unwrap(), 2);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("cannot be used with") || err.contains("conflict"),
+        "stderr={err:?}"
+    );
+    assert!(err.contains("--all"), "stderr={err:?}");
+}
+
+/// C3: help `light update` содержит `--all`.
+#[test]
+fn update_help_contains_all() {
+    let output = light()
+        .arg("update")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    assert!(var.contains("--all"), "help не содержит --all: {var}");
 }
 
 #[test]
@@ -1012,8 +1222,36 @@ fn init_minimal_skips_extras() {
     let project = scratch.path().join("tiny");
     assert!(project.join("Cargo.toml").is_file());
     assert!(project.join("src").join("main.rs").is_file());
+    assert!(project.join(".cargo").join("config.toml").is_file());
+    assert!(project.join("light.config.json").is_file());
+    assert!(project.join("AGENTS.md").is_file());
+    assert!(project.join("templates").join("app.html").is_file());
     assert!(!project.join(".gitignore").exists());
     assert!(!project.join("light.lock").exists());
+}
+
+/// C3: help `light init --minimal` описывает фактический набор файлов,
+/// а не «только Cargo.toml и src/main.rs».
+#[test]
+fn init_help_describes_minimal_files() {
+    let output = light()
+        .arg("init")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let var = String::from_utf8_lossy(&output.stdout);
+    for keyword in [
+        ".cargo/config.toml",
+        "light.config.json",
+        "AGENTS.md",
+        "templates",
+        ".gitignore",
+        "light.lock",
+    ] {
+        assert!(var.contains(keyword), "help не содержит {keyword}:\n{var}");
+    }
 }
 
 #[test]
@@ -1314,6 +1552,7 @@ fn devtools_session_roundtrip() {
 /// 0 и сообщением «нет запущенного экземпляра light dev» (idempotent).
 #[test]
 fn dev_stop_no_instance_exits_zero() {
+    let _guard = dev_instance_lock();
     let scratch = scratch_dir("dev-stop-no-instance");
     let output = light()
         .arg("dev")
@@ -1334,10 +1573,57 @@ fn dev_stop_no_instance_exits_zero() {
     );
 }
 
+/// Сериализация E2E-тестов, работающих с реальным портом DevTools (9229) и
+/// единственным экземпляром `light dev` на проект: тесты идут по очереди,
+/// чтобы не конфликтовали по портам и lock-файлам.
+static DEV_INSTANCE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Захватываем сериализующий мьюкс на время теста.
+fn dev_instance_lock() -> std::sync::MutexGuard<'static, ()> {
+    DEV_INSTANCE_MUTEX.lock().expect("lock on dev instance")
+}
+
+/// RAII-защита: на выходе из теста останавливает экземпляр `light dev` в
+/// `dir` (best-effort), чтобы не оставить живой процесс и занятый порт 9229.
+struct DevInstanceGuard {
+    dir: PathBuf,
+}
+
+impl DevInstanceGuard {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+}
+
+impl Drop for DevInstanceGuard {
+    fn drop(&mut self) {
+        let _ = light()
+            .arg("dev")
+            .arg("--stop")
+            .current_dir(&self.dir)
+            .output();
+    }
+}
+
+/// Поднимает чужой листенер на 9229 с retries (на случай TIME_WAIT после
+/// остановки предыдущего экземпляра).
+fn bind_9229() -> std::net::TcpListener {
+    for _ in 0..20 {
+        if let Ok(l) = std::net::TcpListener::bind("127.0.0.1:9229") {
+            return l;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    panic!("не удалось занять 127.0.0.1:9229");
+}
+
 /// ТЗ PHASE3-04: `light dev --stop` идемпотентен: второй вызов тоже exit 0
 /// и тот же текст (ничего не создаётся/не ломается при повторном вызове).
 #[test]
 fn dev_stop_idempotent() {
+    let _guard = dev_instance_lock();
     let scratch = scratch_dir("dev-stop-idempotent");
     for i in 0..2 {
         let output = light()
@@ -1358,4 +1644,848 @@ fn dev_stop_idempotent() {
             "вызов #{i}: не найден текст в stdout: {stdout}"
         );
     }
+}
+
+/// ТЗ 0.25.0 S1.6 (BUG-08): `light dev --detach` сообщает успех только после
+/// warm-up build и DevTools handshake, а не сразу после spawn.
+#[test]
+fn dev_detach_waits_for_build_and_app_readiness() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("первая строка");
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).expect("валидный JSON в первой строке");
+    assert_eq!(json["ok"], true, "ok == true");
+    assert_eq!(json["pid"], json["supervisor_pid"], "pid == supervisor_pid");
+    assert!(json["app_pid"].is_number(), "app_pid число");
+    assert_eq!(json["devtools_port"], 9229, "devtools_port == 9229");
+    assert!(json["web_port"].is_null(), "web_port == null (--no-web)");
+    assert_eq!(json["phase"], "ready", "phase == ready");
+    assert_eq!(
+        json["build_status"], "succeeded",
+        "build_status == succeeded"
+    );
+    assert_eq!(json["app_ready"], true, "app_ready == true");
+    // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/` (без ведущих
+    // `./`/`.\`) независимо от ОС.
+    let log = json["log"].as_str().expect("лог в JSON");
+    assert_eq!(
+        log, ".light/agent-sessions/dev-detach.log",
+        "log нормализован (project-relative, /): {log}"
+    );
+    assert_eq!(
+        json["log_path"].as_str(),
+        Some(".light/agent-sessions/dev-detach.log"),
+        "log_path нормализован (project-relative, /)"
+    );
+    assert!(dir.path().join(log).exists(), "лог существует: {log}");
+    // Без `--agent` session_dir — null.
+    assert!(
+        json["session_dir"].is_null(),
+        "session_dir == null без --agent"
+    );
+    // Sidecar существует и согласован с JSON.
+    let sidecar_path = dir.path().join(".light").join("dev-instance.json");
+    assert!(sidecar_path.exists(), "sidecar существует");
+    let sidecar: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar_path).expect("read sidecar"))
+            .expect("sidecar json");
+    assert_eq!(sidecar["ready"], true, "sidecar ready == true");
+    assert_eq!(sidecar["phase"], "ready", "sidecar phase == ready");
+    assert_eq!(
+        sidecar["app_pid"], json["app_pid"],
+        "sidecar app_pid == JSON.app_pid"
+    );
+
+    // Уборка: останавливаем экземпляр (обязательно, даже при падении assert).
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.6 (BUG-08): `light dev --detach` честно сообщает о провале
+/// warm-up build (не `ok:true`) и удаляет sidecar.
+#[test]
+fn dev_detach_fails_on_build_error_and_reports_failure_json() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-no-feature");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("первая строка");
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).expect("валидный JSON в первой строке");
+    assert_eq!(json["ok"], false, "ok == false");
+    assert_eq!(json["app_ready"], false, "app_ready == false");
+    assert_eq!(json["build_status"], "failed", "build_status == failed");
+    assert!(json["app_pid"].is_null(), "app_pid == null");
+    assert_eq!(json["phase"], "failed", "phase == failed");
+    assert_eq!(
+        json["error"].as_str(),
+        Some("build_failed"),
+        "error == build_failed"
+    );
+    // FIX-TZ §1.1.4: `log`/`log_path` — project-relative с `/` (без ведущих
+    // `./`/`.\`) независимо от ОС.
+    let log_path = json["log_path"].as_str().expect("log_path в JSON");
+    assert_eq!(
+        log_path, ".light/agent-sessions/dev-detach.log",
+        "log_path нормализован (project-relative, /): {log_path}"
+    );
+    assert_eq!(
+        json["log"].as_str(),
+        Some(".light/agent-sessions/dev-detach.log"),
+        "log нормализован (project-relative, /)"
+    );
+    assert!(
+        dir.path().join(log_path).exists(),
+        "log_path существует: {log_path}"
+    );
+    // error непустая.
+    assert!(
+        json["error"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "error непустая: {:?}",
+        json.get("error")
+    );
+    // Sidecar после завершения удалён.
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён после провала"
+    );
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-13): `light dev --stop` не трогает чужой листенер на
+/// 9229: выход 0, сообщение «нет запущенного экземпляра», листенер жив.
+#[test]
+fn dev_stop_ignores_foreign_listener_on_9229() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("dev-stop-foreign");
+    // Поднимаем чужой листенер на 9229 (sidecar в scratch-каталоге нет).
+    let listener = bind_9229();
+    let output = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("нет запущенного экземпляра light dev"),
+        "не найден текст в stdout: {stdout}"
+    );
+    // Листенер всё ещё слушает (connect проходит).
+    assert!(
+        std::net::TcpStream::connect("127.0.0.1:9229").is_ok(),
+        "чужой листенер должен продолжить слушать"
+    );
+    // Sidecar не создан.
+    assert!(
+        !scratch
+            .path()
+            .join(".light")
+            .join("dev-instance.json")
+            .exists(),
+        "sidecar не создан"
+    );
+    // Листенер удаляется в конце теста (drop).
+    let _ = listener;
+}
+
+/// FIX-TZ §1.5.3: проверяет, что значение поля `**<field>:**` в `summary.md` —
+/// валидный RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`), а не просто «не `?`».
+fn summary_field_is_rfc3339(summary_text: &str, field: &str) {
+    let marker = format!("**{field}:** ");
+    let line = summary_text
+        .lines()
+        .find(|l| l.contains(&marker))
+        .unwrap_or_else(|| panic!("строка **{field}:** не найдена: {summary_text}"));
+    let ts = line.split(&marker).nth(1).expect("значение после маркера");
+    // RFC3339 без микросекунд: ровно 20 символов, цифры и сепараторы в местах.
+    assert_eq!(ts.len(), 20, "{field}: длина RFC3339 — {ts:?}");
+    for (i, c) in ts.bytes().enumerate() {
+        let is_sep = matches!(i, 4 | 7 | 10 | 13 | 16 | 19);
+        assert!(
+            is_sep || c.is_ascii_digit(),
+            "{field}: на позиции {i} ожидалась цифра, а {c:?} в {ts:?}"
+        );
+    }
+    assert!(
+        ts.as_bytes()[4] == b'-' && ts.as_bytes()[7] == b'-',
+        "{field}: {ts:?}"
+    );
+    assert!(ts.as_bytes()[10] == b'T', "{field}: {ts:?}");
+    assert!(
+        ts.as_bytes()[13] == b':' && ts.as_bytes()[16] == b':',
+        "{field}: {ts:?}"
+    );
+    assert!(ts.as_bytes()[19] == b'Z', "{field}: {ts:?}");
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-11 + BUG-13 + BUG-08): `light dev --detach --agent`
+/// создаёт сессию, записывает действия, и `light dev --stop` её закрывает.
+#[test]
+fn dev_agent_detach_session_lifecycle_and_stop() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], true, "ok == true");
+    // session_dir — относительный путь `.light/agent-sessions/<id>`.
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    assert!(
+        session_dir.starts_with(".light/agent-sessions/"),
+        "session_dir: {session_dir}"
+    );
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        session_path.join("actions.jsonl").exists(),
+        "actions.jsonl существует"
+    );
+    // summary.md ещё нет.
+    assert!(
+        !session_path.join("summary.md").exists(),
+        "summary.md ещё нет"
+    );
+    // current указывает на <id>.
+    let id = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir");
+    let current = std::fs::read_to_string(
+        dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current"),
+    )
+    .expect("read current");
+    assert_eq!(current.trim(), id, "current == id");
+
+    // `light devtools tree` (логируется в actions.jsonl; dummy отвечает null).
+    let tree = light()
+        .arg("devtools")
+        .arg("tree")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools tree");
+    assert!(tree.status.success(), "devtools tree exit 0");
+    let actions =
+        std::fs::read_to_string(session_path.join("actions.jsonl")).expect("read actions");
+    assert!(
+        actions.contains("tree"),
+        "actions.jsonl содержит tree: {actions}"
+    );
+
+    // `light dev --stop` → exit 0, сессия закрыта, summary.md появился.
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    // FIX-TZ §1.7: `--stop` с `--agent` печатает путь к summary.md в формате
+    // `.light/agent-sessions/<id>/summary.md` (без debug-кавычек, с `/`).
+    let session_id = session_path
+        .file_name()
+        .expect("file_name")
+        .to_string_lossy()
+        .to_string();
+    let expected_summary = format!(".light/agent-sessions/{session_id}/summary.md");
+    let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(
+        stop_stdout.contains(&format!("Session stopped. Summary: {expected_summary}")),
+        "не найден путь summary в stdout: {stop_stdout}"
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    let summary = session_path.join("summary.md");
+    assert!(summary.exists(), "summary.md появился");
+    let summary_text = std::fs::read_to_string(&summary).expect("read summary");
+    assert!(summary_text.contains("Actions:"), "summary имеет Actions:");
+    assert!(
+        summary_text.contains("**Actions:** 1") || summary_text.contains("**Actions:** 2"),
+        "Actions >= 1: {summary_text}"
+    );
+    // FIX-TZ §1.5.3: Started/Ended — валидный RFC3339 (не просто «не ?»).
+    summary_field_is_rfc3339(&summary_text, "Started");
+    summary_field_is_rfc3339(&summary_text, "Ended");
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+
+    // Вторая `light dev --stop` идемпотентна.
+    let stop2 = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(stop2.status.success(), "второй stop exit 0");
+
+    // Чужой листенер на 9229 после остановки: stop всё равно exit 0, листенер жив.
+    let listener = bind_9229();
+    let stop3 = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(stop3.status.success(), "stop с чужим листенером exit 0");
+    assert!(
+        std::net::TcpStream::connect("127.0.0.1:9229").is_ok(),
+        "чужой листенер жив"
+    );
+    let _ = listener;
+    let _ = guard;
+}
+
+/// FIX-TZ §1.1.5: `light dev --detach --agent` создаёт новую сессию, финализуя
+/// предыдущую активную (`current`), чтобы не оставлять её без `summary.md`.
+#[test]
+fn dev_agent_detach_session_replaces_active() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+
+    // Создаём активную сессию A через `devtools session start` (без приложения).
+    let start = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("start")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session start");
+    assert!(
+        start.status.success(),
+        "session start exit 0, stderr={}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let prefix = "Session started: .light/agent-sessions/";
+    let start_stdout = String::from_utf8_lossy(&start.stdout);
+    let id_a = String::from(
+        start_stdout
+            .trim()
+            .strip_prefix(prefix)
+            .expect("Session started: .light/agent-sessions/<id>")
+            .trim(),
+    );
+    let session_a = dir.path().join(".light").join("agent-sessions").join(&id_a);
+    assert!(session_a.is_dir(), "каталог сессии A существует");
+    assert!(
+        !session_a.join("summary.md").exists(),
+        "summary.md A ещё нет"
+    );
+
+    // `light dev --detach --agent` создаёт новую сессию B, заменяя активную.
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], true, "ok == true");
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    let id_b = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir")
+        .to_string();
+    assert_ne!(id_a, id_b, "создана новая сессия B");
+    let session_b = dir.path().join(session_dir);
+    assert!(session_b.is_dir(), "каталог сессии B существует");
+
+    // Сессия A финализирована: summary.md появился.
+    assert!(
+        session_a.join("summary.md").exists(),
+        "summary.md A существует (предыдущая сессия финализирована)"
+    );
+    // current указывает на B.
+    let current = std::fs::read_to_string(
+        dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current"),
+    )
+    .expect("read current");
+    assert_eq!(current.trim(), id_b, "current == id B");
+
+    // `light dev --stop` → exit 0, сессия B закрыта.
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        session_b.join("summary.md").exists(),
+        "summary.md B существует"
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S1.5 (BUG-11 на провале): `--detach --agent` создаёт сессию ДО
+/// spawn, и при провале сборки сессия всё равно закрывается (summary.md).
+#[test]
+fn dev_agent_detach_failure_still_finalizes_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-no-feature");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    assert_eq!(json["ok"], false, "ok == false");
+    assert_eq!(json["app_ready"], false, "app_ready == false");
+    assert_eq!(json["build_status"], "failed", "build_status == failed");
+    assert_eq!(json["phase"], "failed", "phase == failed");
+    assert_eq!(
+        json["error"].as_str(),
+        Some("build_failed"),
+        "error == build_failed"
+    );
+    // session_dir не null (родитель создал сессию до spawn).
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    assert!(!session_dir.is_empty(), "session_dir не пуст");
+    // Каталог сессии и summary.md существуют.
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        session_path.join("summary.md").exists(),
+        "summary.md существует"
+    );
+    // current не указывает на неё (удалён).
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    let _ = guard;
+}
+
+/// FIX-TZ §1.8, тест 1: `light dev --detach --agent` → `light devtools
+/// session stop` останавливает экземпляр и сессию: exit 0, stdout содержит
+/// `Session stopped. Summary:` (relative-путь с `/`) и строку об остановке
+/// экземпляра; summary.md создан, current/sidecar удалены, порт 9229 свободен.
+#[test]
+fn devtools_session_stop_stops_instance_and_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(stdout.lines().next().expect("первая строка")).expect("JSON");
+    let session_dir = json["session_dir"].as_str().expect("session_dir в JSON");
+    let session_id = session_dir
+        .strip_prefix(".light/agent-sessions/")
+        .expect("id в session_dir");
+    let session_path = dir.path().join(session_dir);
+    assert!(session_path.is_dir(), "каталог сессии существует");
+    assert!(
+        !session_path.join("summary.md").exists(),
+        "summary.md ещё нет"
+    );
+
+    // `light devtools session stop` → exit 0.
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let stop_stdout = String::from_utf8_lossy(&stop.stdout);
+    let expected_summary = format!(".light/agent-sessions/{session_id}/summary.md");
+    assert!(
+        stop_stdout.contains(&format!("Session stopped. Summary: {expected_summary}")),
+        "не найден путь summary в stdout: {stop_stdout}"
+    );
+    assert!(
+        stop_stdout.contains("light dev instance stopped:"),
+        "не найдена строка об остановке экземпляра: {stop_stdout}"
+    );
+    assert!(
+        session_path.join("summary.md").exists(),
+        "summary.md создан"
+    );
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current удалён"
+    );
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+    assert_port_9229_free();
+    let _ = guard;
+}
+
+/// FIX-TZ §1.8, тест 2: без сессии и без экземпляра — exit 1, stderr содержит
+/// `no active session` (прежний контракт).
+#[test]
+fn devtools_session_stop_no_session_no_instance() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("devtools-session-stop-none");
+    let output = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session stop");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no active session"),
+        "не найдена 'no active session' в stderr: {stderr}"
+    );
+}
+
+/// FIX-TZ §1.8, тест 3: активная сессия без экземпляра — `session stop`
+/// финализирует её (summary.md, current снят), exit 0.
+#[test]
+fn devtools_session_stop_active_session_no_instance() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("devtools-session-stop-active");
+    let start = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("start")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session start");
+    assert!(
+        start.status.success(),
+        "session start exit 0, stderr={}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    // current снят.
+    assert!(
+        !scratch
+            .path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current снят"
+    );
+    // summary.md создан в каталоге сессии.
+    let sessions = scratch.path().join(".light").join("agent-sessions");
+    let entries: Vec<_> = std::fs::read_dir(&sessions)
+        .expect("read sessions")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name() != "current")
+        .collect();
+    assert!(!entries.is_empty(), "есть каталог сессии");
+    for e in entries {
+        let p = e.path();
+        assert!(
+            p.join("summary.md").exists(),
+            "summary.md создан в {}",
+            p.display()
+        );
+    }
+}
+
+/// FIX-TZ §1.8, тест 4: экземпляр без активной сессии (`--detach --no-web` без
+/// `--agent`) — `session stop` останавливает экземпляр и удаляет sidecar,
+/// exit 0.
+#[test]
+fn devtools_session_stop_instance_no_active_session() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "detach exit 0, stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // current отсутствует (без --agent).
+    assert!(
+        !dir.path()
+            .join(".light")
+            .join("agent-sessions")
+            .join("current")
+            .exists(),
+        "current отсутствует"
+    );
+    let stop = light()
+        .arg("devtools")
+        .arg("session")
+        .arg("stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run devtools session stop");
+    assert!(
+        stop.status.success(),
+        "session stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён"
+    );
+    assert_port_9229_free();
+    let _ = guard;
+}
+
+/// Возвращает true, когда порт 9229 свободен (connect отказан), с retries на
+/// случай race после остановки экземпляра.
+fn assert_port_9229_free() {
+    for _ in 0..25 {
+        if std::net::TcpStream::connect("127.0.0.1:9229").is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    panic!("порт 9229 должен быть свободен, но connect проходит");
+}
+
+// ──────────────────────── C2 (0.25.0): явная политика автоустановки ────────────────────────
+//
+// В неинтерактивном режиме (non-TTY, без `--yes`) `light build` / `light dev`
+// НЕ устанавливают недостающие компоненты автоматически: быстрый выход с кодом 1,
+// списком недостающих и подсказками `--yes` / `light add`. `Cargo.toml` не
+// меняется.
+//
+// На старом коде (0.24.0) неинтерактивный режим **автоматически** устанавливал
+// компоненты — поэтому эти тесты на старом коде падают: в выводе нет подсказки
+// `--yes`. Только CLI-уровень (assert_cmd), без новых API ядра — тесты
+// компилируются на старом коде.
+#[test]
+fn build_noninteractive_without_yes_exits_one_with_hint() {
+    let dir = temp_copy("missing-form");
+    let before = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    let output = light()
+        .arg("build")
+        .arg(dir.path())
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .expect("run light build");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("--yes") || stderr.contains("--yes"),
+        "ожидалась подсказка --yes: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("light add light-fw-element-form")
+            || stderr.contains("light add light-fw-element-form"),
+        "ожидалась инструкция light add: stdout={stdout} stderr={stderr}"
+    );
+    let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
+}
+
+#[test]
+fn dev_noninteractive_without_yes_exits_one_with_hint() {
+    let dir = temp_copy("missing-form");
+    let before = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    let output = light()
+        .arg("dev")
+        .arg("--no-web")
+        .write_stdin("")
+        .current_dir(dir.path())
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .expect("run light dev");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("--yes") || stderr.contains("--yes"),
+        "ожидалась подсказка --yes: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("light add light-fw-element-form")
+            || stderr.contains("light add light-fw-element-form"),
+        "ожидалась инструкция light add: stdout={stdout} stderr={stderr}"
+    );
+    let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
 }

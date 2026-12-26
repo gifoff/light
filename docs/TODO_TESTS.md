@@ -1,5 +1,20 @@
 # Известные проблемы с тестами
 
+## 0.25.0 (2026-12-26): pre-existing cwd race в light-vdom image-тестах
+
+- **Симптом:** CI `Tests (ubuntu-latest)` красный (run `51932448190`, job
+  `160564314612`): `runtime_image_decodes_and_lays_out` —
+  `<image> не удалось прочитать файл "temp.png": No such file or directory
+  (os error 2)`; `test result: FAILED. 120 passed; 1 failed`.
+- **Причина:** `runtime_image_decodes_and_lays_out` и
+  `runtime_image_missing_file_returns_none` (`crates/light-vdom/src/runtime/tests.rs`)
+  мутировали глобальный `std::env::set_current_dir(...)` и выполнялись параллельно
+  в одном процессе — `std::fs::read("temp.png")` выполнялся в чужом каталоге.
+- **Фикс:** абсолютный путь в `<image src>` вместо относительного, убрано
+  `std::env::set_current_dir` из обоих тестов. Коммит `test: fix pre-existing
+  cwd race in light-vdom image tests`.
+- **Приоритет:** закрыто.
+
 ## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
 
 - **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает
@@ -221,18 +236,20 @@ loose-matcher'а в `light-vdom`, который игнорировал pre-rele
 
 **Приоритет:** закрыто (2026-12-21, T17/S3, commits `9f1018a` + `68b737a`, PR #17).
 
-## crates.io S3: 404 на .crate-архивы (2026-11-14)
+## crates.io S3: 404 на .crate-архивы (2026-11-14) — ✅ ЗАКРЫТО (2026-12-24, S1.3)
 
-`https://static.crates.io/light-fw-html/0.18.0/download` возвращает
-404 (NoSuchKey) для всех крейтов аккаунта gifoff. Не блокирует
-`light search`, но не позволяет проверить happy-path `--yes`
-(валидация + успешная установка).
+**Исправлено (`256edba`, S1.3):** загрузчик использует путь
+`{download_url}/crates/<name>/<name>-<version>.crate` вместо старого
+`…/<name>/<version>/download`; перед извлечением `Cargo.toml` проверяется sha256
+по `version.checksum` из `GET {url}/api/v1/crates/<name>/<version>`.
 
-Проверено: light-fw-html/0.18.0, light-fw-macros/0.18.0,
-light-fw-core/0.17.7 — все 404.
+**Было:** `https://static.crates.io/light-fw-html/0.18.0/download` возвращал
+404 (NoSuchKey) для всех крейтов аккаунта gifoff. Проверено:
+light-fw-html/0.18.0, light-fw-macros/0.18.0, light-fw-core/0.17.7 — все 404.
 
-Приоритет: средний. Как только S3 починится — прогнать e2e
-`light search datepicker --yes` → должен быть exit 0.
+**Проверка после фикса:** e2e `light search light-fw-element-form --yes` → exit 0
+(`.crate` скачан с crates.io, sha256 проверен, метаданные валидны); mock-тесты
+покрывают 404/checksum mismatch.
 
 ## LIGHT_CORE_VERSION — версия cli-core, а не light (2026-11-14)
 

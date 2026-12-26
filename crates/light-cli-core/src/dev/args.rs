@@ -24,6 +24,9 @@ pub(super) const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
 pub(super) const RS_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Дебаунс для изменений `.html` (runtime-перезагрузка шаблона без пересборки).
 pub(super) const HTML_DEBOUNCE: Duration = Duration::from_millis(100);
+/// ТЗ 0.25.0 S1.6: дефолтный тайм-аут ожидания готовности приложения/сборки
+/// (`--timeout` не задан). 120 с — достаточно для холодной `cargo build`.
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Разобранные параметры команды `light dev`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -51,6 +54,9 @@ pub struct DevArgs {
     /// ТЗ 0.18.0: порт web UI DevTools (по умолчанию 9228; при указании
     /// web-сервер включается даже если в конфиге `enabled: false`).
     pub web_port: Option<u16>,
+    /// ТЗ 0.25.0 S1.6: тайм-аут ожидания готовности приложения/сборки.
+    /// `None` → [`DEFAULT_READY_TIMEOUT`]. Не передётся в cargo.
+    pub timeout: Option<Duration>,
 }
 
 /// Чистый разбор сырых аргументов командной строки в [`DevArgs`].
@@ -85,7 +91,9 @@ pub struct DevArgs {
 /// ```
 pub fn parse_dev_command(raw: &[String]) -> DevArgs {
     let mut out = DevArgs::default();
-    for (i, arg) in raw.iter().enumerate() {
+    let mut i = 0;
+    while i < raw.len() {
+        let arg = &raw[i];
         if arg == "--verbose" {
             out.verbose = true;
         } else if arg == "--clean" {
@@ -106,11 +114,30 @@ pub fn parse_dev_command(raw: &[String]) -> DevArgs {
             if let Ok(p) = port_str.parse::<u16>() {
                 out.web_port = Some(p);
             }
+        } else if arg == "--timeout" {
+            // ТЗ 0.25.0 S1.6: тайм-аут готовности, значение — следующий токен.
+            // Нечисловое/нулевое значение игнорируется (дефолт), без паники.
+            if let Some(next) = raw.get(i + 1) {
+                if let Ok(secs) = next.parse::<u64>()
+                    && secs >= 1
+                {
+                    out.timeout = Some(Duration::from_secs(secs));
+                }
+                i += 1; // пропускаем значение
+            }
+        } else if let Some(secs_str) = arg.strip_prefix("--timeout=") {
+            // ТЗ 0.25.0 S1.6: тайм-аут готовности (`--timeout=<secs>`).
+            if let Ok(secs) = secs_str.parse::<u64>()
+                && secs >= 1
+            {
+                out.timeout = Some(Duration::from_secs(secs));
+            }
         } else if i == 0 && !arg.starts_with('-') {
             out.package = Some(arg.clone());
         } else {
             out.extra_cargo_args.push(arg.clone());
         }
+        i += 1;
     }
     out
 }

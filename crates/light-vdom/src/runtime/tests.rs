@@ -932,7 +932,7 @@ mod image_runtime_tests {
     #[cfg(feature = "image-support")]
     #[test]
     fn runtime_image_decodes_and_lays_out() {
-        let (dir, png) = match write_test_png("decode") {
+        let (_dir, png) = match write_test_png("decode") {
             Some(v) => v,
             None => return, // sandbox/CI: файл не создаётся, тест пропускается
         };
@@ -942,10 +942,13 @@ mod image_runtime_tests {
             eprintln!("note: skipping image test (temp.png not present at check time)");
             return;
         }
-        let old_cwd = std::env::current_dir().unwrap();
-        let _ = std::env::set_current_dir(&dir);
-        let html = r#"<window title="t"><image src="temp.png" alt="Alt text" width="100" height="50" /></window>"#;
-        let tree = parse_template(html, &NullComponent).expect("runtime <image> parsed");
+        // Абсолютный путь: не мутируем глобальный CWD — два параллельных
+        // теста в одном процессе иначе гоняются за общим рабочим каталогом.
+        let src = png.to_string_lossy().replace('\\', "/");
+        let html = format!(
+            r#"<window title="t"><image src="{src}" alt="Alt text" width="100" height="50" /></window>"#
+        );
+        let tree = parse_template(&html, &NullComponent).expect("runtime <image> parsed");
         let img = find_runtime_image(&tree).expect("RuntimeImage обязан быть в дереве");
         match &img.kind {
             NodeKind::RuntimeImage { image, alt } => {
@@ -969,7 +972,6 @@ mod image_runtime_tests {
             matches!(img.style.height, crate::vdom::Size::Px(50.0)),
             "height=\"50\" обязан стать style.height = Px(50)"
         );
-        let _ = std::env::set_current_dir(&old_cwd);
     }
 
     /// Отсутствующий файл → `parse_fail` + None (без panics).
@@ -980,16 +982,16 @@ mod image_runtime_tests {
             Some((d, _)) => d,
             None => return, // sandbox/CI: каталог не создаётся
         };
-        let old_cwd = std::env::current_dir().unwrap();
-        let _ = std::env::set_current_dir(&dir);
+        // Абсолютный путь к несуществующему файлу: не мутируем глобальный CWD.
+        let absent = dir.join("absent.png");
+        let src = absent.to_string_lossy().replace('\\', "/");
         // Файл `absent.png` не существует в этом каталоге — декодирование
         // должно вернуть None (fallback на статическое дерево).
-        let html = r#"<window title="t"><image src="absent.png" /></window>"#;
+        let html = format!(r#"<window title="t"><image src="{src}" /></window>"#);
         assert!(
-            parse_template(html, &NullComponent).is_none(),
+            parse_template(&html, &NullComponent).is_none(),
             "отсутствующий PNG → None"
         );
-        let _ = std::env::set_current_dir(&old_cwd);
     }
 
     /// Несуществующий тег (проверка, что наш новый arm не заслоняет кастомный

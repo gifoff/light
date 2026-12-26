@@ -298,14 +298,16 @@ vdom-матчере (T17), горизонтальная прокрутка та�
   генерацию `NodeKind::Radio`/`Select` в макросе + понятная диагностика),
   BUG-09 (`list` в реестре; сверка реестра с метаданными компонентов в CI).
 - **S2**: BUG-02 (`search --yes` 404 — единый загрузчик), BUG-08 (`--detach`
-  рапортует успех до warm-up build), BUG-10 (optional-зависимости не видны
-  проверке тегов → повторная автоустановка), BUG-11 (`--agent` не создаёт
-  session recorder).
+  рапортует успех до warm-up build) — **закрыто в 0.25.0 (S1.5–S1.6)**,
+  BUG-10 (optional-зависимости не видны проверке тегов → повторная
+  автоустановка), BUG-11 (`--agent` не создаёт session recorder) — **закрыто в
+  0.25.0 (S1.5–S1.6)**.
 - **S3**: BUG-03 (runtime-парсер: `v-else`/`v-else-if`, info вместо
   stderr-ошибки), BUG-04 (атрибуты валидации в `tree`/`state`/`find`),
   BUG-05 (`SELECT`/`set-state` в CLI, опции `<select>` в дереве), BUG-06
   (`FOCUS`/`--window`/`windows`), BUG-07 (кэш инстансов `CustomElement`),
-  BUG-12 (handshake пэра DevTools), BUG-13 (`--stop` по sidecar, не по порту).
+  BUG-12 (handshake пэра DevTools), BUG-13 (`--stop` по sidecar, не по порту) —
+  **закрыто в 0.25.0 (S1.5–S1.6)**.
 - **BUG-14 (найден при релизе 0.24.0)**: `light publish` при недоступности
   crates.io API откатывается на repo-wide git-тег `v<version>` и считает все
   крейты уже опубликованными (в 0.24.0 так пропущены `light-fw`,

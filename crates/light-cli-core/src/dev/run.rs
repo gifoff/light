@@ -14,7 +14,8 @@ use notify::{Config, PollWatcher, Watcher as _};
 use sha2::Digest as _;
 
 use super::args::{
-    DEVTOOLS_PORT, DevArgs, HTML_DEBOUNCE, POLL_INTERVAL, RS_DEBOUNCE, STARTUP_IGNORE,
+    DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DevArgs, HTML_DEBOUNCE, POLL_INTERVAL, RS_DEBOUNCE,
+    STARTUP_IGNORE,
 };
 use super::build::{
     ChangeKind, RebuildOutcome, RebuildStateMachine, WatchAction, WatchState, bin_name,
@@ -23,6 +24,7 @@ use super::build::{
 };
 use super::instance::DevInstance;
 use super::instance::ping;
+use super::lifecycle::DevEvent;
 use super::version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,
     read_fw_core_version_from_lock, read_fw_core_version_from_workspace_toml, same_minor,
@@ -73,6 +75,39 @@ pub fn run_with_instance(
     instance: &mut DevInstance,
 ) -> std::result::Result<i32, std::io::Error> {
     let cwd = std::env::current_dir()?;
+    // ТЗ 0.25.0 S1.5 (BUG-11): `--agent` — автоматически создаём (или
+    // привязываем при `--detach --agent`) session recorder ДО warm-up build и
+    // spawn приложения. Guard живёт до любого выхода (успех, ошибка сборки,
+    // ошибка spawn, тайм-аут handshake, падение/выход приложения, ошибка
+    // watcher) и финализирует сессию (summary.md).
+    let _agent_session = if args.agent {
+        // ТЗ 0.25.0 S1.5 (FIX-TZ §1.2): родитель создал сессию при
+        // `--detach --agent` и передал id через `LIGHT_DEV_AGENT_SESSION` —
+        // привязываемся; при пустом/невалидном/несуществующем id — создаём
+        // новую (fallback), чтобы `--agent` всегда запускал приложение, а не
+        // упал на `Ok(1)`.
+        let guard = match super::super::session::resolve_agent_session(
+            &cwd,
+            std::env::var("LIGHT_DEV_AGENT_SESSION").ok().as_deref(),
+        ) {
+            Ok(guard) => guard,
+            Err(e) => {
+                eprintln!("light dev: не удалось создать agent-сессию: {e}");
+                return Ok(1);
+            }
+        };
+        // Best effort: фиксируем session id в sidecar, чтобы при внешнем
+        // убийстве (`--stop`, eviction) сессию можно было финализировать по
+        // sidecar.
+        let _ = instance.set_session_id(Some(guard.id().to_owned()));
+        eprintln!(
+            "light dev: agent session: .light/agent-sessions/{}",
+            guard.id()
+        );
+        Some(guard)
+    } else {
+        None
+    };
     // Имя пакета: явное значение из CLI или автоопределение по cwd.
     let resolved = args
         .package
@@ -191,6 +226,11 @@ pub fn run_with_instance(
     // Блокирующий `cargo build` в отдельный target-dir. При ошибке — сразу
     // exit 1 (старого процесса нет, «оставлять живым» нечего).
     {
+        // ТЗ 0.25.0 S1.6: фиксируем начало сборки в sidecar (phase=building,
+        // build_status=running), чтобы родитель `--detach` видел прогресс.
+        if let Err(e) = instance.apply_event(DevEvent::BuildStarted) {
+            eprintln!("light dev: не удалось записать старт сборки в sidecar: {e}");
+        }
         // ТЗ 0.16.1, задача 4: статус на stdout до и после сборки, чтобы
         // агент не думал, что «зависло» (раньше выходил только stderr).
         println!("⏳ Сборка (cargo build) — target {:?}…", build_target);
@@ -248,10 +288,16 @@ pub fn run_with_instance(
                     "light dev: warm-up build FAILED (exit {:?}) — exit 1",
                     s.code()
                 );
+                if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
+                    eprintln!("light dev: не удалось записать провал сборки в sidecar: {e}");
+                }
                 return Ok(1);
             }
             Err(e) => {
                 eprintln!("light dev: не удалось запустить `cargo build`: {e} — exit 1");
+                if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
+                    eprintln!("light dev: не удалось записать провал сборки в sidecar: {e}");
+                }
                 return Ok(1);
             }
         }
@@ -265,7 +311,13 @@ pub fn run_with_instance(
                 fresh_bin,
                 build_target.join("debug")
             );
+            if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
+                eprintln!("light dev: не удалось записать провал сборки в sidecar: {e}");
+            }
             return Ok(1);
+        }
+        if let Err(e) = instance.apply_event(DevEvent::BuildSucceeded) {
+            eprintln!("light dev: не удалось записать успех сборки в sidecar: {e}");
         }
     }
 
@@ -313,19 +365,77 @@ pub fn run_with_instance(
     // LIGHT_PRESERVE_STATE=1, поэтому count переживает .rs change, а
     // вычисляемые значения (методы, например status) пересчитываются из нового
     // кода. --preserve-state оставлен как алиас (те же эффекты, что и default).
-    let child = match child_cmd.spawn() {
+    let mut child = match child_cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!(
                 "light dev: не удалось запустить {:?}: {e} — exit 1",
                 first_run_exe
             );
+            // ТЗ 0.25.0 S1.5 (FIX-TZ §1.3): сборка уже успешна (`Succeeded`),
+            // упал spawn приложения — переводим в `Failed` без смены
+            // `build_status`, иначе `DetachTracker` сочтёт это `build_failed`.
+            if let Err(e) = instance.apply_event(DevEvent::AppSpawnFailed) {
+                eprintln!("light dev: не удалось записать провал spawn в sidecar: {e}");
+            }
             return Ok(1);
         }
     };
-    // ТЗ PHASE3-04: фиксируем PID приложения в sidecar.
-    if let Err(e) = instance.set_app_pid(child.id()) {
+    // ТЗ 0.25.0 S1.6: фиксируем PID приложения (AppSpawned) и ждём DevTools
+    // handshake (`PING` → `PONG`), прежде чем запускать watcher и главный цикл.
+    // Готовность = успешная warm-up build + app_pid записан + handshake получен.
+    if let Err(e) = instance.apply_event(DevEvent::AppSpawned(child.id())) {
         eprintln!("light dev: не удалось записать app_pid в sidecar: {e}");
+    }
+    let ready_timeout = args.timeout.unwrap_or(DEFAULT_READY_TIMEOUT);
+    let deadline = Instant::now() + ready_timeout;
+    enum Handshake {
+        Ready,
+        Exited(ExitStatus),
+        Timeout,
+    }
+    let handshake = loop {
+        if ping(DEVTOOLS_PORT) {
+            break Handshake::Ready;
+        }
+        match child.try_wait() {
+            Ok(Some(s)) => break Handshake::Exited(s),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("light dev: ошибка ожидания дочернего процесса: {e}");
+                break Handshake::Exited(ExitStatus::from_raw(1));
+            }
+        }
+        if Instant::now() >= deadline {
+            break Handshake::Timeout;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    match handshake {
+        Handshake::Ready => {
+            if let Err(e) = instance.apply_event(DevEvent::AppReady) {
+                eprintln!("light dev: не удалось записать готовность в sidecar: {e}");
+            }
+            eprintln!("light dev: приложение готово (DevTools handshake получен)");
+        }
+        Handshake::Exited(status) => {
+            let code = status.code().unwrap_or(1);
+            eprintln!(
+                "light dev: приложение завершилось (exit {code}) до DevTools handshake — exit {code}"
+            );
+            if let Err(e) = instance.apply_event(DevEvent::HandshakeFailed) {
+                eprintln!("light dev: не удалось записать провал handshake в sidecar: {e}");
+            }
+            return Ok(code.max(1));
+        }
+        Handshake::Timeout => {
+            eprintln!("light dev: app не ответил на PING за {ready_timeout:?} — останавливаю");
+            kill_child(&mut child);
+            if let Err(e) = instance.apply_event(DevEvent::HandshakeFailed) {
+                eprintln!("light dev: не удалось записать провал handshake в sidecar: {e}");
+            }
+            return Ok(1);
+        }
     }
 
     // ТЗ 0.14.2-B: общая обёртка для thread-safe доступа (main loop + rebuild
@@ -801,6 +911,17 @@ pub fn run_with_instance(
             Ev::RebuildDone(exit_code) => {
                 // Фоновая сборка закончилась. State-machine решает: swap или keep-old.
                 let outcome = sm.poll_outcome(exit_code);
+                // ТЗ 0.25.0 S1.6: фиксируем результат фоновой сборки в sidecar
+                // (фаза остаётся ready; best-effort, на поведение swap не влияет).
+                if let RebuildOutcome::Success = outcome {
+                    if let Err(e) = instance.apply_event(DevEvent::BuildSucceeded) {
+                        eprintln!("light dev: не удалось записать успех сборки в sidecar: {e}");
+                    }
+                } else {
+                    if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
+                        eprintln!("light dev: не удалось записать провал сборки в sidecar: {e}");
+                    }
+                }
                 if let RebuildOutcome::Success = outcome {
                     // === SWAP: SAVE_STATE → copy fresh → kill old → spawn new ===
                     // Порядок (ТЗ 0.14.2-B-fix2 3): copy работает и на живом
@@ -975,6 +1096,11 @@ pub fn run_with_instance(
                     }
                     eprintln!("light dev: rebuild started (old app still running)");
                     sm.start();
+                    // ТЗ 0.25.0 S1.6: фиксируем старт фоновой сборки в sidecar
+                    // (фаза остаётся ready, статус running).
+                    if let Err(e) = instance.apply_event(DevEvent::BuildStarted) {
+                        eprintln!("light dev: не удалось записать старт сборки в sidecar: {e}");
+                    }
                     // Собираем команду для background build. `build_target` —
                     // тот же путь, что и в warm-up (workspace_root/hot-build).
                     let mut cmd = Command::new("cargo");
@@ -1000,6 +1126,12 @@ pub fn run_with_instance(
                             eprintln!("light dev: не удалось запустить `cargo build`: {e}");
                             // Сбрасываем флаг: сборка не стартовала, old остаётся.
                             sm.poll_outcome(1);
+                            // ТЗ 0.25.0 S1.6: сборка не стартовала — фиксируем провал.
+                            if let Err(e) = instance.apply_event(DevEvent::BuildFailed) {
+                                eprintln!(
+                                    "light dev: не удалось записать провал сборки в sidecar: {e}"
+                                );
+                            }
                         }
                     }
                 }

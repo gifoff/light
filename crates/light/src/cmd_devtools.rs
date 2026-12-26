@@ -243,26 +243,56 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                 println!("Session started: .light/agent-sessions/{id}");
             }
             SessionAction::Stop => {
-                let cur = light_fw_cli_core::session::active_session_id(&cwd)
-                    .ok_or_else(|| anyhow::anyhow!("no active session"))?;
-                let summary = light_fw_cli_core::session::stop_session(&cwd, &cur)?;
-                println!(
-                    "Session stopped. Summary: {:?}",
-                    summary.strip_prefix(&cwd)?
-                );
-                // ТЗ PHASE3-04: останавливаем и экземпляр `light dev` (lock +
-                // sidecar + порты 9228/9229) — best effort, как и сессия.
+                // ТЗ 0.25.0 S1.5 (BUG-11 + BUG-13): останавливаем экземпляр по
+                // sidecar (не возвращаем ForeignPort; чужой процесс на 9229 не
+                // трогаем). FIX-TZ §1.8: до остановки запоминаем активную
+                // сессию (current) **и** `session_id` из sidecar; после
+                // остановки (в т.ч. при `Err`) best-effort финализуем все
+                // уникальные id и печатаем relative-путь summary с `/`.
+                let active_id = light_fw_cli_core::session::active_session_id(&cwd);
+                let sidecar_id = light_fw_cli_core::dev::instance::current_sidecar(&cwd)
+                    .and_then(|sc| sc.session_id);
                 let outcome = light_fw_cli_core::dev::instance::stop(
                     &cwd,
                     light_fw_cli_core::dev::DEVTOOLS_PORT,
                 );
+                // При ошибке сначала фиксируем её в stderr.
+                if let Err(e) = &outcome {
+                    eprintln!("light devtools session stop: не удалось остановить instance: {e}");
+                }
+                // Best-effort финализация всех уникальных id (current + sidecar);
+                // `stop` мог уже финализировать sidecar-сессию — финализация
+                // идемпотентна.
+                let mut ids: Vec<String> = Vec::new();
+                if let Some(id) = active_id.clone() {
+                    ids.push(id);
+                }
+                if let Some(id) = sidecar_id.clone()
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                for id in &ids {
+                    match light_fw_cli_core::session::finalize_session(&cwd, id) {
+                        Ok(Some(summary)) => {
+                            println!(
+                                "Session stopped. Summary: {}",
+                                crate::cmd_dev::relative_summary_path(&summary, &cwd)
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!(
+                            "light devtools session stop: не удалось финализировать сессию: {e}"
+                        ),
+                    }
+                }
                 match outcome {
                     Ok(light_fw_cli_core::dev::StopOutcome::Stopped {
                         supervisor_pid,
                         app_pid,
                     }) => {
                         println!(
-                            "light dev instance stopped: supervisor {}, app {}; ports 9228/9229 freed",
+                            "light dev instance stopped: supervisor {}, app {}",
                             supervisor_pid
                                 .map(|p| p.to_string())
                                 .unwrap_or_else(|| "-".to_owned()),
@@ -271,13 +301,13 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                                 .unwrap_or_else(|| "-".to_owned())
                         );
                     }
-                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {}
-                    Err(e) => {
-                        eprintln!(
-                            "light devtools session stop: не удалось остановить instance: {e}"
-                        );
-                        return Ok(1);
+                    Ok(light_fw_cli_core::dev::StopOutcome::NoInstance) => {
+                        if active_id.is_none() && sidecar_id.is_none() {
+                            // Ни сессии, ни экземпляра: прежний контракт.
+                            return Err(anyhow::anyhow!("no active session"));
+                        }
                     }
+                    Err(_) => return Ok(1),
                 }
             }
         }

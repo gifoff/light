@@ -268,8 +268,21 @@ mod tests {
         apply_remove(&app, &runner, &plan, &RemoveOptions::default()).expect("apply");
 
         let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
-        assert!(!text.contains("light-fw-element-form"));
-        assert!(text.contains("full = [\"light/x\"]") || text.contains("default = [\"full\"]"));
+        assert!(!text.contains("light-fw-element-form"), "{text}");
+        // Variant A: опустевшие `full`/`element-form` удалены, а их имя убрано
+        // из `default` — иначе `default` ссылалась бы на несуществующую фичу.
+        assert!(
+            text.contains("default = []"),
+            "default очищен от удалённой фичи: {text}"
+        );
+        assert!(
+            !text.contains("default = [\"full\"]"),
+            "default не ссылается на full: {text}"
+        );
+        assert!(
+            !text.contains("full = ["),
+            "опустевшая full удалена: {text}"
+        );
         assert!(app.join("light.lock").exists());
 
         let lock = std::fs::read_to_string(app.join("light.lock")).expect("read lock");
