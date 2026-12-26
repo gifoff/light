@@ -292,6 +292,13 @@ pub fn compare_tags_with_features(
 /// Строит [`CheckReport`] по проекту: сканирует теги, читает установленные
 /// компоненты через `cargo metadata`, сопоставляет со встроенным реестром.
 pub fn build_check_report(project_root: &Path) -> crate::Result<CheckReport> {
+    let cargo_path = project_root.join("Cargo.toml");
+    if !cargo_path.is_file() {
+        return Err(crate::Error::Manifest(format!(
+            "Cargo.toml не найден в {}",
+            project_root.display()
+        )));
+    }
     let used = scan_used_tags(project_root)?;
     let installed_raw = load_installed(project_root)?;
     let installed: Vec<ComponentInfo> = installed_raw.into_iter().map(meta_to_info).collect();
