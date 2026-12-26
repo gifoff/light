@@ -106,6 +106,102 @@ fn check_basic_project_succeeds() {
         .stdout(predicate::str::contains("Установлено: нет"));
 }
 
+/// T-01: `light check` на несуществующем пути (`--path`) — exit 1, понятная
+/// ошибка в stderr, пустой stdout (без «Установлено»/`installed`).
+#[test]
+fn check_nonexistent_path_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg("--path")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+    assert!(
+        err.contains(missing.display().to_string().as_str()),
+        "stderr должен содержать путь: {err}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("Установлено"),
+        "stdout не должен содержать 'Установлено': {stdout}"
+    );
+    assert!(
+        !stdout.contains("installed"),
+        "stdout не должен содержать 'installed': {stdout}"
+    );
+}
+
+/// T-01: позиционный аргумент — то же поведение (`--path`/позиция).
+#[test]
+fn check_nonexistent_path_positional_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent-pos");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+}
+
+/// T-01: `--format json` на несуществующем пути — exit 1, stderr с ошибкой,
+/// не печатает фиктивный успешный JSON.
+#[test]
+fn check_nonexistent_path_json_format_fails_with_clear_error() {
+    let scratch = scratch_dir("check-nonexistent-json");
+    let missing = scratch.path().join("does-not-exist");
+    let output = light()
+        .arg("check")
+        .arg("--format")
+        .arg("json")
+        .arg("--path")
+        .arg(&missing)
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("installed"),
+        "stdout не должен содержать фиктивный JSON: {stdout}"
+    );
+}
+
+/// T-01: существующий каталог без `Cargo.toml` — exit 1, `Cargo.toml не найден`.
+#[test]
+fn check_directory_without_cargo_toml_fails() {
+    let scratch = scratch_dir("check-no-cargo-toml");
+    let output = light()
+        .arg("check")
+        .arg("--path")
+        .arg(scratch.path())
+        .output()
+        .expect("run light");
+    assert_eq!(output.status.code(), Some(1), "expected exit 1");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("Cargo.toml не найден"),
+        "stderr должен содержать 'Cargo.toml не найден': {err}"
+    );
+}
+
 #[test]
 fn check_reports_missing_component() {
     light()

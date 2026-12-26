@@ -1,5 +1,20 @@
 # Известные проблемы с тестами
 
+## 0.25.0 (2026-12-26): pre-existing cwd race в light-vdom image-тестах
+
+- **Симптом:** CI `Tests (ubuntu-latest)` красный (run `51932448190`, job
+  `160564314612`): `runtime_image_decodes_and_lays_out` —
+  `<image> не удалось прочитать файл "temp.png": No such file or directory
+  (os error 2)`; `test result: FAILED. 120 passed; 1 failed`.
+- **Причина:** `runtime_image_decodes_and_lays_out` и
+  `runtime_image_missing_file_returns_none` (`crates/light-vdom/src/runtime/tests.rs`)
+  мутировали глобальный `std::env::set_current_dir(...)` и выполнялись параллельно
+  в одном процессе — `std::fs::read("temp.png")` выполнялся в чужом каталоге.
+- **Фикс:** абсолютный путь в `<image src>` вместо относительного, убрано
+  `std::env::set_current_dir` из обоих тестов. Коммит `test: fix pre-existing
+  cwd race in light-vdom image tests`.
+- **Приоритет:** закрыто.
+
 ## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
 
 - **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает
