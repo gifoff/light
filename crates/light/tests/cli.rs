@@ -1653,6 +1653,7 @@ fn dev_detach_waits_for_build_and_app_readiness() {
     let _guard = dev_instance_lock();
     let dir = temp_copy("dev-dummy");
     let guard = DevInstanceGuard::new(dir.path());
+    // ТЗ 0.25.0 S2.1 (C7): NO_COLOR=1 — в выводе не должно быть ANSI-символов.
     let output = light()
         .arg("dev")
         .arg("--detach")
@@ -1660,6 +1661,7 @@ fn dev_detach_waits_for_build_and_app_readiness() {
         .arg("--timeout")
         .arg("60")
         .current_dir(dir.path())
+        .env("NO_COLOR", "1")
         .output()
         .expect("run light --detach");
     assert!(
@@ -1669,6 +1671,11 @@ fn dev_detach_waits_for_build_and_app_readiness() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("\u{1b}["),
+        "stderr не должен содержать ANSI-символы при NO_COLOR=1: {stderr}"
+    );
     let first_line = stdout.lines().next().expect("первая строка");
     let json: serde_json::Value =
         serde_json::from_str(first_line).expect("валидный JSON в первой строке");

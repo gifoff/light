@@ -245,8 +245,10 @@ pub fn run_with_instance(
 
         // ТЗ 0.17.4: спиннер — каждые 2 с обновляем elapsed-время в stderr,
         // чтобы пользователь видел прогресс длительной сборки.
+        // ТЗ 0.25.0 S2.1 (C7): при `!color_enabled()` (NO_COLOR / не-TTY)
+        // спиннер не создаётся — прогресс-строки с `\x1b[2K` не нужны.
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let spinner = {
+        let spinner = if crate::output::color_enabled() {
             use std::io::Write as _;
             use std::sync::atomic::Ordering;
             let stop2 = stop.clone();
@@ -266,6 +268,8 @@ pub fn run_with_instance(
                 let _ = write!(err, "\r\x1b[2K");
                 let _ = err.flush();
             })
+        } else {
+            thread::spawn(|| {})
         };
 
         let status = match cmd.spawn() {
