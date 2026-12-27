@@ -202,7 +202,7 @@ mod tests {
         // Каждый вариант — «представитель», который мы сами конструируем.
         let cases: Vec<(Error, &str)> = vec![
             (
-                Error::Io(std::io::Error::new(std::io::ErrorKind::Other, "io")),
+                Error::Io(std::io::Error::other("io")),
                 "io",
             ),
             (
@@ -236,10 +236,7 @@ mod tests {
                 "walkdir",
             ),
             (
-                Error::Ignore(ignore::Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "ignore",
-                ))),
+                Error::Ignore(ignore::Error::Io(std::io::Error::other("ignore"))),
                 "ignore",
             ),
             (Error::TemplateParse("tpl".to_owned()), "template_parse"),

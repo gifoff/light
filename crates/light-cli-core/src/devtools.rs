@@ -221,16 +221,10 @@ fn negotiate(
 ) -> std::result::Result<(TcpStream, u32), DevtoolsError> {
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
     if stream.write_all(b"HELLO\n").is_err() {
-        return Err(DevtoolsError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "failed to send HELLO",
-        )));
+        return Err(DevtoolsError::Io(std::io::Error::other("failed to send HELLO")));
     }
     if stream.flush().is_err() {
-        return Err(DevtoolsError::Io(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "failed to flush HELLO",
-        )));
+        return Err(DevtoolsError::Io(std::io::Error::other("failed to flush HELLO")));
     }
     // Ошибка чтения (таймаут, разрыв, пустой ответ) — пир не Light.
     let line = read_line(&mut stream).map_err(|_| DevtoolsError::ForeignPeer { port })?;
@@ -249,16 +243,10 @@ fn negotiate(
         // Legacy-пир 0.24.x (не знает `HELLO`): подтверждаем `PING` → `PONG`.
         stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
         if stream.write_all(b"PING\n").is_err() {
-            return Err(DevtoolsError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "failed to send PING",
-            )));
+            return Err(DevtoolsError::Io(std::io::Error::other("failed to send PING")));
         }
         if stream.flush().is_err() {
-            return Err(DevtoolsError::Io(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "failed to flush PING",
-            )));
+            return Err(DevtoolsError::Io(std::io::Error::other("failed to flush PING")));
         }
         let pong = read_line(&mut stream).map_err(|_| DevtoolsError::ForeignPeer { port })?;
         if pong.trim() == "PONG" {

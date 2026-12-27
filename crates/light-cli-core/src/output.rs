@@ -53,7 +53,7 @@ pub fn color_enabled() -> bool {
 /// `is_tty` и `NO_COLOR` не задан непустым значением (`None` или `Some("")`
 /// не отключают; `Some("1")`/`Some("0")`/любое другое значение — выключает).
 pub fn color_enabled_for(no_color: Option<&str>, is_tty: bool) -> bool {
-    is_tty && no_color.map_or(true, |v| v.is_empty())
+    is_tty && no_color.is_none_or(|v| v.is_empty())
 }
 
 #[cfg(test)]
