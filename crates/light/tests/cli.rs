@@ -2489,3 +2489,170 @@ fn dev_noninteractive_without_yes_exits_one_with_hint() {
     let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
     assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
 }
+
+// ─────────────── 0.25.0 S1.7 (BUG-09): `<list>` E2E ─────────────────────────────
+
+/// Заменяет относительные path-зависимости фикстуры (`../../../../light-fw`)
+/// абсолютными (только `/` в TOML-путь).
+///
+/// Фикстура `list-e2e` зависит от реальных крейтов воркспейса через path —
+/// после `temp_copy` относительные пути больше не ведут в репозиторий, а
+/// только абсолютные (рассчитаны от `CARGO_MANIFEST_DIR`) работают.
+/// На Windows `canonicalize` может вернуть путь с расширенным префиксом
+/// `\\?\` — его срезаем, иначе TOML-путь станет невалидным.
+fn patch_fixture_path_deps(dir: &Path) {
+    let raw = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .canonicalize()
+        .expect("canonicalize repo root")
+        .to_string_lossy()
+        .to_string();
+    // На Windows `canonicalize` может вернуть префикс `\\?\` — срезаем строково.
+    let repo_root = PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(&raw));
+    let app_toml = dir.join("Cargo.toml");
+    let toml = std::fs::read_to_string(&app_toml).expect("read Cargo.toml");
+    let toml = toml
+        .replace(
+            "\"../../../../light-fw-ui\"",
+            &format!(
+                "\"{}\"",
+                repo_root
+                    .join("crates")
+                    .join("light-fw-ui")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        )
+        .replace(
+            "\"../../../../light-fw\"",
+            &format!(
+                "\"{}\"",
+                repo_root
+                    .join("crates")
+                    .join("light-fw")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        );
+    std::fs::write(&app_toml, toml).expect("write Cargo.toml");
+}
+
+/// ТЗ 0.25.0 S1.7 (BUG-09): E2E `light dev` с `<list>` — приложение (path-
+/// зависимости на реальные `light-fw`/`light-fw-ui`, фича `widget-list`)
+/// компилируется в оффлайн-режиме, и `light dev --detach` доходит до
+/// `phase: ready` без автоустановки компонентов.
+///
+/// Сборка фикстуры медленная: `light-fw-ui` → `light-gui` → winit тянет
+/// полный GUI-дерево (холодная сборка ~90 с). `--timeout` — это ожидание
+/// готовности РОДИТЕЛЯ (сборка идёт в дочернем), поэтому задан с запасом.
+/// Оффлайн принудительно через `CARGO_NET_OFFLINE` (флаг `--offline` ломает
+/// ре-spawn: `extra_cargo_args` передаётся как plain-флаги без `--`).
+#[test]
+fn dev_list_e2e_offline_builds_and_ready() {
+    let _lock = dev_instance_lock();
+    let dir = temp_copy("list-e2e");
+    patch_fixture_path_deps(dir.path());
+
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("600")
+        .current_dir(dir.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .output()
+        .expect("run light --detach");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout.lines().next().expect("первая строка");
+    let json: serde_json::Value =
+        serde_json::from_str(first_line).expect("валидный JSON в первой строке");
+    assert_eq!(json["ok"], true, "ok == true");
+    assert_eq!(json["phase"], "ready", "phase == ready");
+    assert_eq!(
+        json["build_status"], "succeeded",
+        "build_status == succeeded"
+    );
+    assert_eq!(json["app_ready"], true, "app_ready == true");
+    assert_eq!(json["devtools_port"], 9229, "devtools_port == 9229");
+
+    // Уборка: останавливаем экземпляр и проверяем, что процессов и порта нет.
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light --stop");
+    assert!(
+        stop.status.success(),
+        "stop exit 0, stderr={}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    // Sidecar удалён.
+    assert!(
+        !dir.path().join(".light").join("dev-instance.json").exists(),
+        "sidecar удалён после stop"
+    );
+    // Порт 9229 свободен (слушатель закрыт, процесса нет).
+    let port_free = (0..20).any(|_| {
+        if std::net::TcpStream::connect(("127.0.0.1", 9229)).is_err() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        false
+    });
+    assert!(port_free, "порт 9229 свободен после stop");
+}
+
+/// ТЗ 0.25.0 S1.7 (BUG-09): `light dev` в non-TTY без `--yes` на проекте, где
+/// `<list>` доступен, но не установлен (`light-fw-ui` без `widget-list`) —
+/// exit 1 с подсказками `light add`/`--yes`, без установки, без изменений
+/// `Cargo.toml` и без запуска сборки.
+#[test]
+fn dev_noninteractive_without_yes_list_available_exits_one_with_hint() {
+    let dir = temp_copy("list-project");
+    let before = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    // Оффлайн: `cargo metadata` быстро падает (пакет `light = "0.1"` не существует),
+    // и срабатывает manifest-fallback — поведение детерминировано независимо от сети.
+    let output = light()
+        .arg("dev")
+        .arg("--no-web")
+        .write_stdin("")
+        .current_dir(dir.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .expect("run light dev");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let all = format!("{stdout}{stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(all.contains("--yes"), "ожидалась подсказка --yes: {all}");
+    assert!(
+        all.contains("light add light-fw-ui"),
+        "ожидалась инструкция light add: {all}"
+    );
+    assert!(
+        all.contains("<list>"),
+        "ожидался тег <list> в подсказке: {all}"
+    );
+    let after = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read Cargo.toml");
+    assert_eq!(before, after, "Cargo.toml не должен измениться: {after}");
+    // Сборка не должна запуститься (target/ не создаётся).
+    assert!(
+        !dir.path().join("target").exists(),
+        "target/ не должен быть создан (сборка не запускалась)"
+    );
+}
