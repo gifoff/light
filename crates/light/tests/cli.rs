@@ -2656,3 +2656,96 @@ fn dev_noninteractive_without_yes_list_available_exits_one_with_hint() {
         "target/ не должен быть создан (сборка не запускалась)"
     );
 }
+
+// ─────────────── 0.25.0 S2.1 (D4): `light capabilities` ────────────────────────
+
+/// ТЗ 0.25.0 S2.1 (D4): `light capabilities --json` работает вне проекта
+/// (пустой каталог), exit 0, stdout — валидный JSON со всеми полями.
+#[test]
+fn capabilities_json_works_outside_project() {
+    let dir = scratch_dir("capabilities-json");
+    let output = light()
+        .arg("capabilities")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light capabilities --json");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(value["ok"], true, "ok == true");
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"), "version == версия workspace");
+    assert!(value["platform"]["os"].is_string(), "os string");
+    assert!(!value["platform"]["os"].as_str().unwrap().is_empty(), "os non-empty");
+    assert!(value["platform"]["arch"].is_string());
+    assert!(value["platform"]["family"].is_string());
+    assert!(value["features"].is_array());
+    assert!(value["backend"].is_string());
+    assert_eq!(value["devtools"]["protocol_version"], 1, "devtools.protocol_version == 1");
+    assert_eq!(value["devtools"]["handshake"], "HELLO", "devtools.handshake == HELLO");
+    assert!(value["devtools"]["commands"].is_array());
+    let protocol_commands: Vec<String> = value["devtools"]["commands"].as_array().unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for expected in ["HELLO", "PING", "QUIT", "TREE", "SNAPSHOT", "SHOT"] {
+        assert!(
+            protocol_commands.iter().any(|c| c == expected),
+            "devtools.commands должен содержать {expected}: {protocol_commands:?}"
+        );
+    }
+    let commands: Vec<String> = value["commands"].as_array().unwrap().iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for expected in ["add", "build", "capabilities", "check", "dev", "devtools", "doctor",
+        "init", "lock", "publish", "remove", "search", "suggest", "update", "vendor"] {
+        assert!(
+            commands.iter().any(|c| c == expected),
+            "commands должен содержать {expected}: {commands:?}"
+        );
+    }
+    assert!(value["session"]["supported"] == true, "session.supported == true");
+    assert_eq!(value["session"]["dir"], ".light/agent-sessions");
+}
+
+/// ТЗ 0.25.0 S2.1 (D4): `light capabilities` (без `--json`) — текст с
+/// версией, протоколом DevTools и session recorder.
+#[test]
+fn capabilities_text_output() {
+    let dir = scratch_dir("capabilities-text");
+    let output = light()
+        .arg("capabilities")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light capabilities");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("light "), "не найден 'light ': {stdout}");
+    assert!(stdout.contains("devtools protocol: 1"), "не найден 'devtools protocol: 1': {stdout}");
+    assert!(stdout.contains("session: supported"), "не найден 'session: supported': {stdout}");
+}
+
+/// ТЗ 0.25.0 S2.1 (D4): `light --help` перечисляет подкоманду `capabilities`.
+#[test]
+fn capabilities_help_lists_command() {
+    let output = light()
+        .arg("--help")
+        .output()
+        .expect("run light --help");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("capabilities"),
+        "help не содержит 'capabilities': {stdout}"
+    );
+}
