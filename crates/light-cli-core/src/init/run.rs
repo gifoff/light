@@ -45,8 +45,9 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
                 PathBuf::from("src").join("main.rs"),
                 HEADLESS_MAIN.to_string(),
             ),
-            // `AGENTS.md` собирается на лету: quickstart + правила агента +
-            // CLI 0.21.0 + структура проекта (см. `render_agents_md`).
+            // `AGENTS.md` собирается на лету: правила агента + quickstart +
+            // примечание о недоступности GUI + CLI + структура проекта
+            // (см. `render_agents_md`).
             (
                 PathBuf::from("AGENTS.md"),
                 render_agents_md(
@@ -80,9 +81,9 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
             CARGO_CONFIG.to_string(),
         ),
         (PathBuf::from("light.config.json"), LIGHT_CONFIG.to_string()),
-        // `AGENTS.md` собирается на лету из актуальных текстов (quickstart +
-        // правила агента + CLI 0.21.0 + структура проекта); локальные копии
-        // guide/cli в `docs/` не создаются.
+        // `AGENTS.md` собирается на лету из актуальных текстов (правила
+        // агента + quickstart + DevTools + CLI + структура проекта);
+        // локальные копии guide/cli в `docs/` не создаются.
         (
             PathBuf::from("AGENTS.md"),
             render_agents_md(
