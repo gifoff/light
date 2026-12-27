@@ -43,6 +43,7 @@ fn handle(mut stream: TcpStream) {
         let cmd = line.trim().to_owned();
         line.clear();
         let resp: &str = match cmd.as_str() {
+            "HELLO" => "LIGHT-DEVTOOLS 1",
             "PING" => "PONG",
             "SHUTDOWN" => "ok",
             "SAVE_ALL" => "ok",

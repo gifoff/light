@@ -1653,6 +1653,7 @@ fn dev_detach_waits_for_build_and_app_readiness() {
     let _guard = dev_instance_lock();
     let dir = temp_copy("dev-dummy");
     let guard = DevInstanceGuard::new(dir.path());
+    // ТЗ 0.25.0 S2.1 (C7): NO_COLOR=1 — в выводе не должно быть ANSI-символов.
     let output = light()
         .arg("dev")
         .arg("--detach")
@@ -1660,6 +1661,7 @@ fn dev_detach_waits_for_build_and_app_readiness() {
         .arg("--timeout")
         .arg("60")
         .current_dir(dir.path())
+        .env("NO_COLOR", "1")
         .output()
         .expect("run light --detach");
     assert!(
@@ -1669,6 +1671,11 @@ fn dev_detach_waits_for_build_and_app_readiness() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("\u{1b}["),
+        "stderr не должен содержать ANSI-символы при NO_COLOR=1: {stderr}"
+    );
     let first_line = stdout.lines().next().expect("первая строка");
     let json: serde_json::Value =
         serde_json::from_str(first_line).expect("валидный JSON в первой строке");
@@ -2654,5 +2661,465 @@ fn dev_noninteractive_without_yes_list_available_exits_one_with_hint() {
     assert!(
         !dir.path().join("target").exists(),
         "target/ не должен быть создан (сборка не запускалась)"
+    );
+}
+
+// ─────────────── 0.25.0 S2.1 (D4): `light capabilities` ────────────────────────
+
+/// ТЗ 0.25.0 S2.1 (D4): `light capabilities --json` работает вне проекта
+/// (пустой каталог), exit 0, stdout — валидный JSON со всеми полями.
+#[test]
+fn capabilities_json_works_outside_project() {
+    let dir = scratch_dir("capabilities-json");
+    let output = light()
+        .arg("capabilities")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light capabilities --json");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(value["ok"], true, "ok == true");
+    assert_eq!(
+        value["version"],
+        env!("CARGO_PKG_VERSION"),
+        "version == версия workspace"
+    );
+    assert!(value["platform"]["os"].is_string(), "os string");
+    assert!(
+        !value["platform"]["os"].as_str().unwrap().is_empty(),
+        "os non-empty"
+    );
+    assert!(value["platform"]["arch"].is_string());
+    assert!(value["platform"]["family"].is_string());
+    assert!(value["features"].is_array());
+    assert!(value["backend"].is_string());
+    assert_eq!(
+        value["devtools"]["protocol_version"], 1,
+        "devtools.protocol_version == 1"
+    );
+    assert_eq!(
+        value["devtools"]["handshake"], "HELLO",
+        "devtools.handshake == HELLO"
+    );
+    assert!(value["devtools"]["commands"].is_array());
+    let protocol_commands: Vec<String> = value["devtools"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for expected in ["HELLO", "PING", "QUIT", "TREE", "SNAPSHOT", "SHOT"] {
+        assert!(
+            protocol_commands.iter().any(|c| c == expected),
+            "devtools.commands должен содержать {expected}: {protocol_commands:?}"
+        );
+    }
+    let commands: Vec<String> = value["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for expected in [
+        "add",
+        "build",
+        "capabilities",
+        "check",
+        "dev",
+        "devtools",
+        "doctor",
+        "init",
+        "lock",
+        "publish",
+        "remove",
+        "search",
+        "suggest",
+        "update",
+        "vendor",
+    ] {
+        assert!(
+            commands.iter().any(|c| c == expected),
+            "commands должен содержать {expected}: {commands:?}"
+        );
+    }
+    assert!(
+        value["session"]["supported"] == true,
+        "session.supported == true"
+    );
+    assert_eq!(value["session"]["dir"], ".light/agent-sessions");
+}
+
+/// ТЗ 0.25.0 S2.1 (D4): `light capabilities` (без `--json`) — текст с
+/// версией, протоколом DevTools и session recorder.
+#[test]
+fn capabilities_text_output() {
+    let dir = scratch_dir("capabilities-text");
+    let output = light()
+        .arg("capabilities")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light capabilities");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("light "), "не найден 'light ': {stdout}");
+    assert!(
+        stdout.contains("devtools protocol: 1"),
+        "не найден 'devtools protocol: 1': {stdout}"
+    );
+    assert!(
+        stdout.contains("session: supported"),
+        "не найден 'session: supported': {stdout}"
+    );
+}
+
+/// ТЗ 0.25.0 S2.1 (D4): `light --help` перечисляет подкоманду `capabilities`.
+#[test]
+fn capabilities_help_lists_command() {
+    let output = light().arg("--help").output().expect("run light --help");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("capabilities"),
+        "help не содержит 'capabilities': {stdout}"
+    );
+}
+
+// ─────────────── 0.25.0 S2.1 (BUG-12): DevTools handshake E2E ──────────────────
+
+/// Поднимает чужой DevTools-сервер на ephemeral-порте: принимает одно
+/// соединение, отвечает на каждую полученную строку через `respond` и
+/// закрывается после EOF от клиента.
+fn fake_devtools_server(
+    respond: impl Fn(&str) -> String + Send + 'static,
+) -> (u16, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        use std::io::{BufRead, Write as _};
+        let (stream, _) = listener.accept().expect("accept");
+        let mut stream = stream;
+        let mut line = String::new();
+        loop {
+            let n = std::io::BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read_line");
+            if n == 0 {
+                break;
+            }
+            let mut response = respond(line.trim());
+            if !response.ends_with('\n') {
+                response.push('\n');
+            }
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            line.clear();
+        }
+    });
+    (port, handle)
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): чужой листенер → exit 1, JSON-ошибка в stdout,
+/// чужой payload нигде не печатается.
+#[test]
+fn devtools_foreign_listener_json_error_exit_one() {
+    let (port, handle) = fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools tree --json");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(value["ok"], false, "ok == false");
+    assert_eq!(
+        value["error"]["code"], "devtools_foreign_peer",
+        "code == devtools_foreign_peer"
+    );
+    assert!(value["error"]["message"].is_string(), "message строка");
+    assert!(
+        !stdout.contains("SECRET-FOREIGN-RESPONSE"),
+        "stdout не должен содержать чужой payload: {stdout}"
+    );
+    assert!(
+        !stderr.contains("SECRET-FOREIGN-RESPONSE"),
+        "stderr не должен содержать чужой payload: {stderr}"
+    );
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): чужой листенер без `--json` → exit 1, текст в
+/// stderr, stdout пуст, чужой payload не печатается.
+#[test]
+fn devtools_foreign_listener_text_error() {
+    let (port, handle) = fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .output()
+        .expect("run light devtools tree");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stdout.contains("SECRET-FOREIGN-RESPONSE"),
+        "stdout не должен содержать чужой payload: {stdout}"
+    );
+    assert!(
+        !stderr.contains("SECRET-FOREIGN-RESPONSE"),
+        "stderr не должен содержать чужой payload: {stderr}"
+    );
+    assert!(
+        stderr.contains("не процессом Light") || stderr.contains("handshake"),
+        "stderr должен содержать текст ошибки handshake: {stderr}"
+    );
+    assert!(stdout.is_empty(), "stdout должен быть пустым: {stdout}");
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): сервер, отвечающий `PONG` на всё (старая дыра) →
+/// exit 1, `devtools_foreign_peer`.
+#[test]
+fn devtools_pong_only_listener_rejected() {
+    let (port, handle) = fake_devtools_server(|_| "PONG\n".to_string());
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools tree --json");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(
+        value["error"]["code"], "devtools_foreign_peer",
+        "code == devtools_foreign_peer"
+    );
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): fake Light v1 — handshake проходит, UTF-8-ответ
+/// (кириллица) приходит без искажений.
+#[test]
+fn devtools_light_v1_roundtrip_utf8() {
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "TREE" => r#"{"tree":[{"tag":"div","text":"Привет, мир"}]}"#.to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools tree --json");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Привет, мир"),
+        "stdout должен содержать кириллицу без искажений: {stdout}"
+    );
+    assert!(
+        !stdout.contains("Ð"),
+        "кириллица не должна искажаться в Latin-1: {stdout}"
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert!(value.is_object(), "ответ должен быть JSON-объектом");
+
+    // Без `--json` — pretty JSON, exit 0.
+    let (port2, handle2) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "TREE" => r#"{"tree":[{"tag":"div","text":"Привет, мир"}]}"#.to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port2.to_string())
+        .output()
+        .expect("run light devtools tree");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Привет, мир"),
+        "pretty-вывод должен содержать кириллицу: {stdout}"
+    );
+    let _ = handle.join();
+    let _ = handle2.join();
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): несовместимая версия протокола → exit 1,
+/// `devtools_protocol_unsupported`, сообщение с версиями 999 и 1.
+#[test]
+fn devtools_light_protocol_mismatch_json() {
+    let (port, handle) = fake_devtools_server(|_| "LIGHT-DEVTOOLS 999\n".to_string());
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools tree --json");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(
+        value["error"]["code"], "devtools_protocol_unsupported",
+        "code == devtools_protocol_unsupported"
+    );
+    let message = value["error"]["message"].as_str().expect("message строка");
+    assert!(
+        message.contains("999"),
+        "message содержит версию пиром: {message}"
+    );
+    assert!(
+        message.contains("1"),
+        "message содержит версию CLI: {message}"
+    );
+    let _ = handle.join();
+
+    // Без `--json` — stderr с текстом о несовместимости.
+    let (port2, handle2) = fake_devtools_server(|_| "LIGHT-DEVTOOLS 999\n".to_string());
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port2.to_string())
+        .output()
+        .expect("run light devtools tree (text)");
+    assert_eq!(output.status.code(), Some(1), "ожидался exit 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("несовместимая версия протокола DevTools"),
+        "stderr должен содержать текст о несовместимости: {stderr}"
+    );
+    let _ = handle2.join();
+}
+
+/// ТЗ 0.25.0 S2.1 (BUG-12): порт не слушается → exit 1,
+/// `devtools_not_running`.
+#[test]
+fn devtools_not_running_json() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener); // порт свободен: никто не слушает
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools tree --json");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(
+        value["error"]["code"], "devtools_not_running",
+        "code == devtools_not_running"
+    );
+    let message = value["error"]["message"].as_str().expect("message строка");
+    assert!(
+        message.contains("Приложение не запущено"),
+        "message содержит 'Приложение не запущено': {message}"
+    );
+}
+
+/// ТЗ 0.25.0 S2.1: `find --attr no-equals` → exit 1, `devtools_bad_args`
+/// (до сетевого подключения).
+#[test]
+fn devtools_find_bad_attr_json() {
+    let output = light()
+        .arg("devtools")
+        .arg("find")
+        .arg("--port")
+        .arg("19229")
+        .arg("--json")
+        .arg("--attr")
+        .arg("no-equals")
+        .output()
+        .expect("run light devtools find --attr no-equals --json");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(
+        value["error"]["code"], "devtools_bad_args",
+        "code == devtools_bad_args"
     );
 }

@@ -2,6 +2,7 @@ use clap::Parser;
 
 mod cmd_add;
 mod cmd_build;
+mod cmd_capabilities;
 mod cmd_check;
 mod cmd_dev;
 mod cmd_devtools;
@@ -39,6 +40,8 @@ enum Command {
     Add(cmd_add::AddArgs),
     /// Удалить компонент из проекта.
     Remove(cmd_remove::RemoveArgs),
+    /// Показать возможности CLI (версия, платформа, протокол DevTools, команды).
+    Capabilities(cmd_capabilities::CapabilitiesArgs),
     /// Сгенерировать или обновить `light.lock`.
     Lock(cmd_lock::LockArgs),
     /// Обновить компоненты до актуальных версий.
@@ -81,12 +84,13 @@ fn main() {
         Command::Build(args) => cmd_build::run(args),
         Command::Dev(args) => cmd_dev::run(args),
         Command::Devtools(args) => cmd_devtools::run(args),
+        Command::Capabilities(args) => cmd_capabilities::run(args),
     };
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("{error}");
-            std::process::exit(1);
+            std::process::exit(light_fw_cli_core::output::EXIT_ERROR);
         }
     }
 }

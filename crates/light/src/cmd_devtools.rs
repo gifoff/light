@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use light_fw_cli_core::devtools::{
-    DEFAULT_PORT, DevtoolsRequest, parse_attr, save_png, send_request,
+    DEFAULT_PORT, DevtoolsError, DevtoolsRequest, parse_attr, save_png, send_request,
 };
 use serde_json::Value;
 
@@ -314,13 +314,35 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
         return Ok(0);
     }
 
-    let (port, json, req) = build_request(&args.cmd)?;
+    // Флаг `--json` текущей подкоманды (до `build_request` — на случае
+    // `BadArgs` запрос ещё не собран и флаг берём из аргументов).
+    let json_flag = matches!(&args.cmd, DevtoolsCmd::Find(f) if f.json);
+    let (port, json, req) = match build_request(&args.cmd) {
+        Ok(v) => v,
+        Err(e) => {
+            if json_flag {
+                println!(
+                    "{}",
+                    light_fw_cli_core::output::error_json(e.code(), &e.to_string())
+                );
+                return Ok(light_fw_cli_core::output::EXIT_ERROR);
+            }
+            return Err(anyhow::Error::from(e));
+        }
+    };
     let raw = match send_request(port, &req) {
         Ok(r) => r,
         Err(e) => {
             // Команда пишется в actions.jsonl вместе с ошибкой (например,
             // «Приложение не запущено»), чтобы журнал отражал реальную работу агента.
             log_error(&cwd, &req, &e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    light_fw_cli_core::output::error_json(e.code(), &e.to_string())
+                );
+                return Ok(light_fw_cli_core::output::EXIT_ERROR);
+            }
             return Err(anyhow::Error::from(e));
         }
     };
@@ -336,6 +358,16 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
             // Логируем фактическую команду (с ошибкой) в actions.jsonl, чтобы
             // журнал отражал реальный ход, и выдаём точное сообщение ТЗ.
             log_action(&cwd, &req, &raw)?;
+            if json {
+                println!(
+                    "{}",
+                    light_fw_cli_core::output::error_json(
+                        light_fw_cli_core::devtools::BAD_RESPONSE_CODE,
+                        &light_fw_cli_core::devtools::shot_error_message(&raw)
+                    )
+                );
+                return Ok(light_fw_cli_core::output::EXIT_ERROR);
+            }
             eprintln!("{}", light_fw_cli_core::devtools::shot_error_message(&raw));
             return Ok(1);
         }
@@ -365,7 +397,9 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-fn build_request(cmd: &DevtoolsCmd) -> anyhow::Result<(u16, bool, DevtoolsRequest)> {
+fn build_request(
+    cmd: &DevtoolsCmd,
+) -> std::result::Result<(u16, bool, DevtoolsRequest), DevtoolsError> {
     Ok(match cmd {
         DevtoolsCmd::Tree(s) => (s.port, s.json, simple("tree")),
         DevtoolsCmd::Layout(s) => (s.port, s.json, simple("layout")),

@@ -2,6 +2,7 @@
 //!
 //! Не имеет ни UI, ни зависимостей от crates.io: это просто TCP-сервер на
 //! `127.0.0.1:9229`, который отвечает по протоколу DevTools:
+//!   * `HELLO` → `LIGHT-DEVTOOLS 1` (handshake, ТЗ 0.25.0 S2.1);
 //!   * `PING` → `PONG` (handshake готовности);
 //!   * `SHUTDOWN` → `ok`, затем процесс завершается (порт освобождается);
 //!   * всё остальное (`SAVE_ALL`, `tree`, …) → `null` (валидный JSON).
@@ -51,6 +52,7 @@ fn handle(mut stream: TcpStream) {
         let cmd = line.trim().to_owned();
         line.clear();
         let resp: &str = match cmd.as_str() {
+            "HELLO" => "LIGHT-DEVTOOLS 1",
             "PING" => "PONG",
             "SHUTDOWN" => "ok",
             "SAVE_ALL" => "ok",

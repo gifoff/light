@@ -1,7 +1,14 @@
 //! TCP-сервер для DevTools: построчный протокол, передающий JSON-снимок
 //! состояния UI внешним инструментам (IDE / standalone inspector).
 //!
+//! Версия протокола — [`PROTOCOL_VERSION`]; клиент подтверждает версию на
+//! handshake: шлёт `HELLO\n`, сервер отвечает `LIGHT-DEVTOOLS <версия>\n`
+//! (см. п. 1.2 ТЗ 0.25.0 S2.1, BUG-12). Старые клиенты (0.24.x), не знающие
+//! `HELLO`, получают `unknown command` и продолжают работать по
+//! `PING`/`PONG`-совместимости.
+//!
 //! Протокол (newline-delimited):
+//! * Клиент шлёт `HELLO\n` — сервер отвечает `LIGHT-DEVTOOLS <version>\n`.
 //! * Клиент шлёт `SNAPSHOT\n` — сервер отвечает одной строкой JSON + `\n`
 //!   (или `null\n`, если снимка ещё нет).
 //! * Клиент шлёт `PING\n` — сервер отвечает `PONG\n`.
@@ -49,6 +56,13 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
+
+/// Версия построчного протокола DevTools (handshake `HELLO`).
+///
+/// Клиент (`light-cli-core::devtools::PROTOCOL_VERSION`) дублирует эту
+/// константу — крейты не могут импортировать друг друга; расхождение
+/// ловит drift-guard-тест в клиенте (`protocol_commands_drift_guard`).
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Количество попыток bind при занятом порту (включая первую).
 const BIND_ATTEMPTS: u32 = 3;
@@ -175,6 +189,9 @@ fn dispatch_command(command: &str) -> String {
             let raw = super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned());
             super::snapshot_json_with_metrics(&raw, super::metrics::snapshot())
         }
+        // ТЗ 0.25.0 S2.1 (BUG-12): handshake — клиент подтверждает версию
+        // протокола, сервер отвечает `LIGHT-DEVTOOLS <version>`.
+        "HELLO" => format!("LIGHT-DEVTOOLS {PROTOCOL_VERSION}"),
         "PING" => "PONG".to_owned(),
         "CLICK" => {
             let key = rest.trim();
@@ -478,6 +495,26 @@ fn write_response(stream: &mut TcpStream, text: &str) -> Option<()> {
 mod tests {
     use super::dispatch_command;
     use crate::devtools::{DevToolsCommand, drain_commands};
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): `HELLO` — handshake, сервер отвечает
+    /// `LIGHT-DEVTOOLS <PROTOCOL_VERSION>`.
+    #[test]
+    fn dispatch_hello_returns_protocol_version() {
+        assert_eq!(
+            dispatch_command("HELLO"),
+            format!("LIGHT-DEVTOOLS {}", super::PROTOCOL_VERSION),
+            "HELLO должен отвечать версией протокола"
+        );
+        assert_eq!(dispatch_command("HELLO"), "LIGHT-DEVTOOLS 1");
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): `PING` → `PONG` и неизвестная команда →
+    /// `unknown command` не сломаны handshake-командой.
+    #[test]
+    fn dispatch_ping_and_unknown_unchanged() {
+        assert_eq!(dispatch_command("PING"), "PONG");
+        assert_eq!(dispatch_command("SOME_UNKNOWN_COMMAND"), "unknown command");
+    }
 
     /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
     /// команды в UI-поток (завершение асинхронно).
