@@ -24,6 +24,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Префикс ответа сервера на `HELLO`: `LIGHT-DEVTOOLS <версия>`.
 pub const HELLO_PREFIX: &str = "LIGHT-DEVTOOLS";
 
+/// Код ошибки для ответа `shot`, который не является скриншотом (пир прошёл
+/// handshake, т.е. это ответ Light, но не base64-PNG).
+pub const BAD_RESPONSE_CODE: &str = "devtools_bad_response";
+
 /// Список команд протокола DevTools (отсортирован, уникален) — для
 /// `capabilities`. Все команды провода, реально обрабатываемые сервером.
 pub const PROTOCOL_COMMANDS: &[&str] = &[
@@ -87,6 +91,19 @@ pub enum DevtoolsError {
         /// Версия протокола, которую поддерживает CLI.
         supported: u32,
     },
+}
+
+impl DevtoolsError {
+    /// Стабильный машиночитаемый код ошибки (snake_case).
+    pub fn code(&self) -> &'static str {
+        match self {
+            DevtoolsError::NotRunning => "devtools_not_running",
+            DevtoolsError::Io(_) => "devtools_io",
+            DevtoolsError::BadArgs(_) => "devtools_bad_args",
+            DevtoolsError::ForeignPeer { .. } => "devtools_foreign_peer",
+            DevtoolsError::UnsupportedProtocol { .. } => "devtools_protocol_unsupported",
+        }
+    }
 }
 
 /// Результат операции клиента.

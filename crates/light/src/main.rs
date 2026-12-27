@@ -90,7 +90,7 @@ fn main() {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("{error}");
-            std::process::exit(1);
+            std::process::exit(light_fw_cli_core::output::EXIT_ERROR);
         }
     }
 }

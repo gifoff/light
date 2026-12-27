@@ -7,6 +7,8 @@ pub mod add;
 pub mod backup;
 /// ТЗ 0.25.0 S2.1: возможности CLI (`light capabilities`).
 pub mod capabilities;
+/// ТЗ 0.25.0 S2.1: коды возврата процесса и машиночитаемый JSON-ошибка.
+pub mod output;
 /// Сборка приложения: `cargo build --release` и поиск бинарного файла.
 pub mod build;
 pub mod cargo;
