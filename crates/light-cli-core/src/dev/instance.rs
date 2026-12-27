@@ -521,26 +521,11 @@ pub fn stop(project_root: &Path, devtools_port: u16) -> Result<StopOutcome, Inst
 
 // ===================== Помощники =========================================
 
-/// Проверяет, отвечает ли порт как Light DevTools: `PING\n` → `PONG\n`.
+/// Проверяет, отвечает ли порт как Light DevTools: handshake v1
+/// (`HELLO\n` → `LIGHT-DEVTOOLS <version>\n`; legacy-пир 0.24.x подтверждается
+/// `PING` → `PONG`). См. [`crate::devtools::probe_peer`].
 pub(super) fn ping(port: u16) -> bool {
-    let mut stream = match TcpStream::connect(("127.0.0.1", port)) {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    if stream.write_all(b"PING\n").is_err() {
-        return false;
-    }
-    if stream.flush().is_err() {
-        return false;
-    }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(n) if n > 0 => line.trim() == "PONG",
-        _ => false,
-    }
+    crate::devtools::probe_peer(port).is_ok()
 }
 
 /// Отправляет `SAVE_ALL\n` (best-effort, ждёт ответ до 500 мс), затем
@@ -971,7 +956,8 @@ mod tests {
         assert_eq!(super::parse_ss_listener_pid(no_pid, 9229), None);
     }
 
-    /// `ping`: PING → PONG (fake-сервер отвечает PONG).
+    /// `ping`: handshake v1 (fake-сервер отвечает `LIGHT-DEVTOOLS 1` на
+    /// `HELLO`).
     #[test]
     fn ping_pong() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -981,9 +967,10 @@ mod tests {
             let mut stream = stream;
             let mut line = String::new();
             let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
-            let _ = stream.write_all(b"PONG\n");
+            assert_eq!(line.trim(), "HELLO");
+            let _ = stream.write_all(b"LIGHT-DEVTOOLS 1\n");
         });
-        assert!(ping(port), "ожидался PONG");
+        assert!(ping(port), "ожидалась версия протокола");
         let _ = handle.join();
     }
 
@@ -1001,6 +988,77 @@ mod tests {
             let _ = stream.write_all(b"hello\n");
         });
         assert!(!ping(port), "ожидался не-PONG");
+        let _ = handle.join();
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): пир, отвечающий `PONG` на любую строку,
+    /// больше не проходит handshake → false.
+    #[test]
+    fn ping_foreign_pong_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut stream = stream;
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            let _ = stream.write_all(b"PONG\n");
+        });
+        assert!(!ping(port), "PONG-только пир должен быть отклонён");
+        let _ = handle.join();
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): чужой текст ответа → false.
+    #[test]
+    fn ping_foreign_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut stream = stream;
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            let _ = stream.write_all(b"hello from foreign\n");
+        });
+        assert!(!ping(port), "чужой текст должен быть отклонён");
+        let _ = handle.join();
+    }
+
+    /// ТЗ 0.25.0 S2.1: legacy-пир 0.24.x (`unknown command` на `HELLO`,
+    /// `PONG` на `PING`) проходит handshake → true.
+    #[test]
+    fn ping_legacy_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut stream = stream;
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            assert_eq!(line.trim(), "HELLO");
+            let _ = stream.write_all(b"unknown command\n");
+            line.clear();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            assert_eq!(line.trim(), "PING");
+            let _ = stream.write_all(b"PONG\n");
+        });
+        assert!(ping(port), "legacy-пир должен пройти handshake");
+        let _ = handle.join();
+    }
+
+    /// ТЗ 0.25.0 S2.1: пир с другой версией протокола → false.
+    #[test]
+    fn ping_protocol_mismatch() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut stream = stream;
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(&mut stream).read_line(&mut line);
+            let _ = stream.write_all(b"LIGHT-DEVTOOLS 999\n");
+        });
+        assert!(!ping(port), "несовместимая версия должна быть отклонена");
         let _ = handle.join();
     }
 
