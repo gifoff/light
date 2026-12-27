@@ -1,8 +1,6 @@
 //! Перерисовка, раскладка и повреждение (damage): второй `impl WindowState`
 //! и вспомогательные функции.
 
-use std::collections::HashMap;
-
 /// Граница ресайза окна (физические пиксели).
 pub(super) const RESIZE_BORDER: f32 = 6.0;
 /// Порог двойного клика.
@@ -23,6 +21,7 @@ use super::keys::map_button;
 use super::paint;
 use super::scrollbar::{prune_scroll_offsets, scrollbar_strip_damage};
 use super::state::WindowState;
+use super::tree_patch::{apply_overrides, apply_validation};
 use super::wheel::{WheelHit, push_wheel_hit, wheel_node};
 use std::time::Instant;
 
@@ -401,38 +400,6 @@ impl WindowState {
         self.caret = start;
         self.anchor = None;
         true
-    }
-}
-
-/// Применяет сохранённые размеры полей (`resize`) к дереву перед раскладкой.
-pub(super) fn apply_overrides(tree: &mut VElement, resized: &HashMap<&'static str, (f32, f32)>) {
-    for (&key, &(width, height)) in resized {
-        if let Some(node) = tree.get_mut(key) {
-            node.style.width = light_vdom::Size::Px(width);
-            node.style.height = light_vdom::Size::Px(height);
-        }
-    }
-}
-
-/// Помечает невалидные поля красной рамкой и добавляет текст ошибки для
-/// диктора (`aria-invalid`/`aria-description`) поверх дерева компонента.
-pub(super) fn apply_validation(tree: &mut VElement, validation: &HashMap<String, String>) {
-    for (key, message) in validation {
-        let Some(node) = tree.get_mut(key) else {
-            continue;
-        };
-        node.style.invalid = true;
-        upsert_attr(node, "invalid", "true".to_owned());
-        upsert_attr(node, "aria-description", message.clone());
-    }
-}
-
-/// Записывает атрибут, заменяя прежнее значение с тем же именем.
-pub(super) fn upsert_attr(node: &mut VElement, name: &'static str, value: String) {
-    if let Some(entry) = node.attrs.iter_mut().find(|(key, _)| *key == name) {
-        entry.1 = value;
-    } else {
-        node.attrs.push((name, value));
     }
 }
 

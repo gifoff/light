@@ -28,6 +28,7 @@ mod render_loop;
 mod scrollbar;
 mod state;
 mod text;
+mod tree_patch;
 mod wheel;
 mod windows;
 
