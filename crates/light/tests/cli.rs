@@ -2687,17 +2687,32 @@ fn capabilities_json_works_outside_project() {
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
     assert_eq!(value["ok"], true, "ok == true");
-    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"), "version == версия workspace");
+    assert_eq!(
+        value["version"],
+        env!("CARGO_PKG_VERSION"),
+        "version == версия workspace"
+    );
     assert!(value["platform"]["os"].is_string(), "os string");
-    assert!(!value["platform"]["os"].as_str().unwrap().is_empty(), "os non-empty");
+    assert!(
+        !value["platform"]["os"].as_str().unwrap().is_empty(),
+        "os non-empty"
+    );
     assert!(value["platform"]["arch"].is_string());
     assert!(value["platform"]["family"].is_string());
     assert!(value["features"].is_array());
     assert!(value["backend"].is_string());
-    assert_eq!(value["devtools"]["protocol_version"], 1, "devtools.protocol_version == 1");
-    assert_eq!(value["devtools"]["handshake"], "HELLO", "devtools.handshake == HELLO");
+    assert_eq!(
+        value["devtools"]["protocol_version"], 1,
+        "devtools.protocol_version == 1"
+    );
+    assert_eq!(
+        value["devtools"]["handshake"], "HELLO",
+        "devtools.handshake == HELLO"
+    );
     assert!(value["devtools"]["commands"].is_array());
-    let protocol_commands: Vec<String> = value["devtools"]["commands"].as_array().unwrap()
+    let protocol_commands: Vec<String> = value["devtools"]["commands"]
+        .as_array()
+        .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
@@ -2707,17 +2722,38 @@ fn capabilities_json_works_outside_project() {
             "devtools.commands должен содержать {expected}: {protocol_commands:?}"
         );
     }
-    let commands: Vec<String> = value["commands"].as_array().unwrap().iter()
+    let commands: Vec<String> = value["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|v| v.as_str().unwrap().to_owned())
         .collect();
-    for expected in ["add", "build", "capabilities", "check", "dev", "devtools", "doctor",
-        "init", "lock", "publish", "remove", "search", "suggest", "update", "vendor"] {
+    for expected in [
+        "add",
+        "build",
+        "capabilities",
+        "check",
+        "dev",
+        "devtools",
+        "doctor",
+        "init",
+        "lock",
+        "publish",
+        "remove",
+        "search",
+        "suggest",
+        "update",
+        "vendor",
+    ] {
         assert!(
             commands.iter().any(|c| c == expected),
             "commands должен содержать {expected}: {commands:?}"
         );
     }
-    assert!(value["session"]["supported"] == true, "session.supported == true");
+    assert!(
+        value["session"]["supported"] == true,
+        "session.supported == true"
+    );
     assert_eq!(value["session"]["dir"], ".light/agent-sessions");
 }
 
@@ -2739,17 +2775,20 @@ fn capabilities_text_output() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("light "), "не найден 'light ': {stdout}");
-    assert!(stdout.contains("devtools protocol: 1"), "не найден 'devtools protocol: 1': {stdout}");
-    assert!(stdout.contains("session: supported"), "не найден 'session: supported': {stdout}");
+    assert!(
+        stdout.contains("devtools protocol: 1"),
+        "не найден 'devtools protocol: 1': {stdout}"
+    );
+    assert!(
+        stdout.contains("session: supported"),
+        "не найден 'session: supported': {stdout}"
+    );
 }
 
 /// ТЗ 0.25.0 S2.1 (D4): `light --help` перечисляет подкоманду `capabilities`.
 #[test]
 fn capabilities_help_lists_command() {
-    let output = light()
-        .arg("--help")
-        .output()
-        .expect("run light --help");
+    let output = light().arg("--help").output().expect("run light --help");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("capabilities"),
@@ -2795,8 +2834,7 @@ fn fake_devtools_server(
 /// чужой payload нигде не печатается.
 #[test]
 fn devtools_foreign_listener_json_error_exit_one() {
-    let (port, handle) =
-        fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
+    let (port, handle) = fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
     let output = light()
         .arg("devtools")
         .arg("tree")
@@ -2817,7 +2855,10 @@ fn devtools_foreign_listener_json_error_exit_one() {
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
     assert_eq!(value["ok"], false, "ok == false");
-    assert_eq!(value["error"]["code"], "devtools_foreign_peer", "code == devtools_foreign_peer");
+    assert_eq!(
+        value["error"]["code"], "devtools_foreign_peer",
+        "code == devtools_foreign_peer"
+    );
     assert!(value["error"]["message"].is_string(), "message строка");
     assert!(
         !stdout.contains("SECRET-FOREIGN-RESPONSE"),
@@ -2834,8 +2875,7 @@ fn devtools_foreign_listener_json_error_exit_one() {
 /// stderr, stdout пуст, чужой payload не печатается.
 #[test]
 fn devtools_foreign_listener_text_error() {
-    let (port, handle) =
-        fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
+    let (port, handle) = fake_devtools_server(|_| "SECRET-FOREIGN-RESPONSE\r\n".to_string());
     let output = light()
         .arg("devtools")
         .arg("tree")
@@ -2891,7 +2931,10 @@ fn devtools_pong_only_listener_rejected() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
-    assert_eq!(value["error"]["code"], "devtools_foreign_peer", "code == devtools_foreign_peer");
+    assert_eq!(
+        value["error"]["code"], "devtools_foreign_peer",
+        "code == devtools_foreign_peer"
+    );
     let _ = handle.join();
 }
 
@@ -2983,13 +3026,18 @@ fn devtools_light_protocol_mismatch_json() {
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
     assert_eq!(
-        value["error"]["code"],
-        "devtools_protocol_unsupported",
+        value["error"]["code"], "devtools_protocol_unsupported",
         "code == devtools_protocol_unsupported"
     );
     let message = value["error"]["message"].as_str().expect("message строка");
-    assert!(message.contains("999"), "message содержит версию пиром: {message}");
-    assert!(message.contains("1"), "message содержит версию CLI: {message}");
+    assert!(
+        message.contains("999"),
+        "message содержит версию пиром: {message}"
+    );
+    assert!(
+        message.contains("1"),
+        "message содержит версию CLI: {message}"
+    );
     let _ = handle.join();
 
     // Без `--json` — stderr с текстом о несовместимости.
@@ -3035,7 +3083,10 @@ fn devtools_not_running_json() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
-    assert_eq!(value["error"]["code"], "devtools_not_running", "code == devtools_not_running");
+    assert_eq!(
+        value["error"]["code"], "devtools_not_running",
+        "code == devtools_not_running"
+    );
     let message = value["error"]["message"].as_str().expect("message строка");
     assert!(
         message.contains("Приложение не запущено"),
@@ -3067,5 +3118,8 @@ fn devtools_find_bad_attr_json() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
-    assert_eq!(value["error"]["code"], "devtools_bad_args", "code == devtools_bad_args");
+    assert_eq!(
+        value["error"]["code"], "devtools_bad_args",
+        "code == devtools_bad_args"
+    );
 }

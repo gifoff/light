@@ -43,7 +43,10 @@ pub fn error_json(code: &str, message: &str) -> String {
 /// Включены ли цвет/ANSI-выводы: только если stderr — терминал и переменная
 /// `NO_COLOR` не задана непустым значением.
 pub fn color_enabled() -> bool {
-    color_enabled_for(std::env::var("NO_COLOR").ok().as_deref(), std::io::stderr().is_terminal())
+    color_enabled_for(
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::io::stderr().is_terminal(),
+    )
 }
 
 /// Тестируемая чистая версия [`color_enabled`]: цвет включён только если
@@ -61,12 +64,21 @@ mod tests {
     /// `error.message`, экранирование кавычек и юникода.
     #[test]
     fn error_json_shape() {
-        let s = error_json("devtools_not_running", "Приложение не запущено. Запустите light dev");
-        assert!(!s.contains('\n'), "error_json должен быть одной строкой: {s}");
+        let s = error_json(
+            "devtools_not_running",
+            "Приложение не запущено. Запустите light dev",
+        );
+        assert!(
+            !s.contains('\n'),
+            "error_json должен быть одной строкой: {s}"
+        );
         let v: serde_json::Value = serde_json::from_str(&s).expect("валидный JSON");
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"]["code"], "devtools_not_running");
-        assert_eq!(v["error"]["message"], "Приложение не запущено. Запустите light dev");
+        assert_eq!(
+            v["error"]["message"],
+            "Приложение не запущено. Запустите light dev"
+        );
         // Экранирование кавычек.
         let s = error_json("io", "ошибка: \"unexpected\"");
         let v: serde_json::Value = serde_json::from_str(&s).expect("валидный JSON");
@@ -79,7 +91,10 @@ mod tests {
         let s = error_json("io", "Привет, мир");
         let v: serde_json::Value = serde_json::from_str(&s).expect("валидный JSON");
         assert_eq!(v["error"]["message"], "Привет, мир");
-        assert_eq!(s, r#"{"ok":false,"error":{"code":"io","message":"Привет, мир"}}"#);
+        assert_eq!(
+            s,
+            r#"{"ok":false,"error":{"code":"io","message":"Привет, мир"}}"#
+        );
     }
 
     /// ТЗ 0.25.0 S2.1: матрица `color_enabled_for` (NO_COLOR × TTY).

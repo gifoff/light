@@ -5,12 +5,10 @@
 
 pub mod add;
 pub mod backup;
-/// ТЗ 0.25.0 S2.1: возможности CLI (`light capabilities`).
-pub mod capabilities;
-/// ТЗ 0.25.0 S2.1: коды возврата процесса и машиночитаемый JSON-ошибка.
-pub mod output;
 /// Сборка приложения: `cargo build --release` и поиск бинарного файла.
 pub mod build;
+/// ТЗ 0.25.0 S2.1: возможности CLI (`light capabilities`).
+pub mod capabilities;
 pub mod cargo;
 /// Автоматическая проверка недостающих компонентов перед dev/build.
 pub mod check;
@@ -30,6 +28,8 @@ pub mod lockfile;
 pub mod manifest;
 /// Метаданные и валидация скачанного `.crate`.
 pub mod metadata;
+/// ТЗ 0.25.0 S2.1: коды возврата процесса и машиночитаемый JSON-ошибка.
+pub mod output;
 pub mod process;
 /// Анализ проекта: зависимости, шаблоны и рекомендации.
 pub mod project;

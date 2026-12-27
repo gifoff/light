@@ -80,8 +80,10 @@ impl Capabilities {
             "none".to_owned()
         };
 
-        let protocol_commands: Vec<String> =
-            crate::devtools::PROTOCOL_COMMANDS.iter().map(|c| c.to_string()).collect();
+        let protocol_commands: Vec<String> = crate::devtools::PROTOCOL_COMMANDS
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
 
         Self {
             ok: true,
@@ -116,9 +118,7 @@ impl Capabilities {
         let mut out = String::new();
         out.push_str(&format!(
             "light {} ({}/{})\n",
-            self.version,
-            self.platform.os,
-            self.platform.arch
+            self.version, self.platform.os, self.platform.arch
         ));
         out.push_str(&format!("features: {}\n", features));
         out.push_str(&format!("backend: {}\n", self.backend));
@@ -126,7 +126,10 @@ impl Capabilities {
             "devtools protocol: {} (handshake {})\n",
             self.devtools.protocol_version, self.devtools.handshake
         ));
-        out.push_str(&format!("devtools commands: {}\n", self.devtools.commands.join(", ")));
+        out.push_str(&format!(
+            "devtools commands: {}\n",
+            self.devtools.commands.join(", ")
+        ));
         out.push_str(&format!("commands: {}\n", self.commands.join(", ")));
         out.push_str(&format!("session: supported ({})\n", self.session.dir));
         out
@@ -146,7 +149,10 @@ mod tests {
         assert_eq!(caps.platform.os, std::env::consts::OS);
         assert_eq!(caps.platform.arch, std::env::consts::ARCH);
         assert_eq!(caps.platform.family, std::env::consts::FAMILY);
-        assert_eq!(caps.devtools.protocol_version, crate::devtools::PROTOCOL_VERSION);
+        assert_eq!(
+            caps.devtools.protocol_version,
+            crate::devtools::PROTOCOL_VERSION
+        );
         assert_eq!(caps.devtools.handshake, "HELLO");
         assert_eq!(
             caps.devtools.commands,
@@ -216,8 +222,7 @@ mod tests {
         assert!(
             text.contains(&format!(
                 "devtools protocol: {} (handshake {})\n",
-                caps.devtools.protocol_version,
-                caps.devtools.handshake
+                caps.devtools.protocol_version, caps.devtools.handshake
             )),
             "{text}"
         );

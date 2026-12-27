@@ -1,8 +1,8 @@
 use clap::Parser;
 
 mod cmd_add;
-mod cmd_capabilities;
 mod cmd_build;
+mod cmd_capabilities;
 mod cmd_check;
 mod cmd_dev;
 mod cmd_devtools;

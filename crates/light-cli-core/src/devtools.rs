@@ -560,8 +560,7 @@ mod tests {
                 .read_line(&mut req_line)
                 .expect("read HELLO");
             assert_eq!(req_line.trim(), "HELLO");
-            sock
-                .write_all("LIGHT-DEVTOOLS 1\n".as_bytes())
+            sock.write_all("LIGHT-DEVTOOLS 1\n".as_bytes())
                 .expect("write hello response");
             sock.flush().expect("flush");
             req_line.clear();
@@ -651,7 +650,9 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line).expect("read HELLO");
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
             stream.write_all(b"PONG\n").expect("write response");
             stream.flush().expect("flush");
         });
@@ -676,7 +677,9 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line).expect("read HELLO");
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
             stream.write_all(b"LIGHT-DEVTOOLS 999\n").expect("write");
             stream.flush().expect("flush");
         });
@@ -706,17 +709,23 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line).expect("read HELLO");
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
             assert_eq!(line.trim(), "HELLO");
             stream.write_all(b"unknown command\n").expect("write");
             stream.flush().expect("flush");
             line.clear();
-            BufReader::new(&mut stream).read_line(&mut line).expect("read PING");
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read PING");
             assert_eq!(line.trim(), "PING");
             stream.write_all(b"PONG\n").expect("write");
             stream.flush().expect("flush");
             line.clear();
-            BufReader::new(&mut stream).read_line(&mut line).expect("read TREE");
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read TREE");
             assert_eq!(line.trim(), "TREE");
             stream.write_all(b"{\"ok\":true}\n").expect("write");
             stream.flush().expect("flush");
@@ -735,8 +744,14 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         drop(listener);
         let err = send_request(port, &req("tree", None)).expect_err("ошибка");
-        assert!(matches!(err, DevtoolsError::NotRunning), "получили: {err:?}");
-        assert_eq!(err.to_string(), "Приложение не запущено. Запустите light dev");
+        assert!(
+            matches!(err, DevtoolsError::NotRunning),
+            "получили: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Приложение не запущено. Запустите light dev"
+        );
     }
 
     /// Drift-guard (как `assets_templates_match_repo_docs`):
@@ -806,8 +821,7 @@ mod tests {
         server_sorted.sort();
         server_sorted.dedup();
         assert_eq!(
-            server_sorted,
-            client_sorted,
+            server_sorted, client_sorted,
             "команды сервера != PROTOCOL_COMMANDS: server={server_sorted:?}, client={client_sorted:?}"
         );
     }

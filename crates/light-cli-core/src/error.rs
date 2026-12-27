@@ -201,18 +201,23 @@ mod tests {
     fn error_codes_are_stable_snake_case() {
         // Каждый вариант — «представитель», который мы сами конструируем.
         let cases: Vec<(Error, &str)> = vec![
-            (Error::Io(std::io::Error::new(std::io::ErrorKind::Other, "io")), "io"),
+            (
+                Error::Io(std::io::Error::new(std::io::ErrorKind::Other, "io")),
+                "io",
+            ),
             (
                 Error::Toml(toml_edit::TomlError::from(
                     toml_edit::ser::Error::UnsupportedNone,
                 )),
                 "toml_parse",
             ),
-            (Error::TomlSer(toml_edit::ser::Error::UnsupportedNone), "toml_serialize"),
+            (
+                Error::TomlSer(toml_edit::ser::Error::UnsupportedNone),
+                "toml_serialize",
+            ),
             (
                 Error::Json(
-                    serde_json::from_str::<serde_json::Value>("not a json value")
-                        .unwrap_err(),
+                    serde_json::from_str::<serde_json::Value>("not a json value").unwrap_err(),
                 ),
                 "json",
             ),
@@ -231,9 +236,10 @@ mod tests {
                 "walkdir",
             ),
             (
-                Error::Ignore(ignore::Error::Io(
-                    std::io::Error::new(std::io::ErrorKind::Other, "ignore"),
-                )),
+                Error::Ignore(ignore::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "ignore",
+                ))),
                 "ignore",
             ),
             (Error::TemplateParse("tpl".to_owned()), "template_parse"),
@@ -246,12 +252,18 @@ mod tests {
                 },
                 "command_failed",
             ),
-            (Error::CommandNotFound("cmd".to_owned()), "command_not_found"),
+            (
+                Error::CommandNotFound("cmd".to_owned()),
+                "command_not_found",
+            ),
             (
                 Error::ComponentNotFound("light-fw-x".to_owned()),
                 "component_not_found",
             ),
-            (Error::NotComponent("not-light-fw".to_owned()), "not_component"),
+            (
+                Error::NotComponent("not-light-fw".to_owned()),
+                "not_component",
+            ),
             (
                 Error::Incompatible {
                     component: "light-fw-x".to_owned(),
@@ -259,7 +271,10 @@ mod tests {
                 },
                 "incompatible",
             ),
-            (Error::NotInstalled("light-fw-x".to_owned()), "not_installed"),
+            (
+                Error::NotInstalled("light-fw-x".to_owned()),
+                "not_installed",
+            ),
             (
                 Error::Conflict {
                     tag: "tag".to_owned(),
@@ -291,7 +306,8 @@ mod tests {
             // snake_case: только [a-z0-9_], непустой.
             assert!(!code.is_empty(), "код не может быть пустым");
             assert!(
-                code.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                code.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
                 "код не в snake_case: {code}"
             );
             assert_eq!(err.exit_code(), 1, "exit_code() должен быть 1: {err:?}");
