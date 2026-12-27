@@ -48,12 +48,18 @@ pub const LIGHT_CONFIG: &str = r#"{
 "#;
 
 // Источники для on-the-fly генерации `AGENTS.md` (см.
-// [`super::generate::render_agents_md`]). Все три файла синхронизируются
-// вручную из корневых `docs/*.md` (гейт дрейфа — в `tests.rs`):
-// - `agents-core.md` — вырезки правил из корневого `AGENTS.md`;
+// [`super::generate::render_agents_md`]). Четыре файла синхронизируются
+// вручную из корневых `AGENTS.md` / `docs/*.md` (гейт дрейфа — в
+// `tests_agents.rs`):
+// - `agents-core.md` — вырезки общих правил из корневого `AGENTS.md`;
+// - `agents-devtools.md` — GUI-секция «UI-тестирование через DevTools» из
+//   корневого `AGENTS.md`;
 // - `quickstart.md` — копия `docs/quickstart.md`;
-// - `cli.md` — копия `docs/cli.md` (актуальная, 0.24.0).
+// - `cli.md` — копия `docs/cli.md` (актуальная версия).
 pub(crate) const AGENTS_CORE_MD: &str = include_str!("../../assets/templates/agents-core.md");
+
+pub(crate) const AGENTS_DEVTOOLS_MD: &str =
+    include_str!("../../assets/templates/agents-devtools.md");
 
 pub(crate) const QUICKSTART_MD: &str = include_str!("../../assets/templates/quickstart.md");
 

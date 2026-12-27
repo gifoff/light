@@ -1,7 +1,8 @@
 //! Тесты `AGENTS.md`, генерируемого `light init` (ТЗ AGENTS-BUILD-01,
-//! задача 3): маркеры содержимого, отсутствие сырых `{{...}}`-подстановок,
-//! headless-примечание, linkme-подсказка и гейт дрейфа `assets/templates`
-//! против корневых `docs/*.md`.
+//! задача 3 + 0.25.0 «генерация AGENTS.md»): маркеры содержимого,
+//! отсутствие сырых `{{...}}`-подстановок, разделение GUI/headless
+//! (DevTools-workflow, структура проекта), абстрактность шаблонов и гейт
+//! дрейфа `assets/templates` против корневых `docs/*.md`.
 #[cfg(test)]
 mod tests {
     use crate::init::config::*;
@@ -9,6 +10,22 @@ mod tests {
     use crate::init::run::*;
     use crate::init::types::*;
     use std::path::Path;
+
+    /// Уникальный маркер GUI DevTools-workflow: присутствует в
+    /// `assets/templates/agents-devtools.md`, отсутствует в `cli.md` и
+    /// `quickstart.md` (проверено grep-ом).
+    const DEVTOOLS_WORKFLOW_MARKER: &str = "Ключи в runtime-режиме";
+
+    /// Якоря-заголовки общих правил: должны быть и в `AGENTS_CORE_MD`,
+    /// и в корневого `AGENTS.md` (гейт дрейфа).
+    const CORE_SECTIONS: &[&str] = &[
+        "Documentation-First",
+        "Стоп-и-спроси",
+        "Обратная совместимость",
+        "Проектирование через паттерны",
+        "Отчёт агента",
+        "Запрещённые практики",
+    ];
 
     /// Извлекает содержимое `AGENTS.md` из плана (panic, если отсутствует).
     fn agents_md_of<'a>(plan: &'a InitPlan, label: &str) -> &'a str {
@@ -19,11 +36,18 @@ mod tests {
             .unwrap_or_else(|| panic!("AGENTS.md отсутствует в плане ({label})"))
     }
 
+    /// Хвост после последней «## Структура проекта».
+    fn structure_tail(text: &str) -> &str {
+        text.split("## Структура проекта")
+            .last()
+            .expect("## Структура проекта отсутствует в AGENTS.md")
+    }
+
     #[test]
     fn agents_md_has_markers_and_no_raw_placeholders() {
-        // GUI-проект с компонентами: имя, версия fw, компоненты, workflow
-        // `light dev --agent` + `light devtools`, «Коды возврата» из cli.md,
-        // и ни одного сырого `{{...}}`-маркера.
+        // GUI-проект с компонентами: имя, версия fw, компоненты, DevTools-
+        // workflow (`light dev --agent` + `light devtools`), «Коды возврата»
+        // из cli.md, и ни одного сырого `{{...}}`-маркера.
         let options = InitOptions {
             name: "marker-app".to_string(),
             path: None,
@@ -60,7 +84,7 @@ mod tests {
         );
         assert!(
             text.contains("Коды возврата"),
-            "cli.md 0.21.0 — раздел кодов возврата"
+            "cli.md — раздел кодов возврата"
         );
         // Наши якоря подстановки (PROJECT_NAME, LIGHT_VERSION, COMPONENTS)
         // не должны попадать в AGENTS.md. Пример `{{ name }}` в quickstart —
@@ -85,9 +109,84 @@ mod tests {
     }
 
     #[test]
+    fn agents_md_gui_contains_single_h1s_and_devtools_workflow() {
+        // GUI-проект: ровно одна H1 `# Быстрый старт` и одна `# CLI Light`,
+        // секция «UI-тестирование через DevTools» с полным workflow, GUI-
+        // структура проекта, linkme-подсказка; нет внутреннего комментария
+        // и заглушки-дублирования.
+        let options = InitOptions {
+            name: "gui-app".to_string(),
+            path: None,
+            minimal: false,
+            headless: false,
+            components: Vec::new(),
+            template: None,
+        };
+        let plan = plan(&options).expect("plan");
+        let text = agents_md_of(&plan, "gui");
+        assert_eq!(
+            text.matches("\n# Быстрый старт\n").count(),
+            1,
+            "H1 `# Быстрый старт` должен быть ровно один (нет дубля)"
+        );
+        assert_eq!(
+            text.matches("\n# CLI Light\n").count(),
+            1,
+            "H1 `# CLI Light` должен быть ровно один"
+        );
+        assert!(
+            text.contains("## UI-тестирование через DevTools"),
+            "GUI: секция «UI-тестирование через DevTools»"
+        );
+        assert!(
+            text.contains(DEVTOOLS_WORKFLOW_MARKER),
+            "GUI: полный DevTools-workflow (маркер «Ключи в runtime-режиме»)"
+        );
+        let tail = structure_tail(text);
+        assert!(
+            tail.contains("#[template(\"templates/app.html\")]"),
+            "GUI-структура: main.rs с #[template]"
+        );
+        assert!(
+            tail.contains("#[proxy] struct App"),
+            "GUI-структура: #[proxy] struct App"
+        );
+        assert!(
+            tail.contains("templates/*.html"),
+            "GUI-структура: templates/*.html"
+        );
+        assert!(
+            tail.contains("light.config.json"),
+            "GUI-структура: light.config.json"
+        );
+        assert!(
+            tail.contains(".cargo/config.toml"),
+            "GUI-структура: .cargo/config.toml"
+        );
+        assert!(
+            text.contains("use light_fw_ui as _"),
+            "linkme-подсказка обязана быть в GUI-проекте"
+        );
+        assert!(
+            !text.contains("синхронизировано вручную"),
+            "внутренний комментарий не должен попадать в AGENTS.md"
+        );
+        assert!(
+            !text.contains("источник — master"),
+            "внутренний комментарий не должен попадать в AGENTS.md"
+        );
+        assert!(
+            !text.contains("Полный workflow — выше"),
+            "заглушка-дублирование DevTools не должна быть в GUI"
+        );
+    }
+
+    #[test]
     fn agents_md_headless_notes_gui_unavailable() {
-        // Headless-проект: примечание о недоступности GUI/devtools, без сырых
-        // маркеров; секция структуры без linkme-подсказки.
+        // Headless-проект: примечание о недоступности GUI/devtools под
+        // заголовком «UI-тестирование через DevTools», без GUI DevTools-
+        // workflow и без GUI-файлов в структуре; без сырых маркеров; секция
+        // структуры без linkme-подсказки.
         let options = InitOptions {
             name: "headless-app".to_string(),
             path: None,
@@ -107,8 +206,52 @@ mod tests {
             "примечание про недоступность DevTools"
         );
         assert!(
+            text.contains("## UI-тестирование через DevTools"),
+            "headless: заголовок секции — «UI-тестирование через DevTools»"
+        );
+        assert!(
+            !text.contains(DEVTOOLS_WORKFLOW_MARKER),
+            "headless: GUI DevTools-workflow не должен присутствовать"
+        );
+        assert!(
+            !text.contains("## Testing UI with DevTools"),
+            "headless: старый заголовок DevTools-секции не должен быть"
+        );
+        assert!(
+            !text.contains("Полный workflow — выше"),
+            "headless: заглушка-дублирование не должна быть"
+        );
+        assert!(
             !text.contains("use light_fw_ui as _"),
             "linkme-подсказка только для GUI"
+        );
+        let tail = structure_tail(text);
+        assert!(
+            tail.contains("light-fw-core"),
+            "headless-структура: light-fw-core"
+        );
+        assert!(tail.contains("Property"), "headless-структура: Property");
+        assert!(tail.contains("watch"), "headless-структура: watch");
+        assert!(tail.contains("AGENTS.md"), "headless-структура: AGENTS.md");
+        assert!(
+            !tail.contains("#[template(\"templates/app.html\")]"),
+            "headless: #[template] не должен упоминаться"
+        );
+        assert!(
+            !tail.contains("#[proxy] struct App"),
+            "headless: #[proxy] struct App не должен упоминаться"
+        );
+        assert!(
+            !tail.contains("templates/*.html"),
+            "headless: templates/*.html не должен упоминаться"
+        );
+        assert!(
+            !tail.contains("light.config.json"),
+            "headless: light.config.json не должен упоминаться"
+        );
+        assert!(
+            !tail.contains(".cargo/config.toml"),
+            "headless: .cargo/config.toml не должен упоминаться"
         );
         // Проверка отсутствия наших якорей (см. комментарий выше).
         for anchor in ["{{PROJECT_NAME}}", "{{LIGHT_VERSION}}", "{{COMPONENTS}}"] {
@@ -155,6 +298,64 @@ mod tests {
             assert!(
                 !rendered.contains(anchor),
                 "сырой якорь {anchor} должен быть подставлен"
+            );
+        }
+    }
+
+    /// Абстрактность шаблонов: ни версий, ни дат, ни названий моделей, ни
+    /// внутреннего комментария; `AGENTS_CORE_MD` содержит ключевые разделы
+    /// нового корневого контракта; гейт дрейфа с корневым `AGENTS.md` —
+    /// согласованные якоря-заголовки (тихо пропуск, если корня нет).
+    #[test]
+    fn agents_md_templates_are_abstract_and_in_sync() {
+        for banned in [
+            "0.21.0",
+            "0.22.0",
+            "0.23.0",
+            "0.16.2",
+            "2026-12-25",
+            "Qwen",
+            "синхронизировано вручную",
+        ] {
+            assert!(
+                !AGENTS_CORE_MD.contains(banned),
+                "agents-core.md содержит запретный маркер {banned}"
+            );
+            assert!(
+                !AGENTS_DEVTOOLS_MD.contains(banned),
+                "agents-devtools.md содержит запретный маркер {banned}"
+            );
+        }
+        for section in CORE_SECTIONS {
+            assert!(
+                AGENTS_CORE_MD.contains(section),
+                "agents-core.md отсутствует раздел {section}"
+            );
+        }
+        // Гейт дрейфа: если корневой AGENTS.md есть (локальное репо),
+        // шаблоны всё ещё содержат согласованные якоря-заголовки. В
+        // упакованном крейте корня нет — гейт тихо пропускается (как
+        // assets_templates_match_repo_docs).
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root_agents = manifest.join("../../AGENTS.md");
+        if root_agents.is_file() {
+            let root = std::fs::read_to_string(&root_agents).unwrap_or_else(|err| {
+                panic!("не удалось прочитать {}: {err}", root_agents.display())
+            });
+            for section in CORE_SECTIONS {
+                assert!(
+                    root.contains(section),
+                    "корневой AGENTS.md отсутствует якорь {section}"
+                );
+                assert!(
+                    AGENTS_CORE_MD.contains(section),
+                    "agents-core.md отсутствует якорь {section}"
+                );
+            }
+            assert!(
+                root.contains("UI-тестирование через DevTools")
+                    && AGENTS_DEVTOOLS_MD.contains("UI-тестирование через DevTools"),
+                "якорь «UI-тестирование через DevTools» должен быть и в корне, и в agents-devtools.md"
             );
         }
     }
