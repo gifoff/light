@@ -201,10 +201,7 @@ mod tests {
     fn error_codes_are_stable_snake_case() {
         // Каждый вариант — «представитель», который мы сами конструируем.
         let cases: Vec<(Error, &str)> = vec![
-            (
-                Error::Io(std::io::Error::other("io")),
-                "io",
-            ),
+            (Error::Io(std::io::Error::other("io")), "io"),
             (
                 Error::Toml(toml_edit::TomlError::from(
                     toml_edit::ser::Error::UnsupportedNone,
