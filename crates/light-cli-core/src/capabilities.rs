@@ -166,6 +166,13 @@ mod tests {
         assert!(caps.devtools.commands.contains(&"TREE".into()));
         assert!(caps.devtools.commands.contains(&"PING".into()));
         assert!(caps.devtools.commands.contains(&"QUIT".into()));
+        // ТЗ 0.25.0 S2.1 (fix): команды отсортированы и уникальны
+        // (строгий `<` покрывает и уникальность).
+        assert!(
+            caps.devtools.commands.windows(2).all(|w| w[0] < w[1]),
+            "caps.devtools.commands должен быть отсортирован и уникален: {:?}",
+            caps.devtools.commands
+        );
         assert_eq!(caps.commands, vec!["a".to_owned(), "b".to_owned()]);
         assert!(caps.session.supported);
         assert_eq!(caps.session.dir, ".light/agent-sessions");

@@ -37,11 +37,11 @@ pub const PROTOCOL_COMMANDS: &[&str] = &[
     "HELLO",
     "KEY",
     "LAYOUT",
-    "MOVE",
-    "MOVE_LEAVE",
     "MOUSEDOWN",
     "MOUSEMOVE",
     "MOUSEUP",
+    "MOVE",
+    "MOVE_LEAVE",
     "PING",
     "QUIT",
     "RELOAD_TEMPLATE",
@@ -760,10 +760,21 @@ mod tests {
     #[test]
     fn protocol_commands_drift_guard() {
         use std::path::Path;
-        let server_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../light-gui/src/devtools/server.rs");
-        let Ok(text) = std::fs::read_to_string(&server_path) else {
-            return; // упакованный крейт — light-gui рядом нет
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let server_path = manifest_dir.join("../light-gui/src/devtools/server.rs");
+        // В workspace-репозитории (рядом `light-gui` или корневой `Cargo.toml`)
+        // guard обязан выполниться: тихий skip дал бы «ложно-зелёный» результат.
+        let in_workspace = manifest_dir.join("../light-gui/Cargo.toml").is_file()
+            || manifest_dir.join("../../Cargo.toml").is_file();
+        let text = match std::fs::read_to_string(&server_path) {
+            Ok(text) => text,
+            Err(e) if in_workspace => panic!(
+                "server.rs не найден по пути {} ({}) — drift guard не может прогнаться в \
+                 workspace-репозитории",
+                server_path.display(),
+                e
+            ),
+            Err(_) => return, // упакованный крейт — light-gui рядом нет
         };
         // 1) Версия протокола на сервере совпадает с клиентской.
         let expected_version = format!("PROTOCOL_VERSION: u32 = {}", PROTOCOL_VERSION);
@@ -771,11 +782,23 @@ mod tests {
             text.contains(&expected_version),
             "server.rs PROTOCOL_VERSION differs from client: {expected_version}"
         );
-        // 2) Имена команд из ветвей `match name` в `dispatch_command`:
-        //    строки-ветви начинаются с `"NAME"` и содержат `=>`;
-        //    `"A" | "B" =>` даёт оба имени.
+        // 2) Имена команд из ветвей `match name` в `dispatch_command`: извлекаем
+        //    только тело функции (до первой строки `}` в колонке 0), чтобы не
+        //    ловить ветви `parse_button` (`"" | "left" | "right" | "middle"`).
+        //    Строки-ветви начинаются с `"NAME"` и содержат `=>`; `"A" | "B" =>`
+        //    даёт оба имени.
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .position(|l| l.contains("fn dispatch_command"))
+            .expect("dispatch_command не найден в server.rs");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| l.starts_with("}"))
+            .map(|i| start + 1 + i)
+            .expect("конец dispatch_command не найден в server.rs");
         let mut server_commands: Vec<String> = Vec::new();
-        for line in text.lines() {
+        for line in &lines[start..end] {
             let trimmed = line.trim();
             if trimmed.starts_with('"') && trimmed.contains("=>") {
                 let before = &trimmed[..trimmed.find("=>").unwrap()];
