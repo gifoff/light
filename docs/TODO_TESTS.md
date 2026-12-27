@@ -15,6 +15,21 @@
   cwd race in light-vdom image tests`.
 - **Приоритет:** закрыто.
 
+## S1.7 (0.25.0): BUG-01 / BUG-09 — регрессионные тесты
+
+- **BUG-01**: `light-fw/tests/vmodel_no_form_features.rs`. Запуск:
+  `cargo test -p light-fw --no-default-features --features elements-basic`.
+  Доказательство падения без фикса — `verify/0.25.0/s1.7/2.1_negative_pre_fix.log`
+  (и независимая проверка `verify/0.25.0/tester-s1.7/nofix_bug01_test.log`).
+- **BUG-09**:
+  - `light-cli-core/tests/templates_build.rs` (6 вариантов `light init`, offline).
+  - `light/tests/cli.rs`: `dev_list_e2e_offline_builds_and_ready` +
+    `dev_noninteractive_without_yes_list_available_exits_one_with_hint`.
+  - Фикстура: `crates/light/tests/fixtures/list-e2e/`.
+  - Доказательство падения без фикса — `verify/0.25.0/tester-s1.7/nofix_bug09_registry_test.log`,
+    `verify/0.25.0/tester-s1.7/nofix_bug09_search_test.log` (скрипт запуска —
+    `verify/0.25.0/s1.7/run_nofix_proof.ps1`; registry без `list` → тесты FAILED).
+
 ## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
 
 - **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает
