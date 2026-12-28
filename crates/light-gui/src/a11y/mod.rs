@@ -22,9 +22,8 @@
 //! фичи `a11y` все функции-аксессоры возвращают `None`, а атрибуты шаблонов
 //! просто игнорируются.
 
-use std::cell::Cell;
-#[cfg(feature = "a11y-live")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 #[cfg(feature = "a11y")]
 pub use accesskit::Role as AriaRole;
@@ -144,17 +143,51 @@ pub struct Announcement {
     pub politeness: Politeness,
 }
 
+/// Размер кольцевых журналов DevTools (`announcements`/`focus_log`).
+pub const JOURNAL_CAPACITY: usize = 32;
+
+/// Запись журнала объявлений для DevTools-снимка.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AnnouncementEntry {
+    /// Текст объявления.
+    pub message: String,
+    /// Срочность строкой: `"polite"` | `"assertive"` | `"off"`.
+    pub politeness: String,
+}
+
+/// Запись журнала смен фокуса для DevTools-снимка.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FocusEntry {
+    /// Ключ узла, получившего фокус.
+    pub key: String,
+}
+
 thread_local! {
     /// Включена ли поддержка доступности в текущем потоке.
     static ENABLED: Cell<bool> = Cell::new(env_default());
     /// Узел, находящийся в фокусе (идентификатор AccessKit).
     static FOCUSED: Cell<Option<NodeId>> = const { Cell::new(None) };
+    /// Кольцевой журнал последних объявлений (не очищается `take_announcements`).
+    static ANNOUNCEMENT_JOURNAL: RefCell<VecDeque<AnnouncementEntry>> =
+        const { RefCell::new(VecDeque::new()) };
+    /// Кольцевой журнал последних смен фокуса.
+    static FOCUS_LOG: RefCell<VecDeque<FocusEntry>> = const { RefCell::new(VecDeque::new()) };
+    /// Последний зафиксированный ключ фокуса (защита от дублей).
+    static LAST_FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 #[cfg(feature = "a11y-live")]
 thread_local! {
     /// Очередь объявлений, которые ещё не забрал оконный бэкенд.
     static ANNOUNCEMENTS: RefCell<Vec<Announcement>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Добавляет запись в кольцевой буфер, вытесняя самые старые.
+fn push_ring<T>(ring: &mut VecDeque<T>, item: T) {
+    if ring.len() >= JOURNAL_CAPACITY {
+        ring.pop_front();
+    }
+    ring.push_back(item);
 }
 
 /// Значение по умолчанию для [`is_enabled`]: учитывает `LIGHT_A11Y=0`.
@@ -188,17 +221,82 @@ pub fn announce(message: impl Into<String>, politeness: Politeness) {
     if !is_enabled() {
         return;
     }
+    let message = message.into();
+    let politeness_str = match politeness {
+        Politeness::Off => "off",
+        Politeness::Polite => "polite",
+        Politeness::Assertive => "assertive",
+    };
+    ANNOUNCEMENT_JOURNAL.with(|ring| {
+        push_ring(
+            &mut ring.borrow_mut(),
+            AnnouncementEntry {
+                message: message.clone(),
+                politeness: politeness_str.to_owned(),
+            },
+        );
+    });
     let announcement = Announcement {
-        message: message.into(),
+        message,
         politeness,
     };
     ANNOUNCEMENTS.with(|queue| queue.borrow_mut().push(announcement));
 }
 
 /// Забирает все накопленные объявления (вызывает оконный бэкенд).
+///
+/// Журнал [`announcements_journal`] при этом не очищается: это отдельный
+/// кольцевой буфер для DevTools-снимка.
 #[cfg(feature = "a11y-live")]
 pub fn take_announcements() -> Vec<Announcement> {
     ANNOUNCEMENTS.with(|queue| std::mem::take(&mut *queue.borrow_mut()))
+}
+
+/// Журнал последних объявлений (ограничен [`JOURNAL_CAPACITY`]).
+///
+/// Без фичи `a11y-live` объявлений нет — журнал всегда пуст.
+pub fn announcements_journal() -> Vec<AnnouncementEntry> {
+    ANNOUNCEMENT_JOURNAL.with(|ring| ring.borrow().iter().cloned().collect())
+}
+
+/// Журнал последних смен фокуса (ограничен [`JOURNAL_CAPACITY`]).
+pub fn focus_log_journal() -> Vec<FocusEntry> {
+    FOCUS_LOG.with(|ring| ring.borrow().iter().cloned().collect())
+}
+
+/// Фиксирует смену фокуса в журнале (ключ `None` — сброс фокуса).
+///
+/// Повторная запись того же ключа игнорируется (дубли не накапливаются).
+/// Вызывается из единой точки смены фокуса окна.
+pub fn record_focus_change(key: Option<&str>) {
+    let next = key.filter(|k| !k.is_empty()).map(str::to_owned);
+    LAST_FOCUS.with(|last| {
+        let mut last = last.borrow_mut();
+        if *last == next {
+            return;
+        }
+        if let Some(key) = &next {
+            FOCUS_LOG.with(|ring| {
+                push_ring(&mut ring.borrow_mut(), FocusEntry { key: key.clone() });
+            });
+        }
+        *last = next;
+    });
+}
+
+/// Только для тестов: очищает журнал объявлений.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn clear_journal_for_test() {
+    ANNOUNCEMENT_JOURNAL.with(|ring| ring.borrow_mut().clear());
+}
+
+/// Только для тестов: очищает журнал фокуса и последний ключ.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) fn clear_focus_log_for_test() {
+    FOCUS_LOG.with(|ring| ring.borrow_mut().clear());
+    LAST_FOCUS.with(|last| *last.borrow_mut() = None);
 }
 
 /// Идентификатор узла, находящегося сейчас в фокусе.
@@ -305,5 +403,59 @@ mod tests {
         );
         assert_eq!(Politeness::parse("off"), Some(Politeness::Off));
         assert_eq!(Politeness::parse("loud"), None);
+    }
+
+    /// ТЗ 0.25.0 S2.2: журнал объявлений — кольцо 32, не очищается
+    /// `take_announcements` (очередь AccessKit живёт отдельно).
+    #[cfg(feature = "a11y-live")]
+    #[test]
+    fn announcements_journal_ring_and_take_isolation() {
+        clear_journal_for_test();
+        set_enabled(true);
+        let _ = take_announcements();
+        for i in 0..40 {
+            let politeness = if i % 2 == 0 {
+                Politeness::Polite
+            } else {
+                Politeness::Assertive
+            };
+            announce(format!("msg-{i}"), politeness);
+        }
+        let journal = announcements_journal();
+        assert_eq!(journal.len(), JOURNAL_CAPACITY);
+        assert_eq!(journal[0].message, "msg-8");
+        assert_eq!(journal[0].politeness, "polite");
+        assert_eq!(journal[31].message, "msg-39");
+        assert_eq!(journal[31].politeness, "assertive");
+        // Очередь AccessKit забрана, журнал — нет.
+        assert_eq!(take_announcements().len(), 40);
+        assert_eq!(announcements_journal().len(), JOURNAL_CAPACITY);
+        clear_journal_for_test();
+        assert!(announcements_journal().is_empty());
+    }
+
+    /// ТЗ 0.25.0 S2.2: журнал фокуса пишет только смены ключа (без дублей)
+    /// и ограничен кольцом 32.
+    #[test]
+    fn focus_log_records_changes_without_duplicates_and_rings() {
+        clear_focus_log_for_test();
+        record_focus_change(None);
+        record_focus_change(Some(""));
+        record_focus_change(Some("a"));
+        record_focus_change(Some("a"));
+        record_focus_change(Some("b"));
+        record_focus_change(None);
+        record_focus_change(Some("a"));
+        let log: Vec<String> = focus_log_journal().into_iter().map(|e| e.key).collect();
+        assert_eq!(log, ["a", "b", "a"]);
+        clear_focus_log_for_test();
+        for i in 0..40 {
+            record_focus_change(Some(&format!("f{i}")));
+        }
+        let ring = focus_log_journal();
+        assert_eq!(ring.len(), JOURNAL_CAPACITY);
+        assert_eq!(ring[0].key, "f8");
+        assert_eq!(ring[31].key, "f39");
+        clear_focus_log_for_test();
     }
 }

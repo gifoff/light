@@ -237,7 +237,7 @@ impl WindowState {
             // выделение — контекстное меню открывается поверх него.
             let keep_selection = self.focused.as_deref() == Some(key) && self.selection().is_some();
             if !keep_selection {
-                self.focused = Some(key.to_owned());
+                self.set_focused(Some(key.to_owned()));
                 self.editing = value;
                 self.caret = caret;
                 self.anchor = None;
@@ -270,23 +270,7 @@ impl WindowState {
 
     pub(super) fn invalidate(&mut self) {
         self.full_redraw = true;
-        #[cfg(feature = "devtools")]
-        self.update_devtools_snapshot();
         self.window.request_redraw();
-    }
-
-    /// Обновляет снимок DevTools (`LATEST_SNAPSHOT`) при изменении состояния.
-    ///
-    /// Вызывается из [`invalidate`] — то есть при каждом изменении реактивного
-    /// свойства, а не только при перерисовке. Так TCP-инспектор сразу видит
-    /// актуальный `state` (например `count`), не дожидаясь следующего кадра;
-    /// иначе `inspect_state` возвращал бы устаревшее значение.
-    #[cfg(feature = "devtools")]
-    pub(super) fn update_devtools_snapshot(&self) {
-        let snap = crate::devtools::capture_snapshot(self.token as u32, self.component.as_ref());
-        if let Ok(json) = serde_json::to_string(&snap) {
-            crate::devtools::update_latest_snapshot(json);
-        }
     }
 
     /// Применяет программный запрос фокуса (`light_vdom::window_backend::focus`/`blur`).

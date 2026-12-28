@@ -31,7 +31,7 @@ impl WindowState {
         self.dragging = false;
         self.resizing = None;
         self.menu = None;
-        if self.focused.take().is_some() {
+        if self.clear_focus() {
             self.anchor = None;
             self.undo.clear();
             self.redo.clear();
@@ -149,12 +149,6 @@ impl WindowState {
             self.apply_focus_command(command);
         }
 
-        // Клик/изменение состояния DevTools применяются в UI-потоке через
-        // [`UserEvent::DevTools`] (см. `App::handle_devtools_command`); здесь
-        // только гарантируем актуальный снимок для TCP-сервера (основное
-        // обновление — в `invalidate` при каждом изменении состояния).
-        #[cfg(feature = "devtools")]
-        self.update_devtools_snapshot();
         // Сбрасываем записи предыдущего кадра: после рендера компонента в
         // thread-local реестре накопятся только те экземпляры, которые создались
         // в этом кадре (Plugin API, Этап 5 — доставка on_event).
@@ -286,7 +280,7 @@ impl WindowState {
                 }
             }
             None => {
-                self.focused = None;
+                self.set_focused(None);
                 self.editing.clear();
                 self.caret = 0;
                 self.anchor = None;

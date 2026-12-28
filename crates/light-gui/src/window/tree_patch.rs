@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use light_vdom::VElement;
 
 /// Применяет сохранённые размеры полей (`resize`) к дереву перед раскладкой.
-pub(super) fn apply_overrides(tree: &mut VElement, resized: &HashMap<&'static str, (f32, f32)>) {
+pub(crate) fn apply_overrides(tree: &mut VElement, resized: &HashMap<&'static str, (f32, f32)>) {
     for (&key, &(width, height)) in resized {
         if let Some(node) = tree.get_mut(key) {
             node.style.width = light_vdom::Size::Px(width);
@@ -21,7 +21,7 @@ pub(super) fn apply_overrides(tree: &mut VElement, resized: &HashMap<&'static st
 
 /// Помечает невалидные поля красной рамкой и добавляет текст ошибки для
 /// диктора (`aria-invalid`/`aria-description`) поверх дерева компонента.
-pub(super) fn apply_validation(tree: &mut VElement, validation: &HashMap<String, String>) {
+pub(crate) fn apply_validation(tree: &mut VElement, validation: &HashMap<String, String>) {
     for (key, message) in validation {
         let Some(node) = tree.get_mut(key) else {
             continue;

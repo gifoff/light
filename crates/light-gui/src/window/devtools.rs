@@ -240,7 +240,7 @@ impl App {
                 let key_owned = key.clone();
                 let before = window.editing.clone();
                 window.snapshot_before_edit(&before);
-                window.focused = Some(key_owned);
+                window.set_focused(Some(key_owned));
                 window.editing = text.clone();
                 window.caret = text.chars().count();
                 window.anchor = None;
@@ -279,7 +279,7 @@ impl App {
                 };
                 // Фокус переключаем на указанный узел, если он существует.
                 if window.layout.as_ref().and_then(|l| l.node(&key)).is_some() {
-                    window.focused = Some(key.clone());
+                    window.set_focused(Some(key.clone()));
                 }
                 let focused_key = window.focused.clone().unwrap_or_default();
                 // Enter: submit (если одиночная строка + кнопка submit), иначе
@@ -349,77 +349,37 @@ impl App {
                 let _ = response_tx.send(Some("ok".to_owned()));
             }
             crate::devtools::DevToolsCommand::Tree { response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                // Единый путь SnapshotBuilder: свежий рендер + overrides +
+                // validation (BUG-04) + attrs/options (S2.2).
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                let json = window
-                    .tree
-                    .as_deref()
-                    .map(crate::devtools::serialize_tree)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "null".to_owned());
+                let json = crate::devtools::serialize_tree(builder.tree()).to_string();
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::LayoutCmd { response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                let json = match (&window.layout, window.tree.as_deref()) {
-                    (Some(layout), tree) => {
-                        crate::devtools::serialize_layout(layout, tree).to_string()
+                let json = match builder.layout() {
+                    Some(layout) => {
+                        crate::devtools::serialize_layout(layout, Some(builder.tree())).to_string()
                     }
-                    _ => "null".to_owned(),
+                    None => "null".to_owned(),
                 };
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::Find { query, response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                // TЗ 0.21.0: ищем по runtime-дереву (`Component::render()`),
+                // теперь через общий SnapshotBuilder (overrides + validation).
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                // TЗ 0.21.0: ищем по *runtime*-дереву (свежий результат
-                // `Component::render()`), а не по статическому VDOM из
-                // `window.tree` (compile-time). Это позволяет найти элементы
-                // в шаблонах, отрендеренных через `#[template]` + фича
-                // `runtime-templates` — там `window.tree` остаётся старым,
-                // а `render()` возвращает актуальное дерево с позициями.
-                let vroot = window.component.render();
-                let result = crate::devtools::find_element(&vroot, window.layout.as_ref(), &query);
+                let result =
+                    crate::devtools::find_element(builder.tree(), builder.layout(), &query);
                 let json = result
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "null".to_owned());

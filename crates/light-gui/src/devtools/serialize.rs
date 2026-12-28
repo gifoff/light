@@ -1,5 +1,12 @@
 /// Текстовое содержимое берётся только из `NodeKind::Text`; у контейнеров
 /// `text = null`, а `tag` — атрибут `tag` элемента (если задан), иначе `null`.
+///
+/// Дополнительно (аддитивно, 0.25.0 S2.2):
+/// * `attrs` — объект `{ "<name>": "<value>" }` со всеми `VElement.attrs`
+///   (всегда присутствует; пустой — `{}`), включая атрибуты валидации
+///   (`invalid`, `aria-description`), применённые к пропатченному дереву;
+/// * для `NodeKind::Select` (`elements-select`) — `value`, `disabled` и
+///   `options`: `[{index, key: "<select_key>#option:<i>", label, value, selected}]`.
 pub fn serialize_tree(element: &light_vdom::VElement) -> serde_json::Value {
     serialize_tree_inner(element)
 }
@@ -15,11 +22,41 @@ fn serialize_tree_inner(el: &light_vdom::VElement) -> serde_json::Value {
         NodeKind::Text { content } => Some(serde_json::Value::String(content.clone())),
         _ => None,
     };
+    let attrs: serde_json::Map<String, serde_json::Value> = el
+        .attrs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), serde_json::Value::String(value.clone())))
+        .collect();
     let children: Vec<serde_json::Value> = el.children.iter().map(serialize_tree_inner).collect();
     let mut obj = serde_json::Map::new();
     obj.insert("key".into(), serde_json::Value::String(el.key.to_owned()));
     obj.insert("tag".into(), tag.unwrap_or(serde_json::Value::Null));
     obj.insert("text".into(), text.unwrap_or(serde_json::Value::Null));
+    obj.insert("attrs".into(), serde_json::Value::Object(attrs));
+    #[cfg(feature = "elements-select")]
+    if let NodeKind::Select {
+        value,
+        options,
+        disabled,
+    } = &el.kind
+    {
+        obj.insert("value".into(), serde_json::Value::String(value.clone()));
+        obj.insert("disabled".into(), serde_json::Value::Bool(*disabled));
+        let options_json: Vec<serde_json::Value> = options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| {
+                serde_json::json!({
+                    "index": index,
+                    "key": format!("{}#option:{index}", el.key),
+                    "label": option.label,
+                    "value": option.value,
+                    "selected": option.value == *value,
+                })
+            })
+            .collect();
+        obj.insert("options".into(), serde_json::Value::Array(options_json));
+    }
     obj.insert("children".into(), serde_json::Value::Array(children));
     serde_json::Value::Object(obj)
 }
@@ -89,6 +126,13 @@ fn serialize_layout_node(
 /// Поля необязательны; совпадение — точное. Возвращает
 /// `{"key":..,"tag":..,"rect":{"x":..,"y":..,"w":..,"h":..}}` или `None`,
 /// если элемент не найден.
+///
+/// Специально для `<select>`: запрос с `"tag":"option"` ищет среди
+/// `NodeKind::Select.options` (`text` — метка `label`; `attr` — `label`/
+/// `value`/`selected`) и возвращает
+/// `{key:"<select_key>#option:<index>", tag:"option", value, selected,
+/// rect:<select rect>}` — rect берётся у самого `<select>`, т.к. закрытый
+/// попап опций не имеет собственной раскладки.
 pub fn find_element(
     tree: &light_vdom::VElement,
     layout: Option<&light_vdom::layout::Layout>,
@@ -106,6 +150,12 @@ pub fn find_element(
                 .collect()
         })
         .unwrap_or_default();
+
+    if want_tag == Some("option")
+        && let Some(found) = find_select_option(tree, layout, want_text, &want_attrs)
+    {
+        return Some(found);
+    }
 
     for el in tree.descendants() {
         if let Some(want_tag) = want_tag
@@ -139,17 +189,7 @@ pub fn find_element(
         } else {
             Some(el.tag.to_owned())
         };
-        let rect = layout
-            .and_then(|l| l.node(el.key))
-            .map(|n| {
-                serde_json::json!({
-                    "x": n.rect.x,
-                    "y": n.rect.y,
-                    "w": n.rect.w,
-                    "h": n.rect.h,
-                })
-            })
-            .unwrap_or(serde_json::json!({"x": 0, "y": 0, "w": 0, "h": 0}));
+        let rect = node_rect(layout, el.key);
         let mut obj = serde_json::Map::new();
         obj.insert("key".into(), serde_json::Value::String(el.key.to_owned()));
         obj.insert(
@@ -160,6 +200,79 @@ pub fn find_element(
         obj.insert("rect".into(), rect);
         return Some(serde_json::Value::Object(obj));
     }
+    None
+}
+
+/// Прямоугольник узла из раскладки (нули, если раскладки/узла нет).
+fn node_rect(layout: Option<&light_vdom::layout::Layout>, key: &str) -> serde_json::Value {
+    layout
+        .and_then(|l| l.node(key))
+        .map(|n| {
+            serde_json::json!({
+                "x": n.rect.x,
+                "y": n.rect.y,
+                "w": n.rect.w,
+                "h": n.rect.h,
+            })
+        })
+        .unwrap_or(serde_json::json!({"x": 0, "y": 0, "w": 0, "h": 0}))
+}
+
+/// Поиск опции `<select>` (см. [`find_element`]).
+#[cfg(feature = "elements-select")]
+fn find_select_option(
+    tree: &light_vdom::VElement,
+    layout: Option<&light_vdom::layout::Layout>,
+    want_text: Option<&str>,
+    want_attrs: &[(String, String)],
+) -> Option<serde_json::Value> {
+    use light_vdom::NodeKind;
+    for el in tree.descendants() {
+        let NodeKind::Select { value, options, .. } = &el.kind else {
+            continue;
+        };
+        for (index, option) in options.iter().enumerate() {
+            if let Some(want_text) = want_text
+                && option.label != want_text
+            {
+                continue;
+            }
+            let selected = option.value == *value;
+            let all_match = want_attrs.iter().all(|(key, want)| match key.as_str() {
+                "label" => option.label == *want,
+                "value" => option.value == *want,
+                "selected" => selected.to_string() == want.to_ascii_lowercase(),
+                _ => false,
+            });
+            if !all_match {
+                continue;
+            }
+            let mut obj = serde_json::Map::new();
+            obj.insert(
+                "key".into(),
+                serde_json::Value::String(format!("{}#option:{index}", el.key)),
+            );
+            obj.insert("tag".into(), serde_json::Value::String("option".to_owned()));
+            obj.insert(
+                "value".into(),
+                serde_json::Value::String(option.value.clone()),
+            );
+            obj.insert("selected".into(), serde_json::Value::Bool(selected));
+            obj.insert("rect".into(), node_rect(layout, el.key));
+            return Some(serde_json::Value::Object(obj));
+        }
+    }
+    None
+}
+
+/// Без фичи `elements-select` опций в дереве нет.
+#[cfg(not(feature = "elements-select"))]
+fn find_select_option(
+    _tree: &light_vdom::VElement,
+    _layout: Option<&light_vdom::layout::Layout>,
+    _want_text: Option<&str>,
+    _want_attrs: &[(String, String)],
+) -> Option<serde_json::Value> {
     None
 }
 
