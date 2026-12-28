@@ -1646,6 +1646,339 @@ fn dev_stop_idempotent() {
     }
 }
 
+/// ТЗ 0.25.0 S2.4: `light dev --status --json` без экземпляра — exit 0, ровно
+/// один JSON-объект в stdout, `ok:true`, `running:false`, stderr пуст.
+#[test]
+fn dev_status_not_running_json() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("dev-status-not-running");
+    let output = light()
+        .arg("dev")
+        .arg("--status")
+        .arg("--json")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light dev --status --json");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "stderr должен быть пуст: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout не JSON: {e}; {stdout}"));
+    assert_eq!(json["ok"], true, "ok == true");
+    assert_eq!(json["running"], false, "running == false");
+    assert!(json["phase"].is_null(), "phase == null");
+    assert_eq!(json["app_ready"], false, "app_ready == false");
+    assert!(json["supervisor_pid"].is_null(), "supervisor_pid == null");
+    assert!(json["app_pid"].is_null(), "app_pid == null");
+}
+
+/// ТЗ 0.25.0 S2.4: `--detach --agent --json` → ровно один JSON, поля; затем
+/// `--status --json` (running/ready), `--stop --json` (stopped), повторный
+/// `--stop --json` (not_running), `--status --json` (running:false).
+#[test]
+fn dev_detach_agent_json_status_stop() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+
+    let detach = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--json")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --detach --agent --json");
+    assert!(
+        detach.status.success(),
+        "detach exit 0, got {:?}, stderr={}",
+        detach.status,
+        String::from_utf8_lossy(&detach.stderr)
+    );
+    assert!(
+        detach.stderr.is_empty(),
+        "--json: stderr пуст на успехе: {}",
+        String::from_utf8_lossy(&detach.stderr)
+    );
+    let detach_stdout = String::from_utf8_lossy(&detach.stdout);
+    let lines: Vec<&str> = detach_stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "--json: stdout = ровно одна строка JSON: {detach_stdout}"
+    );
+    let detach_json: serde_json::Value = serde_json::from_str(lines[0]).expect("detach JSON");
+    assert_eq!(detach_json["ok"], true, "ok == true");
+    assert!(
+        detach_json["app_pid"].as_u64().is_some_and(|p| p > 0),
+        "app_pid > 0: {:?}",
+        detach_json.get("app_pid")
+    );
+    assert!(
+        detach_json["supervisor_pid"]
+            .as_u64()
+            .is_some_and(|p| p > 0),
+        "supervisor_pid > 0"
+    );
+    let detach_session_dir = detach_json["session_dir"]
+        .as_str()
+        .expect("session_dir non-null с --agent");
+    assert!(
+        detach_session_dir.starts_with(".light/agent-sessions/"),
+        "session_dir: {detach_session_dir}"
+    );
+    assert!(
+        detach_json["log_path"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "log_path не пуст"
+    );
+
+    let status = light()
+        .arg("dev")
+        .arg("--status")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --status --json");
+    assert!(status.status.success(), "status exit 0");
+    assert!(status.stderr.is_empty(), "status --json stderr пуст");
+    let status_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&status.stdout).trim()).expect("status JSON");
+    assert_eq!(status_json["ok"], true);
+    assert_eq!(status_json["running"], true);
+    assert_eq!(status_json["phase"], "ready");
+    assert_eq!(status_json["app_ready"], true);
+    assert_eq!(
+        status_json["session_dir"].as_str(),
+        Some(detach_session_dir),
+        "status session_dir == detach session_dir"
+    );
+
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --stop --json");
+    assert!(stop.status.success(), "stop exit 0");
+    assert!(stop.stderr.is_empty(), "stop --json stderr пуст");
+    let stop_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&stop.stdout).trim()).expect("stop JSON");
+    assert_eq!(stop_json["ok"], true);
+    assert_eq!(stop_json["status"], "stopped");
+    assert!(stop_json["supervisor_pid"].is_number(), "supervisor_pid");
+    assert!(stop_json["app_pid"].is_number(), "app_pid");
+    assert_eq!(
+        stop_json["session_dir"].as_str(),
+        Some(detach_session_dir),
+        "stop session_dir"
+    );
+
+    let stop2 = light()
+        .arg("dev")
+        .arg("--stop")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --stop --json (2)");
+    assert!(stop2.status.success(), "повторный stop exit 0");
+    let stop2_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&stop2.stdout).trim()).expect("stop2 JSON");
+    assert_eq!(stop2_json["ok"], true);
+    assert_eq!(stop2_json["status"], "not_running");
+    assert!(stop2_json["supervisor_pid"].is_null());
+    assert!(stop2_json["app_pid"].is_null());
+
+    let status2 = light()
+        .arg("dev")
+        .arg("--status")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --status --json (2)");
+    assert!(status2.status.success(), "status2 exit 0");
+    let status2_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&status2.stdout).trim())
+            .expect("status2 JSON");
+    assert_eq!(status2_json["ok"], true);
+    assert_eq!(status2_json["running"], false);
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S2.4: `--agent --no-session --json` — `session_dir:null`, каталог
+/// сессии не создаётся, sidecar без `session_id`.
+#[test]
+fn dev_detach_agent_no_session_json() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let detach = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--agent")
+        .arg("--no-session")
+        .arg("--json")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --detach --agent --no-session --json");
+    assert!(
+        detach.status.success(),
+        "detach exit 0, got {:?}, stderr={}",
+        detach.status,
+        String::from_utf8_lossy(&detach.stderr)
+    );
+    assert!(detach.stderr.is_empty(), "--json stderr пуст");
+    let stdout = String::from_utf8_lossy(&detach.stdout);
+    assert_eq!(stdout.lines().count(), 1, "ровно один JSON: {stdout}");
+    let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("detach JSON");
+    assert_eq!(json["ok"], true);
+    assert!(json["session_dir"].is_null(), "session_dir == null");
+    // В `.light/agent-sessions` нет каталога сессии и current (только лог).
+    let sessions = dir.path().join(".light").join("agent-sessions");
+    if sessions.is_dir() {
+        for entry in std::fs::read_dir(&sessions).expect("read sessions") {
+            let entry = entry.expect("entry");
+            assert_eq!(
+                entry.file_name().to_string_lossy(),
+                "dev-detach.log",
+                "неожиданный файл в agent-sessions: {:?}",
+                entry.file_name()
+            );
+        }
+        assert!(
+            !sessions.join("current").exists(),
+            "маркер current не создан"
+        );
+    }
+    // Sidecar без session_id.
+    let sidecar_path = dir.path().join(".light").join("dev-instance.json");
+    let sidecar: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&sidecar_path).expect("read sidecar"))
+            .expect("sidecar JSON");
+    assert!(
+        !sidecar.as_object().unwrap().contains_key("session_id"),
+        "sidecar без session_id: {sidecar}"
+    );
+    let status = light()
+        .arg("dev")
+        .arg("--status")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --status --json");
+    assert!(status.status.success());
+    let status_json: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&status.stdout).trim()).expect("status JSON");
+    assert_eq!(status_json["running"], true);
+    assert!(status_json["session_dir"].is_null());
+    let stop = light()
+        .arg("dev")
+        .arg("--stop")
+        .arg("--json")
+        .current_dir(dir.path())
+        .output()
+        .expect("run light dev --stop --json");
+    assert!(stop.status.success(), "stop exit 0");
+    let _ = guard;
+}
+
+/// ТЗ 0.25.0 S2.4: `--status --wait-ready --timeout 1 --json` без экземпляра
+/// → exit 3, JSON `ok:false`, `error.code == "dev_not_ready"`, stderr пуст.
+#[test]
+fn dev_status_wait_ready_timeout_exit_3() {
+    let _guard = dev_instance_lock();
+    let scratch = scratch_dir("dev-status-wait-timeout");
+    let started = std::time::Instant::now();
+    let output = light()
+        .arg("dev")
+        .arg("--status")
+        .arg("--wait-ready")
+        .arg("--timeout")
+        .arg("1")
+        .arg("--json")
+        .current_dir(scratch.path())
+        .output()
+        .expect("run light dev --status --wait-ready --timeout 1 --json");
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "ожидался exit 3, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(900),
+        "должен ждать ~1 с, прошло {:?}",
+        started.elapsed()
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "stderr пуст при --json: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 1, "ровно один JSON: {stdout}");
+    let json: serde_json::Value = serde_json::from_str(stdout.trim()).expect("timeout JSON");
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["code"], "dev_not_ready");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "error.message не пуст"
+    );
+}
+
+/// ТЗ 0.25.0 S2.4: `--agent` с stdin=null (не-TTY) никогда не спрашивает
+/// подтверждение: missing-form → exit 1 с подсказкой `light add`, без `(Y/n)`.
+#[test]
+fn dev_agent_noninteractive_no_prompt() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("missing-form");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_light"))
+        .arg("dev")
+        .arg("--agent")
+        .arg("--no-web")
+        .current_dir(dir.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run light dev --agent (stdin null)");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "ожидался exit 1, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("light add light-fw-element-form")
+            || stderr.contains("light add light-fw-element-form"),
+        "ожидалась подсказка light add: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stdout.contains("(Y/n)") && !stderr.contains("(Y/n)"),
+        "--agent не должен печатать prompt: stdout={stdout} stderr={stderr}"
+    );
+}
+
 /// ТЗ 0.25.0 S1.6 (BUG-08): `light dev --detach` сообщает успех только после
 /// warm-up build и DevTools handshake, а не сразу после spawn.
 #[test]

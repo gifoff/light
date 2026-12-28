@@ -40,6 +40,9 @@ pub mod lifecycle;
 /// Функция [`run`] запускает дочерний процесс, устанавливает watcher на
 /// файлы и обрабатывает события (перезагрузка HTML / полная пересборка).
 pub mod run;
+/// Чистые функции статуса экземпляра `light dev` (`--status --json`,
+/// `--wait-ready`): JSON статуса, решение готовности, ошибка `dev_not_ready`.
+pub mod status;
 #[cfg(test)]
 mod tests;
 /// Версионирование и кэш_DEV_данных.
@@ -60,12 +63,18 @@ pub use build::{
     request_reload_template_with_retry, resolve_startup_completion, run_exe_path,
     wait_port_available,
 };
-pub use instance::{DevInstance, ENV_DETACH_CHILD, InstanceError, StopOutcome};
+pub use instance::{
+    DevInstance, ENV_DETACH_CHILD, InstanceError, StopOutcome, current_sidecar, live_sidecar,
+};
 pub use lifecycle::{
     BuildStatus, DetachDecision, DetachFailure, DetachInfo, DetachTracker, DevEvent, DevPhase,
     DevState, transition,
 };
 pub use run::{run, run_with_instance};
+pub use status::{
+    DEV_NOT_READY_CODE, LOG_REL_PATH, ReadyDecision, is_ready, not_ready_json, session_dir,
+    status_json, wait_ready_step,
+};
 pub use version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,
     read_fw_core_version_from_lock, read_fw_core_version_from_workspace_toml, save_build_info,

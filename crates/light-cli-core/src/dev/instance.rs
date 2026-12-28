@@ -669,22 +669,25 @@ pub(super) fn kill_pid(pid: u32, tree: bool) -> std::io::Result<()> {
         // `tree` используется только на Windows (`taskkill /T`): на Unix
         // killing процессного дерева без дополнительных зависимостей не делается.
         let _ = tree;
+        // `.output()` (не `.status()`): дочерний stderr не наследуется, иначе
+        // GNU `kill` при уже завершившемся процессе (`kill -0`/`-TERM`) пишет
+        // "No such process" в stderr CLI и ломает `--stop --json` (stderr пуст).
         let _ = Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
-            .status();
+            .output();
         std::thread::sleep(Duration::from_millis(500));
         let still_alive = Command::new("kill")
             .arg("-0")
             .arg(pid.to_string())
-            .status()
-            .map(|s| s.success())
+            .output()
+            .map(|o| o.status.success())
             .unwrap_or(false);
         if still_alive {
             let _ = Command::new("kill")
                 .arg("-KILL")
                 .arg(pid.to_string())
-                .status();
+                .output();
         }
         Ok(())
     }
@@ -772,6 +775,30 @@ fn wait_port_free(port: u16, timeout: Duration) -> bool {
 /// отсутствующий sidecar → `None`.
 pub fn current_sidecar(project_root: &Path) -> Option<Sidecar> {
     read_sidecar(&project_root.join(".light").join("dev-instance.json"))
+}
+
+/// ТЗ 0.25.0 S2.4: sidecar живого экземпляра `light dev`.
+///
+/// Читает sidecar и проверяет liveness по lock: супервизор жив, только если
+/// `.light/dev.lock` занят (`try_lock` → busy). Свободный lock (протухший
+/// sidecar), отсутствие lock или sidecar → `None`. Ничего не убивает; если
+/// lock удалось занять (он был свободен) — сразу отпускает.
+pub fn live_sidecar(project_root: &Path) -> Option<Sidecar> {
+    let sidecar = read_sidecar(&project_root.join(".light").join("dev-instance.json"))?;
+    let lock_path = project_root.join(".light").join("dev.lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    match lock_file.try_lock() {
+        Ok(()) => {
+            let _ = lock_file.unlock();
+            None
+        }
+        Err(e) if is_lock_busy(&e) => Some(sidecar),
+        Err(_) => None,
+    }
 }
 
 /// Читает sidecar из `path`; `None` при отсутствии файла или ошибке разбора.
@@ -1409,6 +1436,61 @@ mod tests {
             !dir.path().join(".light").join("dev-instance.json").exists(),
             "sidecar должен быть удалён (без detach_child)"
         );
+    }
+
+    /// ТЗ 0.25.0 S2.4: `live_sidecar` — sidecar с занятым lock живой, со
+    /// свободным lock/без lock — протухший (`None`), без sidecar — `None`.
+    #[test]
+    fn live_sidecar_checks_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(live_sidecar(dir.path()).is_none(), "пустой каталог → None");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        std::fs::create_dir_all(dir.path().join(".light")).expect("create .light");
+        let sidecar = Sidecar {
+            schema: SIDECAR_SCHEMA,
+            supervisor_pid: 4242,
+            app_pid: Some(5454),
+            devtools_port: port,
+            web_port: None,
+            ready: true,
+            phase: DevPhase::Ready,
+            build_status: BuildStatus::Succeeded,
+            session_id: None,
+            workspace_root: None,
+            package_root: None,
+            binary: None,
+            started_at: "2026-12-05T12:00:00Z".to_owned(),
+        };
+        write_sidecar(
+            &dir.path().join(".light").join("dev-instance.json"),
+            &sidecar,
+        )
+        .expect("write sidecar");
+        assert!(
+            live_sidecar(dir.path()).is_none(),
+            "sidecar без lock-файла → None"
+        );
+        let lock_path = dir.path().join(".light").join("dev.lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open lock");
+        // Lock свободен → протухший sidecar.
+        assert!(live_sidecar(dir.path()).is_none(), "свободный lock → None");
+        // Lock занят (как живым супервизором) → sidecar живой.
+        lock.try_lock().expect("lock");
+        assert_eq!(
+            live_sidecar(dir.path()).expect("live"),
+            sidecar,
+            "занятый lock → Some(sidecar)"
+        );
+        lock.unlock().expect("unlock");
+        assert!(live_sidecar(dir.path()).is_none(), "после unlock → None");
     }
 
     /// FIX-TZ §1.1 (B): даже с флагом `detach_child`, выход в `Ready` удаляет
