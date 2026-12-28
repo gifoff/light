@@ -33,7 +33,8 @@ pub enum DevtoolsCmd {
     Click(ClickArgs),
     /// Ввести текст в поле.
     Type(TypeArgs),
-    /// Отправить именованную клавишу (Enter/Tab/Escape).
+    /// Отправить именованную клавишу (Enter/Tab/Escape/Space/Backspace/Delete/
+    /// ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End).
     Key(KeyArgs),
     /// Снимок состояния приложения (JSON).
     State(Shell),
@@ -117,6 +118,12 @@ pub struct TypeArgs {
 }
 
 #[derive(Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("named_key")
+        .required(true)
+        .multiple(false)
+        .args(["named", "named_flag"])
+))]
 pub struct KeyArgs {
     /// Порт DevTools (по умолчанию 9229).
     #[arg(long, default_value_t = DEFAULT_PORT)]
@@ -127,9 +134,20 @@ pub struct KeyArgs {
     /// Ключ фокусного узла.
     #[arg(long, required = true)]
     key: String,
-    /// Именованная клавиша.
-    #[arg(required = true, value_enum, ignore_case = true)]
-    named: NamedKey,
+    /// Именованная клавиша (позиционно: `… key --key k Enter`) или флагом
+    /// `--named <name>` — оба варианта поддерживаются.
+    #[arg(value_enum, ignore_case = true)]
+    named: Option<NamedKey>,
+    /// Именованная клавиша флагом `--named <name>` (синоним позиционного).
+    #[arg(long = "named", value_enum, ignore_case = true)]
+    named_flag: Option<NamedKey>,
+}
+
+impl KeyArgs {
+    /// Выбранное имя клавиши (позиционное или `--named`).
+    fn named_key(&self) -> Option<NamedKey> {
+        self.named.or(self.named_flag)
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
@@ -137,6 +155,39 @@ enum NamedKey {
     Enter,
     Tab,
     Escape,
+    Space,
+    Backspace,
+    Delete,
+    #[value(name = "arrow-up", alias = "arrowup")]
+    ArrowUp,
+    #[value(name = "arrow-down", alias = "arrowdown")]
+    ArrowDown,
+    #[value(name = "arrow-left", alias = "arrowleft")]
+    ArrowLeft,
+    #[value(name = "arrow-right", alias = "arrowright")]
+    ArrowRight,
+    Home,
+    End,
+}
+
+impl NamedKey {
+    /// Точное имя для провода `KEY <key> <Name>`.
+    fn as_wire(self) -> &'static str {
+        match self {
+            Self::Enter => "Enter",
+            Self::Tab => "Tab",
+            Self::Escape => "Escape",
+            Self::Space => "Space",
+            Self::Backspace => "Backspace",
+            Self::Delete => "Delete",
+            Self::ArrowUp => "ArrowUp",
+            Self::ArrowDown => "ArrowDown",
+            Self::ArrowLeft => "ArrowLeft",
+            Self::ArrowRight => "ArrowRight",
+            Self::Home => "Home",
+            Self::End => "End",
+        }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -467,11 +518,10 @@ fn build_request(
             )
         }
         DevtoolsCmd::Key(k) => {
-            let name = match k.named {
-                NamedKey::Enter => "Enter",
-                NamedKey::Tab => "Tab",
-                NamedKey::Escape => "Escape",
-            };
+            let named = k
+                .named_key()
+                .ok_or_else(|| DevtoolsError::BadArgs("missing named key".to_owned()))?;
+            let name = named.as_wire();
             (
                 k.port,
                 k.json,
@@ -668,14 +718,90 @@ mod tests {
             ("escape", NamedKey::Escape),
             ("Tab", NamedKey::Tab),
             ("tab", NamedKey::Tab),
+            ("space", NamedKey::Space),
+            ("Backspace", NamedKey::Backspace),
+            ("delete", NamedKey::Delete),
+            ("arrow-up", NamedKey::ArrowUp),
+            ("ArrowUp", NamedKey::ArrowUp),
+            ("arrowdown", NamedKey::ArrowDown),
+            ("arrow-left", NamedKey::ArrowLeft),
+            ("arrowright", NamedKey::ArrowRight),
+            ("home", NamedKey::Home),
+            ("end", NamedKey::End),
         ] {
             let cli = crate::Cli::try_parse_from(["light", "devtools", "key", "--key", ".0.1", s])
                 .expect(s);
             match cli.command {
                 crate::Command::Devtools(a) => match a.cmd {
-                    DevtoolsCmd::Key(k) => assert_eq!(k.named, want, "{s}"),
+                    DevtoolsCmd::Key(k) => assert_eq!(k.named_key(), Some(want), "{s}"),
                     _ => panic!("не Key"),
                 },
+                _ => panic!("не Devtools"),
+            }
+        }
+    }
+
+    /// ТЗ 0.25.0 S2.2: `--named <name>` — эквивалентная флаговая форма,
+    /// позиционная (`key --key k Enter`) сохранена для обратной совместимости.
+    #[test]
+    fn named_key_flag_and_positional_forms_parse() {
+        for (args, want) in [
+            (
+                vec!["light", "devtools", "key", "--key", "k", "--named", "space"],
+                NamedKey::Space,
+            ),
+            (
+                vec!["light", "devtools", "key", "--key", "k", "space"],
+                NamedKey::Space,
+            ),
+            (
+                vec![
+                    "light", "devtools", "key", "--key", "k", "--named", "ArrowUp",
+                ],
+                NamedKey::ArrowUp,
+            ),
+        ] {
+            let cli = crate::Cli::try_parse_from(&args).expect("parse");
+            match cli.command {
+                crate::Command::Devtools(a) => match a.cmd {
+                    DevtoolsCmd::Key(k) => assert_eq!(k.named_key(), Some(want)),
+                    _ => panic!("не Key"),
+                },
+                _ => panic!("не Devtools"),
+            }
+        }
+        // Без имени клавиши — ошибка clap (exit 2).
+        assert!(
+            crate::Cli::try_parse_from(["light", "devtools", "key", "--key", "k"]).is_err(),
+            "missing named key must fail"
+        );
+    }
+
+    /// ТЗ 0.25.0 S2.2: имени клавиши на проводе — точное `Name` протокола
+    /// (`KEY <key> Space`/`ArrowUp`/…), независимо от spelling в CLI.
+    #[test]
+    fn named_key_wire_body_uses_protocol_names() {
+        for (s, wire) in [
+            ("space", "Space"),
+            ("arrow-up", "ArrowUp"),
+            ("ArrowUp", "ArrowUp"),
+            ("arrowdown", "ArrowDown"),
+            ("arrowleft", "ArrowLeft"),
+            ("arrow-right", "ArrowRight"),
+            ("home", "Home"),
+            ("end", "End"),
+            ("backspace", "Backspace"),
+            ("delete", "Delete"),
+        ] {
+            let cli =
+                crate::Cli::try_parse_from(["light", "devtools", "key", "--key", "k", s]).expect(s);
+            match cli.command {
+                crate::Command::Devtools(a) => {
+                    let (_, _, req) = build_request(&a.cmd).expect("build_request");
+                    assert_eq!(req.cmd, "key");
+                    let expected = format!("k {wire}");
+                    assert_eq!(req.body.as_deref(), Some(expected.as_str()));
+                }
                 _ => panic!("не Devtools"),
             }
         }

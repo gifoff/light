@@ -1,10 +1,10 @@
 use super::app::App;
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use super::wheel::{WheelTargetError, resolve_wheel_target};
+#[allow(unused_imports)]
+use light_vdom::Event as DomEvent;
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use light_vdom::layout::{Layout, PlacedNode};
-#[allow(unused_imports)]
-use light_vdom::{Event as DomEvent, KeyInfo};
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use std::time::Instant;
 
@@ -264,20 +264,17 @@ impl App {
                     let _ = response_tx.send(Some("error: no active window".to_owned()));
                     return;
                 };
-                // Разбираем имя ключа. winit::KeyEvent в 0.30 имеет приватные
-                // поля и не конструируется извне, поэтому семантику нажатия
+                // Разбираем имя ключа по единой таблице (`keys.rs`).
+                // winit::KeyEvent в 0.30 имеет приватные поля и не
+                // конструируется извне, поэтому семантику нажатия
                 // воспроизводим напрямую (без построения KeyEvent).
                 use winit::keyboard::NamedKey;
-                let named = match keyname.as_str() {
-                    "Enter" => NamedKey::Enter,
-                    "Tab" => NamedKey::Tab,
-                    "Escape" => NamedKey::Escape,
-                    _ => {
-                        let _ = response_tx.send(Some(format!("error: invalid key {keyname}")));
-                        return;
-                    }
+                let Some(named) = super::keys::named_key_from_str(&keyname) else {
+                    let _ = response_tx.send(Some(format!("error: invalid key {keyname}")));
+                    return;
                 };
                 // Фокус переключаем на указанный узел, если он существует.
+                let was_focused = window.focused.as_deref() == Some(key.as_str());
                 if window.layout.as_ref().and_then(|l| l.node(&key)).is_some() {
                     window.set_focused(Some(key.clone()));
                 }
@@ -326,25 +323,51 @@ impl App {
                     }
                 }
                 // Общий путь: диспатчим Keydown + KeyUp в компонент.
-                // `KeyInfo.key` — строковое представление именованного ключа
-                // (`format!("{named:?}"`), как в `key_info`). Модификаторы
-                // берём из `window.modifiers`.
+                // `KeyInfo.key` — тот же формат, что даёт `key_info` реальному
+                // `KeyEvent` (`format!("{named:?}")`: `Space`, `ArrowUp`, …).
                 let mods = window.modifiers;
-                let key_str = format!("{named:?}");
-                let down = DomEvent::Keydown(KeyInfo::new(
-                    key_str.clone(),
-                    mods.shift_key(),
-                    mods.control_key(),
-                    mods.alt_key(),
-                ));
+                let down = DomEvent::Keydown(super::keys::named_key_info(named, mods));
                 window.dispatch(&focused_key, down);
-                let up = DomEvent::Keyup(KeyInfo::new(
-                    key_str,
-                    mods.shift_key(),
-                    mods.control_key(),
-                    mods.alt_key(),
-                ));
+                let up = DomEvent::Keyup(super::keys::named_key_info(named, mods));
                 window.dispatch(&focused_key, up);
+                // Space на текстовом поле: как реальная клавиатура, вставляем
+                // пробел в буфер и коммитим через TextChange. На кнопках/
+                // чекбоксах остаётся только Keydown/Keyup (встроенная
+                // a11y-активация синтетическим KEY не воспроизводится).
+                if named == NamedKey::Space {
+                    let text_field = window
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.get(&focused_key))
+                        .and_then(|el| match &el.kind {
+                            light_vdom::NodeKind::TextField {
+                                value,
+                                disabled: false,
+                                ..
+                            } => Some(value.clone()),
+                            _ => None,
+                        });
+                    if let Some(value) = text_field {
+                        if !was_focused {
+                            window.editing = value;
+                            window.caret = window.editing.chars().count();
+                            window.anchor = None;
+                        }
+                        let before = window.editing.clone();
+                        let caret = window.caret.min(window.editing.chars().count());
+                        let mut chars: Vec<char> = window.editing.chars().collect();
+                        chars.insert(caret, ' ');
+                        window.editing = chars.into_iter().collect();
+                        window.caret = caret + 1;
+                        window.anchor = None;
+                        if window.editing != before {
+                            window.snapshot_before_edit(&before);
+                        }
+                        window.commit_text();
+                        let _ = response_tx.send(Some("ok".to_owned()));
+                        return;
+                    }
+                }
                 window.invalidate();
                 let _ = response_tx.send(Some("ok".to_owned()));
             }

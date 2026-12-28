@@ -573,6 +573,25 @@ mod tests {
         );
     }
 
+    /// ТЗ 0.25.0 S2.2: `KEY <key> <Name>` с расширенными именованными
+    /// клавишами (`Space`, `ArrowUp`, …) кладёт команду в очередь UI-потока.
+    #[test]
+    fn dispatch_key_forwards_extended_named_key() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        // Без приложения канал возврата не закрывается — ждём таймаут.
+        assert_eq!(dispatch_command("KEY .0.1 Space"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1, "должен быть ровно один Key-команд");
+        match &cmds[0] {
+            DevToolsCommand::Key { key, keyname, .. } => {
+                assert_eq!(key, ".0.1");
+                assert_eq!(keyname, "Space");
+            }
+            other => panic!("ожидалась Key-команда, получил: {other:?}"),
+        }
+    }
+
     /// ТЗ 0.23.0 (Phase C): без запущенного приложения снимок пуст — сервер
     /// отвечает `null`, metrics-passthrough не ломает ответ.
     #[test]

@@ -2938,6 +2938,80 @@ fn devtools_pong_only_listener_rejected() {
     let _ = handle.join();
 }
 
+/// ТЗ 0.25.0 S2.2: `light devtools key --key <k> --named space` шлёт на провод
+/// `KEY <k> Space` (v1 handshake) и печатает `ok`; `arrow-up` → `ArrowUp`.
+#[test]
+fn devtools_key_named_space_and_arrow_wire() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, handle) = fake_devtools_server(move |line| {
+        if let Some(rest) = line.strip_prefix("KEY ") {
+            seen_server.lock().unwrap().push(rest.to_owned());
+            "ok".to_string()
+        } else {
+            match line {
+                "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+                _ => "unknown command\n".to_string(),
+            }
+        }
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("key")
+        .arg("--key")
+        .arg(".0.1")
+        .arg("--named")
+        .arg("space")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("run light devtools key --named space");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
+    let _ = handle.join();
+    assert_eq!(seen.lock().unwrap().as_slice(), [".0.1 Space"]);
+
+    let seen2: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen2_server = Arc::clone(&seen2);
+    let (port2, handle2) = fake_devtools_server(move |line| {
+        if let Some(rest) = line.strip_prefix("KEY ") {
+            seen2_server.lock().unwrap().push(rest.to_owned());
+            "ok".to_string()
+        } else {
+            match line {
+                "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+                _ => "unknown command\n".to_string(),
+            }
+        }
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("key")
+        .arg("--key")
+        .arg("btn")
+        .arg("--named")
+        .arg("arrow-up")
+        .arg("--port")
+        .arg(port2.to_string())
+        .output()
+        .expect("run light devtools key --named arrow-up");
+    assert!(
+        output.status.success(),
+        "ожидался exit 0, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = handle2.join();
+    assert_eq!(seen2.lock().unwrap().as_slice(), ["btn ArrowUp"]);
+}
+
 /// ТЗ 0.25.0 S2.1 (BUG-12): fake Light v1 — handshake проходит, UTF-8-ответ
 /// (кириллица) приходит без искажений.
 #[test]

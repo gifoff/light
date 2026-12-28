@@ -2,7 +2,7 @@
 //! клавиатуры в буквы и `KeyInfo`, маппинг кнопок мыши.
 
 use winit::event::{KeyEvent, MouseButton};
-use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use light_vdom::{KeyInfo, MouseButton as DomButton};
 
@@ -79,6 +79,39 @@ pub(super) fn key_info(event: &KeyEvent, modifiers: ModifiersState) -> KeyInfo {
     )
 }
 
+/// Таблица именованных клавиш DevTools `KEY` (`Name` → `NamedKey`).
+///
+/// Единый источник истины для протокола/CLI: точные имена, регистрозависимо
+/// в протоколе (CLI нормализует через clap `ValueEnum` + `ignore_case`).
+pub(super) fn named_key_from_str(name: &str) -> Option<NamedKey> {
+    match name {
+        "Enter" => Some(NamedKey::Enter),
+        "Tab" => Some(NamedKey::Tab),
+        "Escape" => Some(NamedKey::Escape),
+        "Space" => Some(NamedKey::Space),
+        "Backspace" => Some(NamedKey::Backspace),
+        "Delete" => Some(NamedKey::Delete),
+        "ArrowUp" => Some(NamedKey::ArrowUp),
+        "ArrowDown" => Some(NamedKey::ArrowDown),
+        "ArrowLeft" => Some(NamedKey::ArrowLeft),
+        "ArrowRight" => Some(NamedKey::ArrowRight),
+        "Home" => Some(NamedKey::Home),
+        "End" => Some(NamedKey::End),
+        _ => None,
+    }
+}
+
+/// [`KeyInfo`] для именованной клавиши — тот же формат, что даёт [`key_info`]
+/// реальному `KeyEvent` (`KeyInfo.key = format!("{named:?}")`).
+pub(super) fn named_key_info(named: NamedKey, modifiers: ModifiersState) -> KeyInfo {
+    KeyInfo::new(
+        format!("{named:?}"),
+        modifiers.shift_key(),
+        modifiers.control_key(),
+        modifiers.alt_key(),
+    )
+}
+
 /// Отображение кнопки мыши winit в событие виртуального дерева.
 pub(super) fn map_button(button: MouseButton) -> DomButton {
     match button {
@@ -96,4 +129,37 @@ pub(super) fn map_button(button: MouseButton) -> DomButton {
 /// (например `(-32000, -32000)` от свёрнутого окна).
 pub(super) fn is_resume_from_swap() -> bool {
     std::env::var("LIGHT_RESUME_FROM_SWAP").is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ТЗ 0.25.0 S2.2: все именованные клавиши протокола `KEY` мапятся в
+    /// `NamedKey`, неизвестное имя — `None` (в ответе `error: invalid key …`).
+    #[test]
+    fn named_key_table_covers_protocol_names() {
+        let expected = [
+            ("Enter", "Enter"),
+            ("Tab", "Tab"),
+            ("Escape", "Escape"),
+            ("Space", "Space"),
+            ("Backspace", "Backspace"),
+            ("Delete", "Delete"),
+            ("ArrowUp", "ArrowUp"),
+            ("ArrowDown", "ArrowDown"),
+            ("ArrowLeft", "ArrowLeft"),
+            ("ArrowRight", "ArrowRight"),
+            ("Home", "Home"),
+            ("End", "End"),
+        ];
+        let mods = ModifiersState::empty();
+        for (name, key) in expected {
+            let named = named_key_from_str(name)
+                .unwrap_or_else(|| panic!("имя {name} должно поддерживаться"));
+            assert_eq!(named_key_info(named, mods).key, key);
+        }
+        assert!(named_key_from_str("Nope").is_none());
+        assert!(named_key_from_str("space").is_none());
+    }
 }
