@@ -669,22 +669,25 @@ pub(super) fn kill_pid(pid: u32, tree: bool) -> std::io::Result<()> {
         // `tree` используется только на Windows (`taskkill /T`): на Unix
         // killing процессного дерева без дополнительных зависимостей не делается.
         let _ = tree;
+        // `.output()` (не `.status()`): дочерний stderr не наследуется, иначе
+        // GNU `kill` при уже завершившемся процессе (`kill -0`/`-TERM`) пишет
+        // "No such process" в stderr CLI и ломает `--stop --json` (stderr пуст).
         let _ = Command::new("kill")
             .arg("-TERM")
             .arg(pid.to_string())
-            .status();
+            .output();
         std::thread::sleep(Duration::from_millis(500));
         let still_alive = Command::new("kill")
             .arg("-0")
             .arg(pid.to_string())
-            .status()
-            .map(|s| s.success())
+            .output()
+            .map(|o| o.status.success())
             .unwrap_or(false);
         if still_alive {
             let _ = Command::new("kill")
                 .arg("-KILL")
                 .arg(pid.to_string())
-                .status();
+                .output();
         }
         Ok(())
     }
