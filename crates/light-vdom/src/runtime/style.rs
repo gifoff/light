@@ -341,10 +341,16 @@ pub(crate) const RUNTIME_EVENT_ATTRS: [&str; 10] = [
 /// Является ли имя атрибута конструкцией, не поддерживаемой во время выполнения
 /// (директива `v-*` или обработчик вне [`RUNTIME_EVENT_ATTRS`]).
 ///
-/// `v-if` поддерживается в runtime с 0.21.0 (см. [`eval_v_if`](super::parse::eval_v_if)):
-/// она эвалюируется **до** попадания сюда, поэтому здесь тоже исключена.
+/// `v-if`/`v-else-if`/`v-else` поддерживаются в runtime (см.
+/// [`eval_v_if`](super::parse::eval_v_if) и [`build_children`](super::custom::build_children)):
+/// они эвалюируются **до** попадания сюда (атрибуты цепочки пропускаются в
+/// [`build_element`](super::element::build_element)).
 pub(crate) fn is_unsupported_directive(name: &str) -> bool {
-    (name.starts_with("v-") && name != "v-model" && name != "v-if")
+    (name.starts_with("v-")
+        && name != "v-model"
+        && name != "v-if"
+        && name != "v-else-if"
+        && name != "v-else")
         || (name.starts_with('@') && !RUNTIME_EVENT_ATTRS.contains(&name))
 }
 

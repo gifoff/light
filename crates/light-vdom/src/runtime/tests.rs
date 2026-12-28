@@ -2087,3 +2087,195 @@ mod scroll_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Runtime-цепочки `v-if`/`v-else-if`/`v-else` и однократные диагностики
+// (0.25.0, S2.5)
+// ---------------------------------------------------------------------------
+mod v_else_tests {
+    use crate::component::Component;
+    use crate::runtime::diag::{clear_diagnostics, take_diagnostics};
+    use crate::runtime::parse::parse_template;
+    use crate::vdom::{NodeKind, VElement, intern_key};
+
+    struct FieldsComp {
+        show: bool,
+        second: bool,
+        count: i64,
+    }
+
+    impl Component for FieldsComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+
+        fn eval_field(&self, name: &str) -> Option<String> {
+            match name {
+                "show" => Some(self.show.to_string()),
+                "second" => Some(self.second.to_string()),
+                "count" => Some(self.count.to_string()),
+                _ => None,
+            }
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn texts(node: &VElement, out: &mut Vec<String>) {
+        if let NodeKind::Text { content } = &node.kind {
+            out.push(content.clone());
+        }
+        for child in &node.children {
+            texts(child, out);
+        }
+    }
+
+    fn collect_texts(node: &VElement) -> Vec<String> {
+        let mut out = Vec::new();
+        texts(node, &mut out);
+        out
+    }
+
+    #[test]
+    fn v_else_chain_selects_first_true_branch() {
+        let tpl = r#"<div direction="vertical">
+  <span v-if="show">first</span>
+  <span v-else-if="second">second</span>
+  <span v-else>fallback</span>
+</div>"#;
+        let both = FieldsComp {
+            show: true,
+            second: true,
+            count: 0,
+        };
+        let tree = parse_template(tpl, &both).expect("цепочка с v-if/v-else-if/v-else");
+        assert_eq!(collect_texts(&tree), vec!["first".to_owned()]);
+
+        let second = FieldsComp {
+            show: false,
+            second: true,
+            count: 0,
+        };
+        let tree = parse_template(tpl, &second).expect("ветка v-else-if");
+        assert_eq!(collect_texts(&tree), vec!["second".to_owned()]);
+
+        let none = FieldsComp {
+            show: false,
+            second: false,
+            count: 0,
+        };
+        let tree = parse_template(tpl, &none).expect("ветка v-else");
+        assert_eq!(collect_texts(&tree), vec!["fallback".to_owned()]);
+    }
+
+    #[test]
+    fn v_else_if_evaluates_expressions_like_v_if() {
+        let tpl = r#"<div direction="vertical"><span v-if="count > 5">high</span><span v-else-if="count > 0">low</span><span v-else>zero</span></div>"#;
+        let cases = [(7, "high"), (3, "low"), (0, "zero")];
+        for (count, expected) in cases {
+            let comp = FieldsComp {
+                show: false,
+                second: false,
+                count,
+            };
+            let tree = parse_template(tpl, &comp).expect("выражения в цепочке");
+            assert_eq!(
+                collect_texts(&tree),
+                vec![expected.to_owned()],
+                "count={count}"
+            );
+        }
+    }
+
+    #[test]
+    fn v_else_chain_at_root_preserves_positional_key() {
+        let tpl = r#"<div v-if="show">a</div>
+<div v-else-if="second">b</div>
+<div v-else>c</div>"#;
+        let comp = FieldsComp {
+            show: false,
+            second: true,
+            count: 0,
+        };
+        let tree = parse_template(tpl, &comp).expect("цепочка в корне");
+        assert_eq!(tree.children.len(), 1, "рендерится только одна ветка");
+        assert_eq!(tree.children[0].key, ".1", "ключ ветки — её позиция");
+        assert_eq!(collect_texts(&tree), vec!["b".to_owned()]);
+    }
+
+    #[test]
+    fn v_else_chain_keeps_following_siblings() {
+        let tpl = r#"<div direction="vertical"><div v-if="show">a</div><div v-else>b</div><div>after</div></div>"#;
+        let comp = FieldsComp {
+            show: false,
+            second: false,
+            count: 0,
+        };
+        let tree = parse_template(tpl, &comp).expect("цепочка + сосед");
+        assert_eq!(
+            collect_texts(&tree),
+            vec!["b".to_owned(), "after".to_owned()]
+        );
+    }
+
+    #[test]
+    fn orphan_else_and_unsupported_directives_emit_single_info() {
+        let comp = FieldsComp {
+            show: false,
+            second: false,
+            count: 0,
+        };
+        clear_diagnostics();
+        for _ in 0..3 {
+            assert!(
+                parse_template("<div v-else>x</div>", &comp).is_none(),
+                "v-else без v-if — None (откат на static)"
+            );
+            assert!(
+                parse_template("<div v-else-if=\"show\">x</div>", &comp).is_none(),
+                "v-else-if без v-if — None (откат на static)"
+            );
+            assert!(
+                parse_template("<window v-else></window>", &comp).is_none(),
+                "v-else на корне <window> без v-if — None"
+            );
+            assert!(
+                parse_template(r#"<div v-for="item in items">{{ item }}</div>"#, &comp).is_none(),
+                "v-for не поддержан — откат на static"
+            );
+            assert!(
+                parse_template(r#"<div v-unknown="x">y</div>"#, &comp).is_none(),
+                "неизвестная v-* директива — откат на static"
+            );
+            assert!(
+                parse_template(r#"<div @focus="on_focus">y</div>"#, &comp).is_none(),
+                "неизвестный @-обработчик — откат на static"
+            );
+        }
+        let messages = take_diagnostics();
+        let count = |needle: &str| messages.iter().filter(|m| m.contains(needle)).count();
+        assert_eq!(
+            count("v-else-if/v-else without preceding v-if"),
+            1,
+            "одно info-сообщение на осиротевший v-else: {messages:?}"
+        );
+        assert_eq!(
+            count("directive v-for is not supported"),
+            1,
+            "v-for: одно сообщение: {messages:?}"
+        );
+        assert_eq!(
+            count("directive v-unknown is not supported"),
+            1,
+            "v-unknown: одно сообщение: {messages:?}"
+        );
+        assert_eq!(
+            count("handler @focus is not supported"),
+            1,
+            "@focus: одно сообщение: {messages:?}"
+        );
+        clear_diagnostics();
+    }
+}
