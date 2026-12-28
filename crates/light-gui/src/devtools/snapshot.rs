@@ -6,6 +6,9 @@ use winit::event_loop::EventLoopProxy;
 use super::{DevToolsCommand, DevToolsMetrics};
 use light_vdom::component::Component;
 
+mod builder;
+pub use builder::SnapshotBuilder;
+
 /// Глобальное хранение последнего JSON-снимка: обновляется из UI-потока при
 /// каждой перерисовке, читается TCP-сервером на отдельном потоке.
 static LATEST_SNAPSHOT: OnceLock<Arc<Mutex<Option<String>>>> = OnceLock::new();
@@ -112,6 +115,157 @@ pub(crate) fn drain_commands() -> Vec<DevToolsCommand> {
     cmds
 }
 
+/// Версия схемы снимка DevTools (0.25.0 S2.2).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Прямоугольник в физических пикселях (как layout-ректы).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RectJson {
+    /// Левый край.
+    pub x: f32,
+    /// Верхний край.
+    pub y: f32,
+    /// Ширина.
+    pub w: f32,
+    /// Высота.
+    pub h: f32,
+}
+
+/// Описание окна приложения для снимка DevTools.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowInfo {
+    /// Токен окна (`WindowToken` как `u32`).
+    pub id: u32,
+    /// Является ли окно активным (`active_window()`).
+    pub active: bool,
+    /// Клиентская область окна в физических пикселях (`x=0, y=0`).
+    pub rect: RectJson,
+}
+
+/// Состояние доступности для снимка DevTools.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct A11ySnapshot {
+    /// Текущий ключ фокуса окна (`a11y_focus.or(focused)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<String>,
+    /// Журнал последних объявлений (кольцо, до 32).
+    #[serde(default)]
+    pub announcements: Vec<crate::a11y::AnnouncementEntry>,
+    /// Журнал последних смен фокуса (кольцо, до 32).
+    #[serde(default)]
+    pub focus_log: Vec<crate::a11y::FocusEntry>,
+}
+
+impl A11ySnapshot {
+    /// Собирает журнал объявлений/фокуса и текущий фокус окна.
+    pub fn from_journals(focused: Option<String>) -> Self {
+        Self {
+            focused,
+            announcements: crate::a11y::announcements_journal(),
+            focus_log: crate::a11y::focus_log_journal(),
+        }
+    }
+}
+
+/// Эффективное значение `<progress>`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProgressValue {
+    /// Ключ узла `Custom("progress")`.
+    pub key: String,
+    /// Ширина заполнения в процентах (`0..=100`).
+    pub percent: f32,
+}
+
+/// Эффективное значение `<tooltip>`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TooltipValue {
+    /// Ключ узла `Custom("tooltip")`.
+    pub key: String,
+    /// Текст дочернего узла `tooltip-text`.
+    pub text: String,
+}
+
+/// Эффективное значение toast в `<toast-container>`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToastValue {
+    /// Ключ дочернего узла toast (`"toast"`).
+    pub key: String,
+    /// Текст toast.
+    pub text: String,
+}
+
+/// Эффективные значения виджетов из отрендеренного и пропатченного дерева.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WidgetsSnapshot {
+    /// Полосы прогресса.
+    #[serde(default)]
+    pub progress: Vec<ProgressValue>,
+    /// Тултипы.
+    #[serde(default)]
+    pub tooltips: Vec<TooltipValue>,
+    /// Toast'ы в порядке сверху вниз.
+    #[serde(default)]
+    pub toasts: Vec<ToastValue>,
+}
+
+impl WidgetsSnapshot {
+    /// Сканирует дерево и собирает эффективные значения `progress`/`tooltip`/`toast`.
+    pub fn from_tree(tree: &light_vdom::VElement) -> Self {
+        use light_vdom::{NodeKind, Size};
+        let mut widgets = Self::default();
+        for el in tree.descendants() {
+            let NodeKind::Custom(tag) = &el.kind else {
+                continue;
+            };
+            match *tag {
+                "progress" => {
+                    let percent = el
+                        .children
+                        .iter()
+                        .find(|child| child.key == "progress-fill")
+                        .and_then(|child| match child.style.width {
+                            Size::Percent(p) => Some(p),
+                            _ => None,
+                        })
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 100.0);
+                    widgets.progress.push(ProgressValue {
+                        key: el.key.to_owned(),
+                        percent,
+                    });
+                }
+                "tooltip" => {
+                    let text = el
+                        .children
+                        .iter()
+                        .find(|child| child.key == "tooltip-text")
+                        .and_then(|child| child.content())
+                        .unwrap_or_default()
+                        .to_owned();
+                    widgets.tooltips.push(TooltipValue {
+                        key: el.key.to_owned(),
+                        text,
+                    });
+                }
+                "toast-container" => {
+                    for child in &el.children {
+                        if child.key == "toast"
+                            && let NodeKind::Text { content } = &child.kind
+                        {
+                            widgets.toasts.push(ToastValue {
+                                key: child.key.to_owned(),
+                                text: content.clone(),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        widgets
+    }
+}
+
 /// Снимок состояния интерфейса в формате JSON.
 ///
 /// Передаётся инструментам разработки по WebSocket (задача 0.13-B) или
@@ -125,13 +279,25 @@ pub struct DevToolsSnapshot {
     pub vdom: serde_json::Value,
     /// Значения реактивных свойств компонента (результат [`Component::inspect_state`]).
     pub state: serde_json::Value,
-    /// Данные раскладки, если они доступны; в текущей версии — `None`.
+    /// Данные раскладки, если они доступны.
     pub layout: Option<serde_json::Value>,
     /// Метрики производительности (FPS, frame, diff, layout, click) —
     /// [`Option`]: при сериализации отсутствует, пока метрики не записаны;
     /// при разборе старых снимков (0.22.x, без поля) — `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<DevToolsMetrics>,
+    /// Версия схемы снимка; старые JSON без поля разбираются как `0`.
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Все окна приложения; при сборке без окна — пуст (не сериализуется).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowInfo>,
+    /// Состояние доступности (фокус + журналы).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a11y: Option<A11ySnapshot>,
+    /// Эффективные значения виджетов.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widgets: Option<WidgetsSnapshot>,
 }
 
 /// Компонент, состояние которого можно инспектировать в DevTools.
@@ -172,13 +338,7 @@ pub fn inspect_field<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Val
 /// (`layout = None`); метрики (`metrics = None`) подмешиваются в JSON
 /// при ответе на команду `SNAPSHOT` ([`snapshot_json_with_metrics`]).
 pub fn capture_snapshot(token: u32, component: &dyn Component) -> DevToolsSnapshot {
-    DevToolsSnapshot {
-        window_token: token,
-        vdom: component.render().to_json(),
-        state: component.inspect_state(),
-        layout: None,
-        metrics: None,
-    }
+    SnapshotBuilder::from_component(token, component).build()
 }
 
 /// Подмешивает метрики производительности в JSON-снимок.

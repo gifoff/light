@@ -26,8 +26,11 @@ mod open_windows;
 pub(crate) mod paint;
 mod render_loop;
 mod scrollbar;
+#[cfg(feature = "devtools")]
+mod snapshot;
 mod state;
 mod text;
+pub(crate) mod tree_patch;
 mod wheel;
 mod windows;
 

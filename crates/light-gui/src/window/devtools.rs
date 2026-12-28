@@ -1,10 +1,10 @@
 use super::app::App;
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use super::wheel::{WheelTargetError, resolve_wheel_target};
+#[allow(unused_imports)]
+use light_vdom::Event as DomEvent;
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use light_vdom::layout::{Layout, PlacedNode};
-#[allow(unused_imports)]
-use light_vdom::{Event as DomEvent, KeyInfo};
 #[cfg(all(feature = "devtools", feature = "async-runtime"))]
 use std::time::Instant;
 
@@ -240,7 +240,7 @@ impl App {
                 let key_owned = key.clone();
                 let before = window.editing.clone();
                 window.snapshot_before_edit(&before);
-                window.focused = Some(key_owned);
+                window.set_focused(Some(key_owned));
                 window.editing = text.clone();
                 window.caret = text.chars().count();
                 window.anchor = None;
@@ -264,22 +264,19 @@ impl App {
                     let _ = response_tx.send(Some("error: no active window".to_owned()));
                     return;
                 };
-                // Разбираем имя ключа. winit::KeyEvent в 0.30 имеет приватные
-                // поля и не конструируется извне, поэтому семантику нажатия
+                // Разбираем имя ключа по единой таблице (`keys.rs`).
+                // winit::KeyEvent в 0.30 имеет приватные поля и не
+                // конструируется извне, поэтому семантику нажатия
                 // воспроизводим напрямую (без построения KeyEvent).
                 use winit::keyboard::NamedKey;
-                let named = match keyname.as_str() {
-                    "Enter" => NamedKey::Enter,
-                    "Tab" => NamedKey::Tab,
-                    "Escape" => NamedKey::Escape,
-                    _ => {
-                        let _ = response_tx.send(Some(format!("error: invalid key {keyname}")));
-                        return;
-                    }
+                let Some(named) = super::keys::named_key_from_str(&keyname) else {
+                    let _ = response_tx.send(Some(format!("error: invalid key {keyname}")));
+                    return;
                 };
                 // Фокус переключаем на указанный узел, если он существует.
+                let was_focused = window.focused.as_deref() == Some(key.as_str());
                 if window.layout.as_ref().and_then(|l| l.node(&key)).is_some() {
-                    window.focused = Some(key.clone());
+                    window.set_focused(Some(key.clone()));
                 }
                 let focused_key = window.focused.clone().unwrap_or_default();
                 // Enter: submit (если одиночная строка + кнопка submit), иначе
@@ -326,100 +323,86 @@ impl App {
                     }
                 }
                 // Общий путь: диспатчим Keydown + KeyUp в компонент.
-                // `KeyInfo.key` — строковое представление именованного ключа
-                // (`format!("{named:?}"`), как в `key_info`). Модификаторы
-                // берём из `window.modifiers`.
+                // `KeyInfo.key` — тот же формат, что даёт `key_info` реальному
+                // `KeyEvent` (`format!("{named:?}")`: `Space`, `ArrowUp`, …).
                 let mods = window.modifiers;
-                let key_str = format!("{named:?}");
-                let down = DomEvent::Keydown(KeyInfo::new(
-                    key_str.clone(),
-                    mods.shift_key(),
-                    mods.control_key(),
-                    mods.alt_key(),
-                ));
+                let down = DomEvent::Keydown(super::keys::named_key_info(named, mods));
                 window.dispatch(&focused_key, down);
-                let up = DomEvent::Keyup(KeyInfo::new(
-                    key_str,
-                    mods.shift_key(),
-                    mods.control_key(),
-                    mods.alt_key(),
-                ));
+                let up = DomEvent::Keyup(super::keys::named_key_info(named, mods));
                 window.dispatch(&focused_key, up);
+                // Space на текстовом поле: как реальная клавиатура, вставляем
+                // пробел в буфер и коммитим через TextChange. На кнопках/
+                // чекбоксах остаётся только Keydown/Keyup (встроенная
+                // a11y-активация синтетическим KEY не воспроизводится).
+                if named == NamedKey::Space {
+                    let text_field = window
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.get(&focused_key))
+                        .and_then(|el| match &el.kind {
+                            light_vdom::NodeKind::TextField {
+                                value,
+                                disabled: false,
+                                ..
+                            } => Some(value.clone()),
+                            _ => None,
+                        });
+                    if let Some(value) = text_field {
+                        if !was_focused {
+                            window.editing = value;
+                            window.caret = window.editing.chars().count();
+                            window.anchor = None;
+                        }
+                        let before = window.editing.clone();
+                        let caret = window.caret.min(window.editing.chars().count());
+                        let mut chars: Vec<char> = window.editing.chars().collect();
+                        chars.insert(caret, ' ');
+                        window.editing = chars.into_iter().collect();
+                        window.caret = caret + 1;
+                        window.anchor = None;
+                        if window.editing != before {
+                            window.snapshot_before_edit(&before);
+                        }
+                        window.commit_text();
+                        let _ = response_tx.send(Some("ok".to_owned()));
+                        return;
+                    }
+                }
                 window.invalidate();
                 let _ = response_tx.send(Some("ok".to_owned()));
             }
             crate::devtools::DevToolsCommand::Tree { response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                // Единый путь SnapshotBuilder: свежий рендер + overrides +
+                // validation (BUG-04) + attrs/options (S2.2).
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                let json = window
-                    .tree
-                    .as_deref()
-                    .map(crate::devtools::serialize_tree)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "null".to_owned());
+                let json = crate::devtools::serialize_tree(builder.tree()).to_string();
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::LayoutCmd { response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                let json = match (&window.layout, window.tree.as_deref()) {
-                    (Some(layout), tree) => {
-                        crate::devtools::serialize_layout(layout, tree).to_string()
+                let json = match builder.layout() {
+                    Some(layout) => {
+                        crate::devtools::serialize_layout(layout, Some(builder.tree())).to_string()
                     }
-                    _ => "null".to_owned(),
+                    None => "null".to_owned(),
                 };
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::Find { query, response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get(&id)) else {
+                // TЗ 0.21.0: ищем по runtime-дереву (`Component::render()`),
+                // теперь через общий SnapshotBuilder (overrides + validation).
+                let Some(builder) = self.active_snapshot_builder() else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
-                // TЗ 0.21.0: ищем по *runtime*-дереву (свежий результат
-                // `Component::render()`), а не по статическому VDOM из
-                // `window.tree` (compile-time). Это позволяет найти элементы
-                // в шаблонах, отрендеренных через `#[template]` + фича
-                // `runtime-templates` — там `window.tree` остаётся старым,
-                // а `render()` возвращает актуальное дерево с позициями.
-                let vroot = window.component.render();
-                let result = crate::devtools::find_element(&vroot, window.layout.as_ref(), &query);
+                let result =
+                    crate::devtools::find_element(builder.tree(), builder.layout(), &query);
                 let json = result
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "null".to_owned());
