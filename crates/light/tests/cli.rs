@@ -3197,3 +3197,372 @@ fn devtools_find_bad_attr_json() {
         "code == devtools_bad_args"
     );
 }
+
+// ─────────── 0.25.0 S2.3: протокол/CLI DevTools (окна, select, wait) ───────
+
+/// Многосоединяемый fake v1-пир: `send_request` открывает новое соединение на
+/// каждый опрос (`wait`), поэтому сервер принимает соединения в цикле, пока
+/// `stop` не выставлен. Возвращает `(port, stop, join)`.
+fn fake_devtools_server_reusable(
+    respond: impl Fn(&str, usize) -> String + Send + Sync + 'static,
+) -> (
+    u16,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{BufRead, Write as _};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let respond = Arc::new(respond);
+    let handle = std::thread::spawn(move || {
+        let mut conn = 0usize;
+        while !stop_thread.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    conn += 1;
+                    let _ = stream.set_nonblocking(false);
+                    let Ok(read_half) = stream.try_clone() else {
+                        continue;
+                    };
+                    let mut reader = std::io::BufReader::new(read_half);
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        let n = reader.read_line(&mut line).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let mut response = respond(trimmed, conn);
+                        if !response.ends_with('\n') {
+                            response.push('\n');
+                        }
+                        if stream.write_all(response.as_bytes()).is_err() {
+                            break;
+                        }
+                        let _ = stream.flush();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, stop, handle)
+}
+
+fn stop_fake(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+) {
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.3: `windows --json` и без `--json` — валидный JSON с полем
+/// `windows` / человекочитаемый список (id, active, rect).
+#[test]
+fn devtools_windows_json_and_text() {
+    let payload = r#"{"windows":[{"id":1,"active":false,"rect":{"x":0.0,"y":0.0,"w":800.0,"h":600.0}},{"id":2,"active":true,"rect":{"x":0.0,"y":0.0,"w":640.0,"h":480.0}}]}"#;
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "WINDOWS" => payload.to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("windows")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("windows --json");
+    assert_eq!(output.status.code(), Some(0));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("valid JSON");
+    assert_eq!(value["windows"].as_array().expect("array").len(), 2);
+    assert_eq!(value["windows"][1]["id"], 2);
+    assert_eq!(value["windows"][1]["active"], true);
+    let _ = handle.join();
+
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "WINDOWS" => payload.to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("windows")
+        .arg("--port")
+        .arg(port.to_string())
+        .output()
+        .expect("windows text");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("window id=1 active=false"), "{stdout}");
+    assert!(stdout.contains("window id=2 active=true"), "{stdout}");
+    assert!(stdout.contains("rect=(0, 0, 640x480)"), "{stdout}");
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.3: `focus <id>` — `ok` → exit 0 (`{"ok":true}` с `--json`),
+/// `unknown window` → exit 1 `devtools_unknown_window`, нечисловой id — clap
+/// exit 2.
+#[test]
+fn devtools_focus_ok_unknown_and_invalid() {
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "FOCUS 2" => "ok\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("focus")
+        .arg("2")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("focus ok");
+    assert_eq!(output.status.code(), Some(0));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    assert_eq!(value["ok"], true);
+    let _ = handle.join();
+
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        "FOCUS 9" => "unknown window\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("focus")
+        .arg("9")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("focus unknown");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "devtools_unknown_window");
+    let _ = handle.join();
+
+    light()
+        .arg("devtools")
+        .arg("focus")
+        .arg("abc")
+        .assert()
+        .failure()
+        .code(2);
+}
+
+/// ТЗ 0.25.0 S2.3: `tree --window <id>` шлёт `@<id> TREE`.
+#[test]
+fn devtools_tree_window_prefix_wire() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with('@') => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            r#"{"key":"0"}"#.to_string()
+        }
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("tree")
+        .arg("--window")
+        .arg("2")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("tree --window");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        r#"{"key":"0"}"#
+    );
+    let _ = handle.join();
+    assert_eq!(seen.lock().unwrap().as_slice(), ["@2 TREE"]);
+}
+
+/// ТЗ 0.25.0 S2.3: `select --key --value` (значение с пробелами) шлёт
+/// `SELECT <key> <value>`; ошибка сервера → exit 1 `devtools_bad_response`.
+#[test]
+fn devtools_select_wire_and_error() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("SELECT ") => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            "ok:true\n".to_string()
+        }
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("select")
+        .arg("--key")
+        .arg("city")
+        .arg("--value")
+        .arg("new york")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("select");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok:true");
+    let _ = handle.join();
+    assert_eq!(seen.lock().unwrap().as_slice(), ["SELECT city new york"]);
+
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("SELECT ") => "error: option not found\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("select")
+        .arg("--key")
+        .arg("city")
+        .arg("--value")
+        .arg("nope")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("select error");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["error"]["code"], "devtools_bad_response");
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.3: `set-state count 3 --json` шлёт `SET_STATE count 3`;
+/// невалидный JSON → exit 1 `devtools_bad_args`; `timeout` → exit 1.
+#[test]
+fn devtools_set_state_wire_and_errors() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("SET_STATE ") => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            "ok:true\n".to_string()
+        }
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("set-state")
+        .arg("count")
+        .arg("3")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("set-state");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok:true");
+    let _ = handle.join();
+    assert_eq!(seen.lock().unwrap().as_slice(), ["SET_STATE count 3"]);
+
+    // Невалидный JSON — ошибка аргументов, без сети.
+    let output = light()
+        .arg("devtools")
+        .arg("set-state")
+        .arg("count")
+        .arg("{bad}")
+        .arg("--port")
+        .arg("19229")
+        .arg("--json")
+        .output()
+        .expect("set-state bad json");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["error"]["code"], "devtools_bad_args");
+
+    // timeout от сервера → exit 1.
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("SET_STATE ") => "timeout\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("set-state")
+        .arg("count")
+        .arg("3")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("set-state timeout");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["error"]["code"], "devtools_bad_response");
+    let _ = handle.join();
+}
+
+/// ТЗ 0.25.0 S2.3: `find --role --within --json` шлёт JSON-поля `role`/
+/// `within` в `FIND` и печатает ответ.
+#[test]
+fn devtools_find_role_within_wire_and_output() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, handle) = fake_devtools_server(move |line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("FIND ") => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            r#"{"key":"root.0","tag":"button","rect":{"x":0,"y":0,"w":10,"h":10}}"#.to_string()
+        }
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("find")
+        .arg("--role")
+        .arg("button")
+        .arg("--within")
+        .arg("root")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("find role within");
+    assert_eq!(output.status.code(), Some(0));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    assert_eq!(value["key"], "root.0");
+    let _ = handle.join();
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [r#"FIND {"role":"button","within":"root"}"#]
+    );
+}
