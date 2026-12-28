@@ -102,6 +102,7 @@ fn poll_once(port: u16) {
                 body: None,
                 save_path: None,
                 json: false,
+                window: None,
             },
         )
     };

@@ -141,6 +141,9 @@ pub fn find_element(
     let q: serde_json::Value = serde_json::from_str(query).ok()?;
     let want_tag = q.get("tag").and_then(|v| v.as_str());
     let want_text = q.get("text").and_then(|v| v.as_str());
+    let want_key = q.get("key").and_then(|v| v.as_str());
+    let want_role = q.get("role").and_then(|v| v.as_str());
+    let want_within = q.get("within").and_then(|v| v.as_str());
     let want_attrs: Vec<(String, String)> = q
         .get("attr")
         .and_then(|a| a.as_object())
@@ -151,13 +154,30 @@ pub fn find_element(
         })
         .unwrap_or_default();
 
+    // `within` — поддерево узла с ключом `within` (включая сам узел); если
+    // узла нет — совпадений нет.
+    let scope = match want_within {
+        Some(key) => tree.get(key)?,
+        None => tree,
+    };
+
     if want_tag == Some("option")
-        && let Some(found) = find_select_option(tree, layout, want_text, &want_attrs)
+        && let Some(found) = find_select_option(scope, layout, want_text, &want_attrs)
     {
         return Some(found);
     }
 
-    for el in tree.descendants() {
+    for el in scope.descendants() {
+        if let Some(want_key) = want_key
+            && el.key != want_key
+        {
+            continue;
+        }
+        if let Some(want_role) = want_role
+            && !role_matches(el, want_role)
+        {
+            continue;
+        }
         if let Some(want_tag) = want_tag
             && el.tag != want_tag
         {
@@ -201,6 +221,96 @@ pub fn find_element(
         return Some(serde_json::Value::Object(obj));
     }
     None
+}
+
+/// Совпадение узла с ролью `want_role` (ТЗ 0.25.0 S2.3): сначала точное
+/// `role="..."`-атрибут, иначе семантическая роль по таблице
+/// `a11y::roles` (`role_for`, с учётом тега/`NodeKind`/`role`-атрибута).
+#[cfg(feature = "a11y")]
+fn role_matches(el: &light_vdom::VElement, want_role: &str) -> bool {
+    if el.attr("role") == Some(want_role) {
+        return true;
+    }
+    crate::a11y::roles::role_from_name(want_role)
+        .is_some_and(|want| crate::a11y::roles::role_for(el) == want)
+}
+
+/// Fallback без фичи `a11y`: те же имена ролей, что принимает
+/// `a11y::roles::role_from_name` (канонические kebab-case имена).
+#[cfg(not(feature = "a11y"))]
+fn role_matches(el: &light_vdom::VElement, want_role: &str) -> bool {
+    if el.attr("role") == Some(want_role) {
+        return true;
+    }
+    let want = want_role.trim().to_ascii_lowercase();
+    role_name_for_element(el).is_some_and(|name| role_name_aliases(&want).contains(&name))
+}
+
+/// Каноническое имя роли без `a11y` (зеркало `a11y::roles::{role_for_tag,
+/// default_role}` для основных тегов/типов узлов).
+#[cfg(not(feature = "a11y"))]
+fn role_name_for_element(el: &light_vdom::VElement) -> Option<&'static str> {
+    use light_vdom::NodeKind;
+    let tag = el.tag;
+    match tag {
+        "window" => return Some("window"),
+        "titlebar" => return Some("titlebar"),
+        "div" | "span" => return Some("generic-container"),
+        "img" | "image" => return Some("image"),
+        "a" | "link" => return Some("link"),
+        "h1" | "h2" | "h3" | "h4" | "h5" => return Some("heading"),
+        _ => {}
+    }
+    let name = match &el.kind {
+        NodeKind::Window => "window",
+        NodeKind::TitleBar => "titlebar",
+        NodeKind::Column | NodeKind::Row => "generic-container",
+        NodeKind::Text { .. } => "label",
+        NodeKind::Button { .. } => "button",
+        NodeKind::TextField { masked: true, .. } => "password-input",
+        NodeKind::TextField {
+            multiline: true, ..
+        } => "multiline-textbox",
+        NodeKind::TextField { .. } => "textbox",
+        #[cfg(feature = "image-support")]
+        NodeKind::Image { .. } | NodeKind::RuntimeImage { .. } => "image",
+        #[cfg(feature = "elements-checkbox")]
+        NodeKind::Checkbox { .. } => "checkbox",
+        #[cfg(feature = "elements-radio")]
+        NodeKind::Radio { .. } => "radio",
+        #[cfg(feature = "elements-select")]
+        NodeKind::Select { .. } => "combobox",
+        NodeKind::Custom(_) => "generic-container",
+    };
+    Some(name)
+}
+
+/// Синонимы канонического имени роли (включая сам `want`, если он канонический).
+#[cfg(not(feature = "a11y"))]
+fn role_name_aliases(want: &str) -> &'static [&'static str] {
+    match want {
+        "generic" | "none" | "presentation" | "generic-container" => {
+            &["generic-container", "presentation", "none", "generic"]
+        }
+        "title-bar" | "titlebar" => &["titlebar"],
+        "checkbox" | "check-box" => &["checkbox"],
+        "radio" | "radio-button" => &["radio"],
+        "radiogroup" | "radio-group" => &["radio-group"],
+        "textbox" | "text-input" | "text" => &["textbox"],
+        "multiline-textbox" | "textarea" => &["multiline-textbox"],
+        "password" | "password-input" => &["password-input"],
+        "combobox" | "combo-box" | "select" => &["combobox"],
+        "listitem" | "list-item" => &["list-item"],
+        "image" | "img" => &["image"],
+        other => match other {
+            "window" => &["window"],
+            "button" => &["button"],
+            "link" => &["link"],
+            "heading" => &["heading"],
+            "label" => &["label"],
+            _ => &[],
+        },
+    }
 }
 
 /// Прямоугольник узла из раскладки (нули, если раскладки/узла нет).

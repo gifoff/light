@@ -25,18 +25,12 @@ impl App {
         }
     }
 
-    /// Активное окно для команд DevTools (по токену активного окна).
-    #[cfg(all(feature = "devtools", feature = "async-runtime"))]
-    fn devtools_window_mut(&mut self) -> Option<&mut super::state::WindowState> {
-        let id = self
-            .tokens
-            .get(&light_vdom::window_backend::active_window())
-            .copied()?;
-        self.windows.get_mut(&id)
-    }
-
     /// Применяет команду инспектора DevTools ([`UserEvent::DevTools`]) к
-    /// активному окну.
+    /// целевому окну (ТЗ 0.25.0 S2.3).
+    ///
+    /// Обёртка `Targeted` (`@<id> ...`) разворачивается здесь: все ветки
+    /// ниже резолвят окно единым [`App::window_for_target`] (явный id — без
+    /// fallback, без id — активное/корневое как раньше).
     ///
     /// Клик по элементу (`Click`) вызывается через проверку формы/disabled
     /// (`WindowState::dispatch_checked`); изменение состояния (`SetState`) — через
@@ -48,15 +42,95 @@ impl App {
     /// обновляет `LATEST_SNAPSHOT`, чтобы инспектор сразу увидел изменение.
     #[cfg(all(feature = "devtools", feature = "async-runtime"))]
     pub(super) fn handle_devtools_command(&mut self, cmd: crate::devtools::DevToolsCommand) {
+        let (target, cmd) = match cmd {
+            crate::devtools::DevToolsCommand::Targeted { target, inner } => (Some(target), *inner),
+            other => (None, other),
+        };
+        self.handle_targeted_devtools_command(target, cmd);
+    }
+
+    /// Обработчик команды с явной целью окна (см. [`Self::handle_devtools_command`]).
+    #[allow(clippy::too_many_lines)]
+    #[cfg(all(feature = "devtools", feature = "async-runtime"))]
+    fn handle_targeted_devtools_command(
+        &mut self,
+        target: Option<crate::devtools::WindowTarget>,
+        cmd: crate::devtools::DevToolsCommand,
+    ) {
         match cmd {
-            crate::devtools::DevToolsCommand::Click { key, response_tx } => {
-                // Активное окно — то, к которому адресуются команды; если его
-                // нет, клик некуда применить и отвечаем «не обработан».
-                let Some(id) = self
+            // Обёртка уже развёрнута в `handle_devtools_command` (защита от
+            // вложенного `Targeted`).
+            crate::devtools::DevToolsCommand::Targeted { inner, .. } => {
+                self.handle_devtools_command(*inner);
+            }
+            // ТЗ 0.25.0 S2.3: список окон приложения (формат снимка S2.2).
+            crate::devtools::DevToolsCommand::Windows { response_tx } => {
+                let windows = self.windows_info();
+                let json = serde_json::json!({ "windows": windows }).to_string();
+                let _ = response_tx.send(Some(json));
+            }
+            // ТЗ 0.25.0 S2.3: сделать окно `<id>` активным.
+            crate::devtools::DevToolsCommand::Focus {
+                target: focus_target,
+                response_tx,
+            } => {
+                let token = focus_target.token();
+                let found = self
                     .tokens
-                    .get(&light_vdom::window_backend::active_window())
+                    .get(&token)
                     .copied()
-                else {
+                    .is_some_and(|id| self.windows.contains_key(&id));
+                if found {
+                    light_vdom::window_backend::set_active_window(token);
+                }
+                let _ = response_tx.send(found);
+            }
+            // ТЗ 0.25.0 S2.3: выбрать значение `<select>` тем же путём, что
+            // реальный клик (`dispatch_checked` + `TextChange`, v-model).
+            crate::devtools::DevToolsCommand::Select {
+                key,
+                value,
+                response_tx,
+            } => {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "error: no active window"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                #[cfg(feature = "elements-select")]
+                {
+                    let validation = self
+                        .snapshot_builder_for(id)
+                        .map(|builder| {
+                            crate::devtools::validate_select(builder.tree(), &key, &value)
+                        })
+                        .unwrap_or(Err(crate::devtools::SelectError::NotASelect));
+                    if let Err(err) = validation {
+                        let _ = response_tx.send(Some(err.wire_message().to_owned()));
+                        return;
+                    }
+                    let Some(window) = self.windows.get_mut(&id) else {
+                        let _ = response_tx.send(Some("error: unknown window".to_owned()));
+                        return;
+                    };
+                    window.dispatch_checked(&key, DomEvent::TextChange(value));
+                    window.invalidate();
+                    let _ = response_tx.send(Some("ok:true".to_owned()));
+                }
+                #[cfg(not(feature = "elements-select"))]
+                {
+                    let _ = (id, &key, &value);
+                    let _ = response_tx.send(Some("error: select not supported".to_owned()));
+                }
+            }
+            crate::devtools::DevToolsCommand::Click { key, response_tx } => {
+                // Целевое окно; если его нет, клик некуда применить и
+                // отвечаем «не обработан».
+                let Some(id) = self.window_for_target(target) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -97,11 +171,7 @@ impl App {
                 value,
                 response_tx,
             } => {
-                let Some(id) = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                else {
+                let Some(id) = self.window_for_target(target) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -121,22 +191,12 @@ impl App {
             // файл `.light/state.json`. Ошибки записи логируем в stderr — UI
             // продолжает работать; инспектор уже получил ответ `ok`.
             crate::devtools::DevToolsCommand::SaveState => {
-                // Ищем окно по активному токену; если не найдено (stale token
-                // в dev-mode), фолбэкаем на первое корневое окно (parent = None).
-                let active_wid = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid));
-                let root_wid = active_wid.or_else(|| {
-                    self.windows
-                        .iter()
-                        .find(|(_, w)| w.parent.is_none())
-                        .map(|(wid, _)| *wid)
-                });
-                let Some((root_wid, window)) =
-                    root_wid.and_then(|wid| self.windows.get(&wid).map(|w| (wid, w)))
-                else {
+                // Целевое окно; без цели — активное/корневое (как раньше),
+                // с явным `@id` — без fallback.
+                let Some(root_wid) = self.window_for_target(target) else {
+                    return;
+                };
+                let Some(window) = self.windows.get(&root_wid) else {
                     return;
                 };
                 eprintln!("light: SaveState → window_id={root_wid:?}");
@@ -150,20 +210,11 @@ impl App {
             // шлёт SAVE_ALL по TCP; мы синхронно пишем state.json +
             // принудительно window.json (без дебаунса), затем отвечаем ok.
             crate::devtools::DevToolsCommand::SaveAll { response_tx } => {
-                let active_wid = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid));
-                let root_wid = active_wid.or_else(|| {
-                    self.windows
-                        .iter()
-                        .find(|(_, w)| w.parent.is_none())
-                        .map(|(wid, _)| *wid)
-                });
-                let Some((root_wid, window)) =
-                    root_wid.and_then(|wid| self.windows.get(&wid).map(|w| (wid, w)))
-                else {
+                let Some(root_wid) = self.window_for_target(target) else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let Some(window) = self.windows.get(&root_wid) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -186,8 +237,21 @@ impl App {
             // VElement; при неизменённом — кэшированный (дешёвый).
             #[cfg(feature = "runtime-templates")]
             crate::devtools::DevToolsCommand::ReloadTemplate => {
-                for window in self.windows.values_mut() {
-                    window.invalidate();
+                // Без цели перерисовываем все окна (прежнее поведение); с
+                // явным `@id` — только целевое (неизвестное — no-op).
+                match target {
+                    Some(_) => {
+                        if let Some(id) = self.window_for_target(target)
+                            && let Some(window) = self.windows.get_mut(&id)
+                        {
+                            window.invalidate();
+                        }
+                    }
+                    None => {
+                        for window in self.windows.values_mut() {
+                            window.invalidate();
+                        }
+                    }
                 }
             }
             #[cfg(not(feature = "runtime-templates"))]
@@ -204,12 +268,13 @@ impl App {
                 text,
                 response_tx,
             } => {
-                let Some(id) = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                else {
-                    let _ = response_tx.send(Some("error: no active window".to_owned()));
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "error: no active window"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
                     return;
                 };
                 let Some(window) = self.windows.get_mut(&id) else {
@@ -252,12 +317,13 @@ impl App {
                 keyname,
                 response_tx,
             } => {
-                let Some(id) = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                else {
-                    let _ = response_tx.send(Some("error: no active window".to_owned()));
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "error: no active window"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
                     return;
                 };
                 let Some(window) = self.windows.get_mut(&id) else {
@@ -374,7 +440,16 @@ impl App {
             crate::devtools::DevToolsCommand::Tree { response_tx } => {
                 // Единый путь SnapshotBuilder: свежий рендер + overrides +
                 // validation (BUG-04) + attrs/options (S2.2).
-                let Some(builder) = self.active_snapshot_builder() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "null"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                let Some(builder) = self.snapshot_builder_for(id) else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
@@ -382,7 +457,16 @@ impl App {
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::LayoutCmd { response_tx } => {
-                let Some(builder) = self.active_snapshot_builder() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "null"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                let Some(builder) = self.snapshot_builder_for(id) else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
@@ -397,7 +481,16 @@ impl App {
             crate::devtools::DevToolsCommand::Find { query, response_tx } => {
                 // TЗ 0.21.0: ищем по runtime-дереву (`Component::render()`),
                 // теперь через общий SnapshotBuilder (overrides + validation).
-                let Some(builder) = self.active_snapshot_builder() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "null"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                let Some(builder) = self.snapshot_builder_for(id) else {
                     let _ = response_tx.send(Some("null".to_owned()));
                     return;
                 };
@@ -409,18 +502,16 @@ impl App {
                 let _ = response_tx.send(Some(json));
             }
             crate::devtools::DevToolsCommand::Shot { response_tx } => {
-                let id = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                    .filter(|wid| self.windows.contains_key(wid))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|(_, w)| w.parent.is_none())
-                            .map(|(wid, _)| *wid)
-                    });
-                let Some(window) = id.and_then(|id| self.windows.get_mut(&id)) else {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "error: no window"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(Some("error: no window".to_owned()));
                     return;
                 };
@@ -439,11 +530,7 @@ impl App {
                 let _ = response_tx.send(Some(b64));
             }
             crate::devtools::DevToolsCommand::MoveEnter { key, response_tx } => {
-                let Some(id) = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                else {
+                let Some(id) = self.window_for_target(target) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -468,11 +555,7 @@ impl App {
                 let _ = response_tx.send(handled);
             }
             crate::devtools::DevToolsCommand::MoveLeave { key, response_tx } => {
-                let Some(id) = self
-                    .tokens
-                    .get(&light_vdom::window_backend::active_window())
-                    .copied()
-                else {
+                let Some(id) = self.window_for_target(target) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -497,7 +580,11 @@ impl App {
                 // ТЗ PHASE5-01: двойной клик — та же цепочка доставки, что у
                 // `MoveEnter`/`MoveLeave`: `dispatch` → `dispatch_vmodel` →
                 // `dispatch_custom_nearest` → `invoke_handler`.
-                let Some(window) = self.devtools_window_mut() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -518,7 +605,11 @@ impl App {
             } => {
                 // ТЗ PHASE5-01: нажатие кнопки мыши (те же шаги, что у
                 // `MoveEnter`/`MoveLeave`).
-                let Some(window) = self.devtools_window_mut() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -539,7 +630,11 @@ impl App {
             } => {
                 // ТЗ PHASE5-01: отпускание кнопки мыши (симметрично
                 // `Mousedown`).
-                let Some(window) = self.devtools_window_mut() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -557,7 +652,11 @@ impl App {
                 // ТЗ PHASE5-01: движение курсора. Координаты — центр узла из
                 // раскладки (`Event::Mousemove` относителен узла); узел не в
                 // раскладке → `(0.0, 0.0)`, событие всё равно доставляется.
-                let Some(window) = self.devtools_window_mut() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let _ = response_tx.send(false);
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(false);
                     return;
                 };
@@ -588,7 +687,16 @@ impl App {
                 dy,
                 response_tx,
             } => {
-                let Some(window) = self.devtools_window_mut() else {
+                let Some(id) = self.window_for_target(target) else {
+                    let msg = if target.is_some() {
+                        "error: unknown window"
+                    } else {
+                        "unknown key"
+                    };
+                    let _ = response_tx.send(Some(msg.to_owned()));
+                    return;
+                };
+                let Some(window) = self.windows.get_mut(&id) else {
                     let _ = response_tx.send(Some("unknown key".to_owned()));
                     return;
                 };

@@ -222,6 +222,55 @@ mod tests {
         );
     }
 
+    /// ТЗ 0.25.0 S2.3: `FIND` по точному `key`, по `role` (атрибут и
+    /// семантическая роль из a11y-таблицы) и по поддереву `within`
+    /// (включая сам узел; несуществующий `within` → `None`).
+    #[test]
+    fn find_element_by_key_role_and_within() {
+        let mut tree = sample_tree();
+        // Явный role-атрибут на текстовом узле "Count".
+        if let Some(div) = tree.children.get_mut(0)
+            && let Some(text) = div.children.get_mut(1)
+        {
+            text.attrs.push(("role", "tab".to_owned()));
+        }
+        let by_key = find_element(&tree, None, r#"{"key":"0.0.0"}"#).expect("key");
+        assert_eq!(by_key["key"], "0.0.0");
+        assert_eq!(by_key["tag"], serde_json::json!("button"));
+        assert!(find_element(&tree, None, r#"{"key":"missing"}"#).is_none());
+
+        // Семантическая роль кнопки (NodeKind::Button → button).
+        let by_role = find_element(&tree, None, r#"{"role":"button"}"#).expect("role button");
+        assert_eq!(by_role["key"], "0.0.0");
+        // Явный role="tab" важнее семантической роли.
+        let by_attr_role = find_element(&tree, None, r#"{"role":"tab"}"#).expect("role tab attr");
+        assert_eq!(by_attr_role["key"], "0.1");
+        // Неизвестная роль — нет совпадений.
+        assert!(find_element(&tree, None, r#"{"role":"nope"}"#).is_none());
+
+        // within: внутри поддерева кнопки — кнопка не найдена, а её
+        // текстовая подпись найдена; снаружи (внутри "0.1") — не найдена.
+        assert!(
+            find_element(&tree, None, r#"{"key":"0.0.0","within":"0.1"}"#).is_none(),
+            "узел вне within"
+        );
+        assert!(find_element(&tree, None, r#"{"key":"0.0.0","within":"nope"}"#).is_none());
+        let within_self =
+            find_element(&tree, None, r#"{"key":"0.0.0","within":"0.0.0"}"#).expect("сам узел");
+        assert_eq!(within_self["key"], "0.0.0");
+        let within_subtree =
+            find_element(&tree, None, r#"{"role":"button","within":"0.0"}"#).expect("в div");
+        assert_eq!(within_subtree["key"], "0.0.0");
+        // Сочетание с tag/text/attr.
+        let combo = find_element(
+            &tree,
+            None,
+            r#"{"tag":"button","text":"+1","role":"button","key":"0.0.0","within":"0"}"#,
+        )
+        .expect("combo");
+        assert_eq!(combo["key"], "0.0.0");
+    }
+
     /// `FIND` без совпадения → `None`; невалидный JSON → `None`.
     #[test]
     fn find_element_no_match_and_bad_json() {
