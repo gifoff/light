@@ -146,6 +146,10 @@ pub(super) struct WindowState {
     /// реестра [`crate::runtime`], используется при доставке событий через
     /// `on_event` (см. [`dispatch_custom_at`](Self::dispatch_custom_at)).
     pub(super) custom_instances: HashMap<String, Box<dyn light_vdom::plugins::CustomElement>>,
+    /// Теги экземпляров из `custom_instances` (идентичность key+tag при
+    /// переиспользовании между кадрами, см.
+    /// [`light_vdom::runtime::install_custom_instances`]).
+    pub(super) custom_instance_tags: HashMap<String, &'static str>,
 }
 
 impl WindowState {

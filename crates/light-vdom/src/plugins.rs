@@ -45,7 +45,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-use crate::runtime::custom::finish_custom_render;
+use crate::runtime::custom::{acquire_custom_instance, finish_custom_render};
 use crate::vdom::{Event, NodeKind, VElement};
 
 /// Кастомный элемент, регистрируемый плагином.
@@ -58,10 +58,11 @@ use crate::vdom::{Event, NodeKind, VElement};
 ///
 /// Границы: **только [`Any`]** — без `Send + Sync`. Реактивные свойства
 /// (`Property`) используют `Rc<RefCell<_>>` и живут исключительно в потоке
-/// отрисовки; ядро создаёт/вызывает экземпляры в том же потоке и не держит их
-/// между кадрами, поэтому межпоточные маркеры не требуются. Плагин с
-/// собственным состоянием должен хранить его в `RwLock`/`Atomic*`, только
-/// если он реально передаёт данные в другие потоки.
+/// отрисовки; ядро создаёт/вызывает экземпляры в том же потоке и удерживает
+/// их между кадрами (по ключу узла и тегу, см.
+/// [`crate::runtime::install_custom_instances`]), поэтому межпоточные маркеры
+/// не требуются. Плагин с собственным состоянием должен хранить его в
+/// `RwLock`/`Atomic*`, только если он реально передаёт данные в другие потоки.
 pub trait CustomElement: Any {
     /// Имя тега элемента (например `"datepicker"`). Статически, чтобы
     /// сравнивать при поиске фабрики по тегу.
@@ -86,9 +87,10 @@ pub trait CustomElement: Any {
     /// родительского узла и передаёт его в `on_event` как `&mut self`. Плагин
     /// может мутировать собственное состояние — например, `downcast_mut::<T>()`
     /// из [`Any`], чтобы привести `self` к конкретному типу и изменить поле, а
-    /// затем вызвать `ctx.schedule_redraw()`. Следующий рендер увидит обновлённое
-    /// состояние (макрос `#[component]` создаёт новый экземпляр при каждом
-    /// `render`, поэтому мутации должны быть видны на следующем кадре).
+    /// затем вызвать `ctx.schedule_redraw()`. Экземпляр переиспользуется между
+    /// кадрами (тот же ключ и тег), поэтому следующий `render()` увидит
+    /// обновлённое состояние `self`. Смена тега или отсутствие узла в кадре
+    /// пересоздаёт/удаляет экземпляр.
     fn on_event(&mut self, _event: &Event, _ctx: &mut EventCtx<'_>) {}
 }
 
@@ -290,7 +292,7 @@ pub fn render_custom_static(
             .with_tag(tag)
             .with_attrs(attrs);
     }
-    let instance = (factory.factory)();
+    let instance = acquire_custom_instance(key, tag, factory.factory);
     let rendered = instance.render(&attrs, &children);
     finish_custom_render(instance, rendered, tag, key)
 }
@@ -697,5 +699,244 @@ mod tests {
             "реестр обязан содержать запись по ключу"
         );
         drain_custom_instances();
+    }
+
+    // ------------------------------------------------------------------
+    // Кэш экземпляров между кадрами (0.25.0, S2.5 / BUG-07)
+    // ------------------------------------------------------------------
+
+    use crate::component::Component;
+    use crate::runtime::parse::parse_template;
+    use crate::runtime::{drain_custom_instances_with_tags, install_custom_instances};
+    use crate::vdom::{Event, intern_key};
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CACHE_COUNTER_CREATED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Плагин со своим состоянием `clicks`: рендер выводит счётчик (и `label`
+    /// из attrs, если передан), клик увеличивает `clicks`.
+    struct CacheCounter {
+        clicks: u32,
+    }
+
+    impl CustomElement for CacheCounter {
+        fn tag(&self) -> &'static str
+        where
+            Self: Sized,
+        {
+            "cache-counter"
+        }
+
+        fn render(&self, attrs: &[(&'static str, String)], _children: &[VElement]) -> VElement {
+            let content = match attrs.iter().find(|(name, _)| *name == "label") {
+                Some((_, label)) => format!("{}:{label}", self.clicks),
+                None => self.clicks.to_string(),
+            };
+            VElement::container(
+                "",
+                NodeKind::Column,
+                vec![VElement::leaf("", NodeKind::Text { content })],
+            )
+        }
+
+        fn on_event(&mut self, event: &Event, _ctx: &mut EventCtx<'_>) {
+            if matches!(event, Event::Click) {
+                self.clicks += 1;
+            }
+        }
+    }
+
+    const CACHE_COUNTER: CustomElementFactory = CustomElementFactory {
+        tag: "cache-counter",
+        core_version_req: TEST_CORE_REQ,
+        crate_name: "cache-counter-test",
+        provides: &["cache-counter"],
+        factory: || {
+            CACHE_COUNTER_CREATED.with(|created| created.set(created.get() + 1));
+            Box::new(CacheCounter { clicks: 0 })
+        },
+    };
+
+    #[linkme::distributed_slice(REGISTERED_COMPONENTS)]
+    static CACHE_COUNTER_ENTRY: CustomElementFactory = CACHE_COUNTER;
+
+    struct NullComp;
+
+    impl Component for NullComp {
+        fn render(&self) -> VElement {
+            VElement::container(intern_key(""), NodeKind::Column, Vec::new())
+        }
+
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Эмуляция `WindowState.custom_instances` между кадрами.
+    #[derive(Default)]
+    struct FrameStore {
+        instances: HashMap<String, Box<dyn CustomElement>>,
+        tags: HashMap<String, &'static str>,
+    }
+
+    impl FrameStore {
+        fn render_static(
+            &mut self,
+            tag: &'static str,
+            key: &'static str,
+            attrs: Vec<(&'static str, String)>,
+        ) -> VElement {
+            install_custom_instances(
+                std::mem::take(&mut self.instances),
+                std::mem::take(&mut self.tags),
+            );
+            let el = render_custom_static(tag, key, attrs, Vec::new());
+            let (instances, tags) = drain_custom_instances_with_tags();
+            self.instances = instances;
+            self.tags = tags;
+            el
+        }
+
+        fn render_runtime<C: Component + ?Sized>(&mut self, html: &str, comp: &C) -> VElement {
+            install_custom_instances(
+                std::mem::take(&mut self.instances),
+                std::mem::take(&mut self.tags),
+            );
+            let el = parse_template(html, comp).expect("runtime-шаблон разобран");
+            let (instances, tags) = drain_custom_instances_with_tags();
+            self.instances = instances;
+            self.tags = tags;
+            el
+        }
+
+        fn click(&mut self, key: &str) {
+            let mut instance = self.instances.remove(key).expect("экземпляр по ключу");
+            let mut ctx = EventCtx::new(&|| {});
+            instance.on_event(&Event::Click, &mut ctx);
+            self.instances.insert(key.to_owned(), instance);
+        }
+    }
+
+    fn reset_created() {
+        CACHE_COUNTER_CREATED.with(|created| created.set(0));
+    }
+
+    #[test]
+    fn custom_instance_state_survives_rerender_two_clicks_static() {
+        let _ = drain_custom_instances();
+        reset_created();
+        let mut store = FrameStore::default();
+        let el = store.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el, "0"), "до кликов счётчик 0");
+        store.click("btn");
+        let el = store.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el, "1"), "после первого клика счётчик 1");
+        store.click("btn");
+        let el = store.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el, "2"), "после второго клика счётчик 2, а не 1");
+        let created = CACHE_COUNTER_CREATED.with(Cell::get);
+        assert_eq!(created, 1, "экземпляр создан один раз");
+        let _ = drain_custom_instances();
+    }
+
+    #[test]
+    fn custom_instance_state_survives_rerender_two_clicks_runtime() {
+        let _ = drain_custom_instances();
+        reset_created();
+        let comp = NullComp;
+        let html = r#"<div direction="vertical"><cache-counter key="btn"></cache-counter></div>"#;
+        let mut store = FrameStore::default();
+        let el = store.render_runtime(html, &comp);
+        assert!(has_text(&el, "0"), "до кликов счётчик 0");
+        store.click("btn");
+        let el = store.render_runtime(html, &comp);
+        assert!(has_text(&el, "1"), "после первого клика счётчик 1");
+        store.click("btn");
+        let el = store.render_runtime(html, &comp);
+        assert!(has_text(&el, "2"), "после второго клика счётчик 2, а не 1");
+        let created = CACHE_COUNTER_CREATED.with(Cell::get);
+        assert_eq!(created, 1, "экземпляр создан один раз");
+        let _ = drain_custom_instances();
+    }
+
+    #[test]
+    fn custom_instance_attrs_change_keeps_state_and_new_key_creates_new() {
+        let _ = drain_custom_instances();
+        reset_created();
+        let mut store = FrameStore::default();
+        let el = store.render_static("cache-counter", "btn", vec![("label", "a".to_string())]);
+        assert!(has_text(&el, "0:a"));
+        store.click("btn");
+        // Атрибут изменился — экземпляр переиспользован (состояние 1), attrs новые.
+        let el = store.render_static("cache-counter", "btn", vec![("label", "b".to_string())]);
+        assert!(has_text(&el, "1:b"));
+        assert_eq!(CACHE_COUNTER_CREATED.with(Cell::get), 1);
+
+        // Новый ключ — новый экземпляр, старый удалён из кадра.
+        let el = store.render_static("cache-counter", "btn2", Vec::new());
+        assert!(has_text(&el, "0"));
+        assert!(store.instances.contains_key("btn2"));
+        assert!(
+            !store.instances.contains_key("btn"),
+            "пропавший узел удалён"
+        );
+        assert_eq!(CACHE_COUNTER_CREATED.with(Cell::get), 2);
+
+        // Узел отсутствует в следующем кадре — экземпляр удалён.
+        let comp = NullComp;
+        let el = store.render_runtime("<div>plain</div>", &comp);
+        assert!(has_text(&el, "plain"));
+        assert!(store.instances.is_empty(), "нет узла — нет экземпляра");
+        let _ = drain_custom_instances();
+    }
+
+    #[test]
+    fn custom_instance_tag_change_at_same_key_recreates() {
+        let _ = drain_custom_instances();
+        let mut store = FrameStore::default();
+        store.render_static("cache-counter", "same", Vec::new());
+        store.click("same");
+        let el = store.render_static("cache-counter", "same", Vec::new());
+        assert!(has_text(&el, "1"));
+
+        // Тег сменился при том же ключе — старый экземпляр отброшен.
+        let el = store.render_static("datepicker", "same", Vec::new());
+        assert!(has_text(&el, "DatePicker"));
+        assert!(!has_text(&el, "1"));
+        let instance = store.instances.get("same").expect("новый экземпляр");
+        assert!(
+            downcast_custom::<FakeDatepicker>(&**instance).is_some(),
+            "экземпляр обязан быть пересоздан под новый тег"
+        );
+        let _ = drain_custom_instances();
+    }
+
+    #[test]
+    fn custom_instances_isolated_between_windows_same_key() {
+        let _ = drain_custom_instances();
+        let mut window_a = FrameStore::default();
+        let mut window_b = FrameStore::default();
+        window_a.render_static("cache-counter", "btn", Vec::new());
+        window_a.click("btn");
+
+        // Окно B с тем же ключом начинает с чистого состояния.
+        let el_b = window_b.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el_b, "0"));
+        window_b.click("btn");
+        let el_b = window_b.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el_b, "1"));
+
+        // Окно A сохраняет своё состояние независимо от B.
+        let el_a = window_a.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el_a, "1"));
+        window_a.click("btn");
+        let el_a = window_a.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el_a, "2"));
+        let el_b = window_b.render_static("cache-counter", "btn", Vec::new());
+        assert!(has_text(&el_b, "1"), "B не затронут кликами A");
+        let _ = drain_custom_instances();
     }
 }

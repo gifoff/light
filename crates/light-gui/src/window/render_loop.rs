@@ -149,10 +149,12 @@ impl WindowState {
             self.apply_focus_command(command);
         }
 
-        // Сбрасываем записи предыдущего кадра: после рендера компонента в
-        // thread-local реестре накопятся только те экземпляры, которые создались
-        // в этом кадре (Plugin API, Этап 5 — доставка on_event).
-        light_vdom::runtime::drain_custom_instances();
+        // Загружаем экземпляры предыдущего кадра для переиспользования (Plugin
+        // API): они уезжают в thread-local реестр, где `render` переиспользует
+        // подходящие по ключу+тегу, сохраняя состояние `self` между кадрами.
+        let prev_instances = std::mem::take(&mut self.custom_instances);
+        let prev_tags = std::mem::take(&mut self.custom_instance_tags);
+        light_vdom::runtime::install_custom_instances(prev_instances, prev_tags);
         let mut tree = self.component.render();
         apply_overrides(&mut tree, &self.resized);
         apply_validation(&mut tree, &self.validation);
@@ -175,7 +177,9 @@ impl WindowState {
         // Забираем свежие экземпляры кастомных элементов, созданных в этом
         // кадре, и передаём их в окно: теперь события можно доставлять им
         // через on_event.
-        self.custom_instances = light_vdom::runtime::drain_custom_instances();
+        let (instances, tags) = light_vdom::runtime::drain_custom_instances_with_tags();
+        self.custom_instances = instances;
+        self.custom_instance_tags = tags;
         let full = self.full_redraw;
         #[cfg(feature = "devtools")]
         let mut diff_ms: Option<f64> = None;
