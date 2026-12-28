@@ -13,9 +13,11 @@ use light_fw_cli_core::check::{
 };
 use light_fw_cli_core::dev::{
     BuildStatus, DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DetachDecision, DetachFailure,
-    DetachTracker, DevInstance, DevPhase, ENV_DETACH_CHILD, StopOutcome, instance::Sidecar,
-    parse_dev_command, run_with_instance,
+    DetachTracker, DevInstance, DevPhase, ENV_DETACH_CHILD, ReadyDecision, StopOutcome,
+    current_sidecar, instance::Sidecar, live_sidecar, not_ready_json, parse_dev_command,
+    run_with_instance, session_dir as sidecar_session_dir, status_json, wait_ready_step,
 };
+use light_fw_cli_core::output::{EXIT_NOT_READY, error_json};
 use light_fw_devtools_web::{config, server};
 
 use crate::interaction;
@@ -78,6 +80,23 @@ pub struct DevArgs {
     /// Остановить запущенный экземпляр light dev в текущем проекте и выйти.
     #[arg(long, default_value_t = false)]
     pub stop: bool,
+    /// ТЗ 0.25.0 S2.4: машиночитаемый вывод — ровно один JSON-объект в stdout
+    /// (для `--detach`, `--status`, `--stop`, `--wait-ready`).
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+    /// ТЗ 0.25.0 S2.4: показать статус экземпляра `light dev` и выйти (не
+    /// запускает и не останавливает приложение).
+    #[arg(long, default_value_t = false, conflicts_with_all = ["detach", "stop"])]
+    pub status: bool,
+    /// ТЗ 0.25.0 S2.4: ждать готовности (`--status`: опрос sidecar; для
+    /// `--detach` — явное намерение, поведение уже ждёт готовность).
+    #[arg(long, default_value_t = false)]
+    pub wait_ready: bool,
+    /// ТЗ 0.25.0 S2.4: с `--agent` не создавать и не финализировать
+    /// agent-сессию (`session_dir:null`, sidecar без `session_id`). Без
+    /// `--agent` — no-op.
+    #[arg(long, default_value_t = false)]
+    pub no_session: bool,
     /// Дополнительные флаги cargo (включая `--`, если нужно передать аргументы
     /// самому приложению). Пример: `--release`.
     #[arg(trailing_var_arg = true)]
@@ -91,7 +110,12 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     // в текущем проекте и выходим. Проверяем ДО auto-check, чтобы не ставить
     // компоненты, если задача — просто остановить.
     if args.stop {
-        return stop_dev(&project_root);
+        return stop_dev(&project_root, &args);
+    }
+    // ТЗ 0.25.0 S2.4: `--status` — только чтение sidecar + проверка liveness,
+    // без auto-check/установки компонентов и без запуска приложения.
+    if args.status {
+        return status_dev(&project_root, &args);
     }
     // Автоматическая проверка компонентов перед запуском (C2: явная политика).
     if project_root.join("Cargo.toml").exists() {
@@ -275,6 +299,9 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     if args.agent {
         raw.push("--agent".into());
     }
+    if args.no_session {
+        raw.push("--no-session".into());
+    }
     if args.no_web {
         raw.push("--no-web".into());
     }
@@ -399,23 +426,33 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
 ///    не утверждает, что порты свободны — они могут быть заняты чужим
 ///    процессом);
 /// 6. `Err` → eprintln + exit 1.
-fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
-    // 1) Запоминаем активную agent-сессию до остановки.
+fn stop_dev(project_root: &Path, args: &DevArgs) -> anyhow::Result<i32> {
+    // 1) Запоминаем активную agent-сессию и sidecar до остановки (для JSON:
+    //    `session_dir` из sidecar/session).
     let active_id = light_fw_cli_core::session::active_session_id(project_root);
+    let sidecar_before = current_sidecar(project_root);
+    let active_session_dir: Option<String> = active_id
+        .as_ref()
+        .map(|id| format!(".light/agent-sessions/{id}"));
 
     // 2) Останавливаем экземпляр (sidecar + lock; даже если порт 9229 занят
     //    чужим процессом — не трогаем его).
     let outcome = light_fw_cli_core::dev::instance::stop(project_root, DEVTOOLS_PORT);
 
-    // При ошибке сначала фиксируем её в stderr.
+    // При ошибке сначала фиксируем её в stderr (или JSON-ошибкой в stdout).
     if let Err(e) = &outcome {
-        eprintln!("light dev: {}", e);
+        if args.json {
+            println!("{}", error_json("dev_stop_failed", &e.to_string()));
+        } else {
+            eprintln!("light dev: {}", e);
+        }
     }
 
     // 3) Best-effort финализуем активную сессию (идемпотентно: `stop` уже мог
     //    финализировать sidecar-сессию) и печатаем путь к summary.md.
-    if let Some(id) = active_id
-        && let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, &id)
+    if let Some(id) = &active_id
+        && let Ok(Some(summary)) = light_fw_cli_core::session::finalize_session(project_root, id)
+        && !args.json
     {
         println!(
             "Session stopped. Summary: {}",
@@ -426,26 +463,144 @@ fn stop_dev(project_root: &Path) -> anyhow::Result<i32> {
     // 4) / 5) / 6)
     match outcome {
         Ok(StopOutcome::NoInstance) => {
-            println!("нет запущенного экземпляра light dev");
+            if args.json {
+                let out = serde_json::json!({
+                    "ok": true,
+                    "status": "not_running",
+                    "supervisor_pid": null,
+                    "app_pid": null,
+                    "session_dir": active_session_dir,
+                });
+                if let Ok(s) = serde_json::to_string(&out) {
+                    println!("{s}");
+                }
+            } else {
+                println!("нет запущенного экземпляра light dev");
+            }
             Ok(0)
         }
         Ok(StopOutcome::Stopped {
             supervisor_pid,
             app_pid,
         }) => {
-            println!(
-                "остановлен supervisor {}, app {}",
-                supervisor_pid
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "-".to_owned()),
-                app_pid
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "-".to_owned()),
-            );
+            if args.json {
+                let session_dir = sidecar_before
+                    .as_ref()
+                    .and_then(sidecar_session_dir)
+                    .or_else(|| active_session_dir.clone());
+                let out = serde_json::json!({
+                    "ok": true,
+                    "status": "stopped",
+                    "supervisor_pid": supervisor_pid,
+                    "app_pid": app_pid,
+                    "session_dir": session_dir,
+                });
+                if let Ok(s) = serde_json::to_string(&out) {
+                    println!("{s}");
+                }
+            } else {
+                println!(
+                    "остановлен supervisor {}, app {}",
+                    supervisor_pid
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".to_owned()),
+                    app_pid
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".to_owned()),
+                );
+            }
             Ok(0)
         }
         Err(_) => Ok(1),
     }
+}
+
+/// ТЗ 0.25.0 S2.4: `light dev --status [--json] [--wait-ready] [--timeout N]`.
+///
+/// Читает sidecar `.light/dev-instance.json` и проверяет liveness по lock
+/// ([`live_sidecar`]); процессы не убивает. Без `--wait-ready` — один снимок и
+/// exit 0 всегда (даже если не запущен). С `--wait-ready` — опрос каждые
+/// 250 мс до `running && phase == ready && app_ready`; по тайм-ауту (`--timeout`
+/// сек, по умолчанию [`DEFAULT_READY_TIMEOUT`]) — exit 3 (`dev_not_ready`):
+/// JSON в stdout при `--json`, текст в stderr иначе.
+fn status_dev(project_root: &Path, args: &DevArgs) -> anyhow::Result<i32> {
+    let sidecar = if args.wait_ready {
+        let timeout = args
+            .timeout
+            .map(std::time::Duration::from_secs)
+            .unwrap_or(DEFAULT_READY_TIMEOUT);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match wait_ready_step(
+                live_sidecar(project_root),
+                std::time::Instant::now(),
+                deadline,
+            ) {
+                ReadyDecision::Ready(sc) => break Some(sc),
+                ReadyDecision::Pending => std::thread::sleep(std::time::Duration::from_millis(250)),
+                ReadyDecision::Timeout => {
+                    let secs = timeout.as_secs();
+                    if args.json {
+                        println!("{}", not_ready_json(secs));
+                    } else {
+                        eprintln!("light dev: не готов за {secs} с (--wait-ready)");
+                    }
+                    return Ok(EXIT_NOT_READY);
+                }
+            }
+        }
+    } else {
+        live_sidecar(project_root)
+    };
+
+    if args.json {
+        let out = status_json(sidecar.as_ref());
+        if let Ok(s) = serde_json::to_string(&out) {
+            println!("{s}");
+        }
+    } else {
+        print_status_text(sidecar.as_ref());
+    }
+    Ok(0)
+}
+
+/// Человекочитаемый вывод `light dev --status` (без `--json`).
+fn print_status_text(sidecar: Option<&Sidecar>) {
+    let Some(sc) = sidecar else {
+        println!("light dev: не запущен");
+        return;
+    };
+    let phase = serde_json::to_value(sc.phase)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let build_status = serde_json::to_value(sc.build_status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    println!("light dev: запущен");
+    println!("  phase: {phase}");
+    println!("  build_status: {build_status}");
+    println!("  app_ready: {}", light_fw_cli_core::dev::is_ready(sc));
+    println!("  supervisor_pid: {}", sc.supervisor_pid);
+    println!(
+        "  app_pid: {}",
+        sc.app_pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".to_owned())
+    );
+    println!("  devtools_port: {}", sc.devtools_port);
+    println!(
+        "  web_port: {}",
+        sc.web_port
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".to_owned())
+    );
+    println!(
+        "  session_dir: {}",
+        sidecar_session_dir(sc).unwrap_or_else(|| "-".to_owned())
+    );
+    println!("  log_path: {}", light_fw_cli_core::dev::LOG_REL_PATH);
 }
 
 /// Нормализует путь к summary.md в относительный (от корневого каталога
@@ -479,6 +634,9 @@ fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
     }
     if args.agent {
         child_args.push("--agent".into());
+    }
+    if args.no_session {
+        child_args.push("--no-session".into());
     }
     if args.yes {
         child_args.push("--yes".into());
@@ -767,7 +925,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     // сессия не создаётся.
     // FIX-TZ §1.1.5: создаём новую сессию, финализуя предыдущую активную
     // (`current`), чтобы не оставлять её без `summary.md`.
-    let session_id: Option<String> = if args.agent {
+    let session_id: Option<String> = if args.agent && !args.no_session {
         let id = light_fw_cli_core::session::start_session_replacing_active(project_root)?;
         Some(id)
     } else {
@@ -784,11 +942,13 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     // он не установит ничего автоматически).
     let child_args = build_detached_child_args(args);
 
-    eprintln!(
-        "light dev: --detach — запускаю в фоне: {:?} (лог → {})",
-        child_args,
-        log_path.display()
-    );
+    if !args.json {
+        eprintln!(
+            "light dev: --detach — запускаю в фоне: {:?} (лог → {})",
+            child_args,
+            log_path.display()
+        );
+    }
 
     // Запускаем. `kill_on_drop` не нужен: дочерний переживёт родителя
     // (не привязан к его жизненному циклу), на Windows и Unix.
@@ -956,14 +1116,18 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             if let Ok(s) = serde_json::to_string(&out) {
                 println!("{s}");
             }
-            println!("PID: {pid}");
-            println!("DevTools port: {}", info.devtools_port);
-            match info.web_port {
-                Some(p) => println!("Web UI: http://127.0.0.1:{p}/"),
-                None => println!("Web UI: disabled"),
+            if !args.json {
+                println!("PID: {pid}");
+                println!("DevTools port: {}", info.devtools_port);
+                match info.web_port {
+                    Some(p) => println!("Web UI: http://127.0.0.1:{p}/"),
+                    None => println!("Web UI: disabled"),
+                }
+                println!("Log: {}", log_path.display());
+                println!(
+                    "Остановка: light dev --stop   (также работает: light devtools session stop)"
+                );
             }
-            println!("Log: {}", log_path.display());
-            println!("Остановка: light dev --stop   (также работает: light devtools session stop)");
             // Не ждём дочернего: агент должен получить управление терминалом
             // сразу. Дочерний переживёт родителя (не привязан к его жизненному
             // циклу).
@@ -1016,8 +1180,88 @@ mod tests {
             timeout: None,
             detach: true,
             stop: false,
+            json: false,
+            status: false,
+            wait_ready: false,
+            no_session: false,
             extra_cargo_args: vec![],
         }
+    }
+
+    /// ТЗ 0.25.0 S2.4: clap-разбор новых флагов `dev`.
+    #[derive(clap::Parser)]
+    struct DevTestCli {
+        #[command(flatten)]
+        dev: DevArgs,
+    }
+
+    #[test]
+    fn parse_new_dev_flags() {
+        use clap::Parser as _;
+        let cli = DevTestCli::try_parse_from([
+            "dev",
+            "--status",
+            "--wait-ready",
+            "--timeout",
+            "5",
+            "--json",
+        ])
+        .expect("parse status");
+        assert!(cli.dev.status);
+        assert!(cli.dev.wait_ready);
+        assert_eq!(cli.dev.timeout, Some(5));
+        assert!(cli.dev.json);
+        assert!(!cli.dev.detach);
+        assert!(!cli.dev.stop);
+        assert!(!cli.dev.no_session);
+
+        let cli = DevTestCli::try_parse_from([
+            "dev",
+            "--detach",
+            "--agent",
+            "--no-session",
+            "--json",
+            "--wait-ready",
+            "--no-web",
+            "--timeout",
+            "60",
+        ])
+        .expect("parse detach");
+        assert!(cli.dev.detach);
+        assert!(cli.dev.agent);
+        assert!(cli.dev.no_session);
+        assert!(cli.dev.json);
+        assert!(cli.dev.wait_ready);
+        assert!(cli.dev.no_web);
+        assert_eq!(cli.dev.timeout, Some(60));
+
+        let cli = DevTestCli::try_parse_from(["dev", "--stop", "--json"]).expect("parse stop");
+        assert!(cli.dev.stop);
+        assert!(cli.dev.json);
+    }
+
+    #[test]
+    fn status_conflicts_with_detach_and_stop() {
+        use clap::Parser as _;
+        for extra in ["--detach", "--stop"] {
+            let err = DevTestCli::try_parse_from(["dev", "--status", extra])
+                .err()
+                .unwrap_or_else(|| panic!("ожидался конфликт --status с {extra}"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "--status vs {extra}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_detached_child_args_forwards_no_session() {
+        let mut args = dev_args();
+        args.agent = true;
+        args.no_session = true;
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(child_args, vec!["dev", "--agent", "--no-session"]);
     }
 
     #[test]

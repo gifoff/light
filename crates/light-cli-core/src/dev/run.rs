@@ -80,7 +80,7 @@ pub fn run_with_instance(
     // spawn приложения. Guard живёт до любого выхода (успех, ошибка сборки,
     // ошибка spawn, тайм-аут handshake, падение/выход приложения, ошибка
     // watcher) и финализирует сессию (summary.md).
-    let _agent_session = if args.agent {
+    let _agent_session = if args.agent && !args.no_session {
         // ТЗ 0.25.0 S1.5 (FIX-TZ §1.2): родитель создал сессию при
         // `--detach --agent` и передал id через `LIGHT_DEV_AGENT_SESSION` —
         // привязываемся; при пустом/невалидном/несуществующем id — создаём

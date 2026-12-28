@@ -57,6 +57,9 @@ pub struct DevArgs {
     /// ТЗ 0.25.0 S1.6: тайм-аут ожидания готовности приложения/сборки.
     /// `None` → [`DEFAULT_READY_TIMEOUT`]. Не передётся в cargo.
     pub timeout: Option<Duration>,
+    /// ТЗ 0.25.0 S2.4: не создавать/не финализировать agent-сессию даже при
+    /// `--agent` (машинный запуск без recorder). Без `--agent` — no-op.
+    pub no_session: bool,
 }
 
 /// Чистый разбор сырых аргументов командной строки в [`DevArgs`].
@@ -109,6 +112,9 @@ pub fn parse_dev_command(raw: &[String]) -> DevArgs {
         } else if arg == "--no-web" {
             // ТЗ 0.18.0: не запускать web UI DevTools.
             out.no_web = true;
+        } else if arg == "--no-session" {
+            // ТЗ 0.25.0 S2.4: без agent-сессии (не передаётся в cargo).
+            out.no_session = true;
         } else if let Some(port_str) = arg.strip_prefix("--web-port=") {
             // ТЗ 0.18.0: порт web UI DevTools.
             if let Ok(p) = port_str.parse::<u16>() {
@@ -140,4 +146,21 @@ pub fn parse_dev_command(raw: &[String]) -> DevArgs {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ТЗ 0.25.0 S2.4: `--no-session` разбирается и не попадает в cargo.
+    #[test]
+    fn parse_no_session() {
+        let args = parse_dev_command(&["--agent".into(), "--no-session".into(), "--no-web".into()]);
+        assert!(args.agent);
+        assert!(args.no_session);
+        assert!(args.no_web);
+        assert!(args.extra_cargo_args.is_empty());
+        let plain = parse_dev_command(&[]);
+        assert!(!plain.no_session);
+    }
 }
