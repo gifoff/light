@@ -608,6 +608,72 @@ mod tests {
         );
     }
 
+    /// ТЗ 0.25.0 S2.6a (C4): при несовместимости `plan_add` не запускает
+    /// скачивание `.crate` (счётчик `download_crate` = 0), а ошибка содержит
+    /// требуемые фичи и действие.
+    #[test]
+    fn incompatible_add_does_not_download_crate() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingRemote {
+            downloads: Arc<AtomicUsize>,
+        }
+        impl RemoteRegistry for CountingRemote {
+            fn download_crate(
+                &self,
+                _name: &str,
+                _version: &str,
+            ) -> std::result::Result<Vec<u8>, Error> {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                Err(Error::Offline("mock: download".to_string()))
+            }
+        }
+        let reg = ComponentRegistry::builtin();
+        let entry = reg
+            .by_name("light-fw-element-form")
+            .expect("bundled component");
+        let required = entry.core_requirement.clone();
+        let installed = required
+            .comparators
+            .first()
+            .and_then(|c| c.minor)
+            .map(|m| format!("0.{}.0", m.saturating_sub(1)))
+            .unwrap_or_else(|| "0.0.0".to_string());
+        let app = old_core_app("no-download");
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(CountingRemote {
+                downloads: Arc::clone(&downloads),
+            }),
+        );
+        let err = plan_add_with_catalog(
+            &app,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect_err("incompatible");
+        assert!(matches!(err, Error::Incompatible { .. }), "{err:?}");
+        let reason = err.to_string();
+        assert!(reason.contains(&required.to_string()), "{reason}");
+        assert!(reason.contains(&installed), "{reason}");
+        assert!(reason.contains("elements-form"), "feature hint: {reason}");
+        assert!(
+            reason.contains("light add light-fw-element-form@"),
+            "{reason}"
+        );
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            0,
+            "download .crate не должен вызываться"
+        );
+        let diag = err.diagnostic();
+        assert_eq!(diag.code, "incompatible");
+        assert!(diag.action.contains("light add"), "{}", diag.action);
+    }
+
     #[test]
     fn incompatible_core_with_remote_latest_is_used() {
         // Если на crates.io есть свежая версия компонента, она выбирается вместо

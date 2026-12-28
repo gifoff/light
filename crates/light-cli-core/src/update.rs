@@ -93,13 +93,23 @@ pub fn plan_update(project_root: &Path, opts: &UpdateOptions) -> Result<UpdatePl
 
     let mut entries = Vec::new();
     for dep in &installed {
-        if registry.by_name(&dep.name).is_none() {
+        let Some(info) = registry.by_name(&dep.name) else {
             continue;
-        }
+        };
         if let Some(filter) = &opts.component
             && &dep.name != filter
         {
             continue;
+        }
+        // ТЗ 0.25.0 S2.6a (C4): pre-download проверка совместимости записи
+        // реестра с ядром проекта (до любых сетевых запросов/обновления).
+        if let Err(diag) =
+            crate::compatibility::precheck_update_component(project_root, &dep.name, info)
+        {
+            return Err(Error::Incompatible {
+                component: dep.name.clone(),
+                reason: diag.why,
+            });
         }
         entries.push(plan_entry(project_root, dep, &registry)?);
     }
@@ -292,5 +302,44 @@ mod tests {
         };
         let err = plan_update(&dir, &opts).expect_err("not installed");
         assert!(matches!(err, Error::NotInstalled(_)));
+    }
+
+    /// ТЗ 0.25.0 S2.6a (C4): `update` проверяет совместимость ядра по
+    /// встроенному реестру до обновления/сети; ошибка — `Incompatible` с
+    /// why/action (обновить ядро / `light add`).
+    #[test]
+    fn update_incompatible_core_is_rejected_with_action() {
+        let dir = temp_dir("incompat-core");
+        let req = ComponentRegistry::builtin()
+            .by_name("light-fw-element-form")
+            .expect("component")
+            .core_requirement
+            .clone();
+        let minor = req.comparators.first().and_then(|c| c.minor).unwrap_or(0);
+        let old_core = format!("0.{}.0", minor.saturating_sub(1));
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [dependencies]\nlight-fw = \"{old_core}\"\nlight-fw-element-form = \"0.0.1\"\n"
+            ),
+        )
+        .expect("write");
+        let err = plan_update(&dir, &UpdateOptions::default()).expect_err("incompatible");
+        let Error::Incompatible { component, reason } = &err else {
+            panic!("ожидался Incompatible, получено {err:?}");
+        };
+        assert_eq!(component, "light-fw-element-form");
+        assert!(reason.contains(&req.to_string()), "{reason}");
+        assert!(reason.contains(&old_core), "{reason}");
+        let diag = err.diagnostic();
+        assert_eq!(diag.code, "incompatible");
+        assert!(diag.what.contains("несовместим"), "{}", diag.what);
+        assert!(diag.action.contains("light add"), "{}", diag.action);
+        assert!(
+            diag.action.contains("light-fw-element-form@"),
+            "{}",
+            diag.action
+        );
     }
 }
