@@ -3566,3 +3566,291 @@ fn devtools_find_role_within_wire_and_output() {
         [r#"FIND {"role":"button","within":"root"}"#]
     );
 }
+
+/// ТЗ 0.25.0 S2.3: `wait --node x --timeout-ms 250 --json` при отсутствии
+/// узла → exit 1 `devtools_wait_timeout` (JSON-ошибка stdout); `--window`
+/// долетает до провода.
+#[test]
+fn devtools_wait_node_timeout() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, stop, handle) = fake_devtools_server_reusable(move |line, _| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1".to_string(),
+        other if other.contains("FIND ") => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            "null".to_string()
+        }
+        _ => "unknown command".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--node")
+        .arg("x")
+        .arg("--window")
+        .arg("2")
+        .arg("--timeout-ms")
+        .arg("250")
+        .arg("--interval-ms")
+        .arg("50")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("wait timeout");
+    stop_fake(stop, handle);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "devtools_wait_timeout");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|l| l == r#"@2 FIND {"key":"x"}"#),
+        "все опросы должны идти с @2: {:?}",
+        seen.lock().unwrap()
+    );
+    assert!(!seen.lock().unwrap().is_empty());
+}
+
+/// ТЗ 0.25.0 S2.3: `wait --node x` — fake сначала отдаёт `null`, затем узел:
+/// вторая/третья проба → exit 0 JSON `{"ok":true,"condition":"node",...}`.
+#[test]
+fn devtools_wait_node_present_after_polls() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let finds = Arc::new(AtomicU32::new(0));
+    let finds_server = Arc::clone(&finds);
+    let (port, stop, handle) = fake_devtools_server_reusable(move |line, _| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1".to_string(),
+        other if other.starts_with("FIND ") => {
+            let n = finds_server.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= 3 {
+                r#"{"key":"x","tag":"div","rect":{"x":0,"y":0,"w":1,"h":1}}"#.to_string()
+            } else {
+                "null".to_string()
+            }
+        }
+        _ => "unknown command".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--node")
+        .arg("x")
+        .arg("--timeout-ms")
+        .arg("3000")
+        .arg("--interval-ms")
+        .arg("20")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("wait present");
+    stop_fake(stop, handle);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["condition"], "node");
+    assert_eq!(value["node"], "x");
+    assert_eq!(value["attempts"], 3);
+}
+
+/// ТЗ 0.25.0 S2.3: `wait --state count=3` — fake `SNAPSHOT` возвращает
+/// `state.count=3`; `--window` даёт `@2 SNAPSHOT`; exit 0.
+#[test]
+fn devtools_wait_state_equals() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = Arc::clone(&seen);
+    let (port, stop, handle) = fake_devtools_server_reusable(move |line, _| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1".to_string(),
+        other if other.starts_with('@') || other == "SNAPSHOT" => {
+            seen_server.lock().unwrap().push(other.to_owned());
+            r#"{"window_token":2,"state":{"count":3,"name":"ok"}}"#.to_string()
+        }
+        _ => "unknown command".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--state")
+        .arg("count=3")
+        .arg("--window")
+        .arg("2")
+        .arg("--timeout-ms")
+        .arg("1000")
+        .arg("--interval-ms")
+        .arg("20")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("wait state");
+    stop_fake(stop, handle);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["condition"], "state");
+    assert_eq!(value["field"], "count");
+    assert_eq!(value["value"], 3);
+    assert_eq!(seen.lock().unwrap().as_slice(), ["@2 SNAPSHOT"]);
+}
+
+/// ТЗ 0.25.0 S2.3: `wait --node x` без `--json` при таймауте → exit 1,
+/// понятное сообщение в stderr, stdout пуст; `--absent` без `--node` —
+/// `devtools_bad_args`; сетевые ошибки не ретраятся бесконечно.
+#[test]
+fn devtools_wait_text_timeout_and_bad_args() {
+    let (port, stop, handle) = fake_devtools_server_reusable(|line, _| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1".to_string(),
+        other if other.starts_with("FIND ") => "null".to_string(),
+        _ => "unknown command".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--node")
+        .arg("x")
+        .arg("--timeout-ms")
+        .arg("100")
+        .arg("--interval-ms")
+        .arg("20")
+        .arg("--port")
+        .arg(port.to_string())
+        .output()
+        .expect("wait text timeout");
+    stop_fake(stop, handle);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout пуст без --json");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("условие не выполнено за 100 мс"),
+        "{stderr}"
+    );
+
+    // --absent без --node — devtools_bad_args с --json.
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--state")
+        .arg("count=1")
+        .arg("--absent")
+        .arg("--port")
+        .arg("19229")
+        .arg("--json")
+        .output()
+        .expect("wait bad args");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["error"]["code"], "devtools_bad_args");
+
+    // Порт не слушается: wait не ретраит бесконечно — exit 1 not_running.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let dead_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let output = light()
+        .arg("devtools")
+        .arg("wait")
+        .arg("--node")
+        .arg("x")
+        .arg("--timeout-ms")
+        .arg("5000")
+        .arg("--port")
+        .arg(dead_port.to_string())
+        .arg("--json")
+        .output()
+        .expect("wait not running");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("json error");
+    assert_eq!(value["error"]["code"], "devtools_not_running");
+}
+
+/// ТЗ 0.25.0 S2.3: `devtools help` (exit 0, ключевые команды/примеры),
+/// `help --json` — валидный JSON, `devtools --help` перечисляет новые
+/// подкоманды.
+#[test]
+fn devtools_help_and_help_listing() {
+    let output = light()
+        .arg("devtools")
+        .arg("help")
+        .output()
+        .expect("run devtools help");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for needle in [
+        "windows",
+        "focus",
+        "--window",
+        "find",
+        "--role",
+        "--within",
+        "wait --node",
+        "wait --state",
+        "select --key",
+        "set-state",
+        "key --named",
+        "session start",
+        "light dev --agent --detach --no-web",
+        "devtools_wait_timeout",
+    ] {
+        assert!(stdout.contains(needle), "help без `{needle}`:\n{stdout}");
+    }
+
+    let output = light()
+        .arg("devtools")
+        .arg("help")
+        .arg("--json")
+        .output()
+        .expect("run devtools help --json");
+    assert_eq!(output.status.code(), Some(0));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("help json");
+    assert_eq!(value["ok"], true);
+    let commands: Vec<&str> = value["commands"]
+        .as_array()
+        .expect("commands")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    for expected in ["windows", "focus", "select", "set-state", "wait", "help"] {
+        assert!(commands.contains(&expected), "commands без {expected}");
+    }
+    assert!(!value["examples"].as_array().expect("examples").is_empty());
+
+    let output = light()
+        .arg("devtools")
+        .arg("--help")
+        .output()
+        .expect("run devtools --help");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for sub in ["help", "select", "set-state", "windows", "focus", "wait"] {
+        assert!(
+            stdout.contains(sub),
+            "devtools --help без `{sub}`:\n{stdout}"
+        );
+    }
+}
