@@ -16,6 +16,7 @@ use crate::vdom::ImageData;
 
 use super::css::element_view;
 use super::custom::build_children;
+use super::diag::{orphan_else_once, unsupported_directive_once};
 use super::fields::{build_checkbox, build_radio, build_select, build_text_field};
 use super::parse::{
     build_custom_element, eval_v_if, is_plain_event_handler, normalize_event_handler, parse_fail,
@@ -64,15 +65,67 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
     stylesheet: Option<&Stylesheet>,
     ancestors: &mut Vec<ElementView<'a>>,
 ) -> Option<VElement> {
+    build_element_inner(
+        element,
+        key,
+        window_config,
+        component,
+        stylesheet,
+        ancestors,
+        false,
+    )
+}
+
+/// Строит элемент, выбранный как ветка цепочки `v-if`/`v-else-if`/`v-else`.
+///
+/// Отличается от [`build_element`] только тем, что атрибуты цепочки
+/// (`v-else-if`/`v-else`) допустимы: условие ветки уже проверено в
+/// [`build_children`](super::custom::build_children). При обычном вызове
+/// [`build_element`] `v-else-if`/`v-else` без `v-if` — ошибка разбора (откат).
+pub(crate) fn build_branch_element<'a, C: Component + ?Sized>(
+    element: &'a light_fw_html::Element,
+    key: &str,
+    window_config: Option<WindowConfig>,
+    component: &C,
+    stylesheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
+) -> Option<VElement> {
+    build_element_inner(
+        element,
+        key,
+        window_config,
+        component,
+        stylesheet,
+        ancestors,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_element_inner<'a, C: Component + ?Sized>(
+    element: &'a light_fw_html::Element,
+    key: &str,
+    window_config: Option<WindowConfig>,
+    component: &C,
+    stylesheet: Option<&Stylesheet>,
+    ancestors: &mut Vec<ElementView<'a>>,
+    allow_chain_attrs: bool,
+) -> Option<VElement> {
+    // `v-else-if`/`v-else` без предшествующего `v-if` — ошибка разбора
+    // (откат на статическое дерево) с однократным info-сообщением.
+    if !allow_chain_attrs
+        && (attr_value(&element.attrs, "v-else-if").is_some()
+            || attr_value(&element.attrs, "v-else").is_some())
+    {
+        orphan_else_once();
+        return None;
+    }
     // Директива `v-if` (compile-time и runtime): если условие явно ложно — узел
     // не строится вообще (видимость «скрываем»). Поддерживаются простое поле
     // (`v-if="is_maximized"`), его инверсия (`v-if="!is_maximized"`) и
     // сложное выражение (`v-if="count > 0"`, S2 0.24.0) — см. [`eval_v_if`].
     // Если условие не удалось оценить (вызов метода, неизвестное поле, ошибка)
     // — откат на статическое дерево, где выражение скомпилировано и работает.
-    // Если `v-if` задан — он **не** считается «неподдерживаемой»
-    // директивой ниже (в отличие от `v-else-if`/`v-else`/`v-for`/`:attr`/
-    // `@focus` и т.п. — их по-прежнему нельзя использовать в runtime).
     if let Some(cond) = attr_value(&element.attrs, "v-if") {
         match eval_v_if(component, cond) {
             Some(false) => return None,
@@ -93,12 +146,15 @@ pub(crate) fn build_element<'a, C: Component + ?Sized>(
         !k.is_empty() && !k.starts_with(':')
     });
     for attr in &element.attrs {
-        // `v-if` уже обработан выше — пропускаем его здесь.
-        if attr.name == "v-if" {
+        // `v-if` уже обработан выше; атрибуты ветки цепочки проверены в
+        // `build_children` — пропускаем их здесь.
+        if attr.name == "v-if"
+            || (allow_chain_attrs && (attr.name == "v-else-if" || attr.name == "v-else"))
+        {
             continue;
         }
         if is_unsupported_directive(&attr.name) {
-            parse_fail(&element.name, &attr.name, &attr.value);
+            unsupported_directive_once(&attr.name);
             return None;
         }
         // Сложный обработчик (`f(1)`, `Dom::…`) runtime не диспетчеризует

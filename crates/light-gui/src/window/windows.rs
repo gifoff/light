@@ -214,6 +214,7 @@ impl App {
             #[cfg(feature = "a11y-winit")]
             a11y_focus: None,
             custom_instances: HashMap::new(),
+            custom_instance_tags: HashMap::new(),
         };
         self.tokens.insert(token, id);
         self.windows.insert(id, state);
