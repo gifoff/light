@@ -34,6 +34,7 @@ pub const PROTOCOL_COMMANDS: &[&str] = &[
     "CLICK",
     "DBLCLICK",
     "FIND",
+    "FOCUS",
     "HELLO",
     "KEY",
     "LAYOUT",
@@ -47,6 +48,7 @@ pub const PROTOCOL_COMMANDS: &[&str] = &[
     "RELOAD_TEMPLATE",
     "SAVE_ALL",
     "SAVE_STATE",
+    "SELECT",
     "SET_STATE",
     "SHOT",
     "SHUTDOWN",
@@ -54,7 +56,49 @@ pub const PROTOCOL_COMMANDS: &[&str] = &[
     "TREE",
     "TYPE",
     "WHEEL",
+    "WINDOWS",
 ];
+
+/// Идентификатор окна-цели DevTools (Value Object, ТЗ 0.25.0 S2.3).
+///
+/// Сериализуется в протокол префиксом `@<id> ` перед оконными командами
+/// (`@2 TREE`, `@2 SELECT city msk`, …). В CLI задаётся флагом `--window`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowTarget(u32);
+
+impl WindowTarget {
+    /// Создаёт цель по идентификатору окна (токену из `WINDOWS`).
+    pub fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    /// Идентификатор окна (число).
+    pub fn id(self) -> u32 {
+        self.0
+    }
+
+    /// Разбирает строку с числовым id окна.
+    pub fn parse(raw: &str) -> std::result::Result<Self, DevtoolsError> {
+        raw.trim()
+            .parse::<u32>()
+            .map(Self)
+            .map_err(|_| DevtoolsError::BadArgs(format!("invalid window id: {raw}")))
+    }
+}
+
+impl std::fmt::Display for WindowTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::str::FromStr for WindowTarget {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        s.trim().parse::<u32>().map(Self)
+    }
+}
 
 /// Ошибка клиента DevTools.
 #[derive(Debug, thiserror::Error)]
@@ -91,6 +135,26 @@ pub enum DevtoolsError {
         /// Версия протокола, которую поддерживает CLI.
         supported: u32,
     },
+    /// Условие `devtools wait` не выполнено за отведённый таймаут.
+    #[error("условие не выполнено за {timeout_ms} мс")]
+    WaitTimeout {
+        /// Таймаут ожидания в миллисекундах.
+        timeout_ms: u64,
+    },
+    /// Окно-цель не найдено на сервере (`unknown window`).
+    #[error("unknown window{}", unknown_window_suffix(*.id))]
+    UnknownWindow {
+        /// Идентификатор окна, если он известен CLI.
+        id: Option<u32>,
+    },
+    /// Ответ сервера не соответствует ожидаемому (например, `error: ...`).
+    #[error("{0}")]
+    BadResponse(String),
+}
+
+/// Суффикс сообщения `unknown window [<id>]`.
+fn unknown_window_suffix(id: Option<u32>) -> String {
+    id.map(|id| format!(" {id}")).unwrap_or_default()
 }
 
 impl DevtoolsError {
@@ -102,6 +166,9 @@ impl DevtoolsError {
             DevtoolsError::BadArgs(_) => "devtools_bad_args",
             DevtoolsError::ForeignPeer { .. } => "devtools_foreign_peer",
             DevtoolsError::UnsupportedProtocol { .. } => "devtools_protocol_unsupported",
+            DevtoolsError::WaitTimeout { .. } => "devtools_wait_timeout",
+            DevtoolsError::UnknownWindow { .. } => "devtools_unknown_window",
+            DevtoolsError::BadResponse(_) => BAD_RESPONSE_CODE,
         }
     }
 }
@@ -121,12 +188,15 @@ pub struct DevtoolsRequest {
     pub save_path: Option<std::path::PathBuf>,
     /// Разрешён ли вывод JSON (`--json`).
     pub json: bool,
+    /// Окно-цель (`--window`): добавляет префикс `@<id> ` к команде.
+    pub window: Option<WindowTarget>,
 }
 
 impl DevtoolsRequest {
     /// Строит текст команды для отправки на сервер. Имя команды передаётся в
     /// верхнем регистре (протокол DevTools: TREE, LAYOUT, FIND, CLICK, …),
-    /// а тело запроса — как есть (JSON может содержать пробелы).
+    /// а тело запроса — как есть (JSON может содержать пробелы). При заданной
+    /// цели (`window`) перед командой добавляется префикс `@<id> `.
     pub fn to_wire(&self) -> String {
         let name = self.cmd.to_ascii_uppercase();
         // Специальный случай: CLI-подкоманда `state` → серверная SNAPSHOT.
@@ -136,11 +206,17 @@ impl DevtoolsRequest {
             "MOUSE-DOWN" => "MOUSEDOWN".to_owned(),
             "MOUSE-UP" => "MOUSEUP".to_owned(),
             "MOUSE-MOVE" => "MOUSEMOVE".to_owned(),
+            // CLI `set-state` → серверная `SET_STATE` (тот же формат тела).
+            "SET-STATE" => "SET_STATE".to_owned(),
             _ => name,
         };
-        match &self.body {
+        let command = match &self.body {
             Some(b) => format!("{name} {b}"),
             None => name,
+        };
+        match self.window {
+            Some(target) => format!("@{target} {command}"),
+            None => command,
         }
     }
 }
@@ -415,7 +491,58 @@ mod tests {
             body: body.map(|s| s.to_owned()),
             save_path: None,
             json: false,
+            window: None,
         }
+    }
+
+    /// ТЗ 0.25.0 S2.3: `--window` → префикс `@<id> ` перед любой командой;
+    /// без цели команда не меняется. `WindowTarget` — Value Object с
+    /// `Display`/`FromStr`/`parse`.
+    #[test]
+    fn to_wire_window_target_prefix() {
+        let mut click = req("click", Some(".0.1"));
+        click.window = Some(WindowTarget::new(2));
+        assert_eq!(click.to_wire(), "@2 CLICK .0.1");
+        let mut tree = req("tree", None);
+        tree.window = Some(WindowTarget::new(7));
+        assert_eq!(tree.to_wire(), "@7 TREE");
+        let mut select = req("select", Some("city msk"));
+        select.window = Some(WindowTarget::new(10));
+        assert_eq!(select.to_wire(), "@10 SELECT city msk");
+        assert_eq!(req("tree", None).to_wire(), "TREE");
+        assert_eq!(WindowTarget::new(5).to_string(), "5");
+        assert_eq!("12".parse::<WindowTarget>().expect("parse").id(), 12);
+        assert_eq!(WindowTarget::parse(" 3 ").expect("parse").id(), 3);
+        assert!(WindowTarget::parse("abc").is_err());
+    }
+
+    /// ТЗ 0.25.0 S2.3: паритет CLI ↔ протокол для новых команд.
+    #[test]
+    fn to_wire_new_protocol_commands() {
+        assert_eq!(
+            req("set-state", Some("count 3")).to_wire(),
+            "SET_STATE count 3"
+        );
+        assert_eq!(
+            req("set_state", Some(r#"count {"a":1}"#)).to_wire(),
+            r#"SET_STATE count {"a":1}"#
+        );
+        assert_eq!(req("select", Some("city msk")).to_wire(), "SELECT city msk");
+        assert_eq!(req("windows", None).to_wire(), "WINDOWS");
+        assert_eq!(req("focus", Some("2")).to_wire(), "FOCUS 2");
+    }
+
+    /// ТЗ 0.25.0 S2.3: коды новых ошибок.
+    #[test]
+    fn wait_and_window_error_codes() {
+        let timeout = DevtoolsError::WaitTimeout { timeout_ms: 300 };
+        assert_eq!(timeout.code(), "devtools_wait_timeout");
+        assert!(timeout.to_string().contains("300"));
+        let unknown = DevtoolsError::UnknownWindow { id: Some(4) };
+        assert_eq!(unknown.code(), "devtools_unknown_window");
+        assert!(unknown.to_string().contains("unknown window 4"));
+        let bad = DevtoolsError::BadResponse("error: not a select".to_owned());
+        assert_eq!(bad.code(), "devtools_bad_response");
     }
 
     /// Простая команда без тела → верхний регистр имени.

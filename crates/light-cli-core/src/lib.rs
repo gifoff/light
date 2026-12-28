@@ -50,5 +50,7 @@ pub mod search;
 pub mod session;
 pub mod update;
 pub mod vendor;
+/// ТЗ 0.25.0 S2.3: чистые условия ожидания `light devtools wait`.
+pub mod wait;
 
 pub use error::{Error, Result};

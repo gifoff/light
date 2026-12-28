@@ -10,7 +10,7 @@ use winit::window::WindowId;
 
 use super::app::App;
 use super::state::WindowState;
-use crate::devtools::{A11ySnapshot, RectJson, SnapshotBuilder, WindowInfo};
+use crate::devtools::{A11ySnapshot, RectJson, SnapshotBuilder, WindowInfo, WindowTarget};
 
 impl WindowState {
     /// Эффективный ключ фокуса окна: `a11y_focus` (если есть фича) или `focused`.
@@ -64,19 +64,41 @@ impl App {
             })
     }
 
-    /// Строит [`SnapshotBuilder`] для окна `id` (общий путь для `SNAPSHOT`/
-    /// `TREE`/`FIND`/`LAYOUT`): свежий рендер, overrides+validation, состояние,
-    /// раскладка, все окна приложения и a11y-журнал.
-    pub(super) fn snapshot_builder_for(&self, id: WindowId) -> Option<SnapshotBuilder<'_>> {
-        let window = self.windows.get(&id)?;
+    /// Единый резолв окна-цели DevTools (ТЗ 0.25.0 S2.3).
+    ///
+    /// `Some(target)` — окно с токеном `target` через `App::tokens` **без
+    /// fallback** (неизвестный id → `None`, команда не уходит в другое окно);
+    /// `None` — прежняя логика активного/корневого окна
+    /// ([`Self::devtools_window_id`]).
+    pub(super) fn window_for_target(&self, target: Option<WindowTarget>) -> Option<WindowId> {
+        match target {
+            Some(target) => {
+                let id = self.tokens.get(&target.token()).copied()?;
+                self.windows.contains_key(&id).then_some(id)
+            }
+            None => self.devtools_window_id(),
+        }
+    }
+
+    /// Список окон приложения для команды `WINDOWS` (тот же формат и
+    /// сортировка по `id`, что `windows` в снимке S2.2).
+    pub(super) fn windows_info(&self) -> Vec<WindowInfo> {
         let active = active_window();
         let mut windows: Vec<WindowInfo> = self
             .windows
             .values()
             .map(|state| state.snapshot_window_info(active))
             .collect();
-        // Детерминированный порядок в JSON (HashMap итерируется случайно).
         windows.sort_by_key(|info| info.id);
+        windows
+    }
+
+    /// Строит [`SnapshotBuilder`] для окна `id` (общий путь для `SNAPSHOT`/
+    /// `TREE`/`FIND`/`LAYOUT`): свежий рендер, overrides+validation, состояние,
+    /// раскладка, все окна приложения и a11y-журнал.
+    pub(super) fn snapshot_builder_for(&self, id: WindowId) -> Option<SnapshotBuilder<'_>> {
+        let window = self.windows.get(&id)?;
+        let windows = self.windows_info();
         Some(
             SnapshotBuilder::new(window.token as u32, window.component.render())
                 .with_validation(&window.validation)
