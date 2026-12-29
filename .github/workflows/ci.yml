@@ -55,6 +55,22 @@ jobs:
       - name: Build book
         run: mdbook build
 
+  cli-budget:
+    name: CLI budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: CLI crate budget and feature matrix
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: pwsh scripts/check-cli-deps.ps1
+      - name: cli-core no-default-features tests
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: cargo test -p light-fw-cli-core --no-default-features --lib
+
   clippy:
     name: Clippy (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

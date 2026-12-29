@@ -418,7 +418,7 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
                         Ok(Some(summary)) => {
                             println!(
                                 "Session stopped. Summary: {}",
-                                crate::cmd_dev::relative_summary_path(&summary, &cwd)
+                                relative_summary_path(&summary, &cwd)
                             );
                         }
                         Ok(None) => {}
@@ -545,6 +545,14 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
     }
     print_result(&raw, json);
     Ok(0)
+}
+
+/// Project-relative summary path (same logic as `cmd_dev::relative_summary_path`,
+/// duplicated so `devtools` works without the `dev` feature).
+fn relative_summary_path(summary: &std::path::Path, project_root: &std::path::Path) -> String {
+    let rel = summary.strip_prefix(project_root).unwrap_or(summary);
+    let s = rel.to_string_lossy().replace('\\', "/");
+    s.strip_prefix("./").unwrap_or(&s).to_string()
 }
 
 /// Ошибка команды: JSON в stdout (при `--json`) или текст в stderr; exit 1.

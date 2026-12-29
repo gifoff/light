@@ -1,6 +1,7 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
+#[cfg(feature = "tui")]
 use dialoguer::Confirm;
 use light_fw_cli_core::add::{AddOptions, apply_add, plan_add};
 use light_fw_cli_core::error::Error;
@@ -117,6 +118,11 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
     }
 
     if !opts.yes && !opts.force {
+        #[cfg(not(feature = "tui"))]
+        return Err(anyhow::anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes or --force (non-interactive)"
+        ));
+        #[cfg(feature = "tui")]
         let prompt = if plan.already_installed {
             format!(
                 "Добавить фичи `{}` к {}?",
@@ -129,10 +135,12 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
                 plan.component.name, plan.feature
             )
         };
+        #[cfg(feature = "tui")]
         let confirmed = Confirm::new()
             .with_prompt(prompt)
             .default(true)
             .interact()?;
+        #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
             return Ok(0);

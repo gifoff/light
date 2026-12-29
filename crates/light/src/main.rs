@@ -4,6 +4,7 @@ mod cmd_add;
 mod cmd_build;
 mod cmd_capabilities;
 mod cmd_check;
+#[cfg(feature = "dev")]
 mod cmd_dev;
 mod cmd_devtools;
 mod cmd_doctor;
@@ -57,6 +58,7 @@ enum Command {
     Build(cmd_build::BuildArgs),
     /// Разработать приложение Light с горячей перезагрузкой и восстановлением
     /// состояния (`light dev [ПАКЕТ] [аргументы cargo…]`).
+    #[cfg(feature = "dev")]
     Dev(cmd_dev::DevArgs),
     /// ТЗ 0.16.0: агентное управление DevTools по TCP (tree, layout, find,
     /// click, type, key, state, shot, session).
@@ -86,6 +88,7 @@ fn main() {
         Command::Vendor(args) => cmd_vendor::run(args),
         Command::Publish(args) => cmd_publish::run(args),
         Command::Build(args) => cmd_build::run(args),
+        #[cfg(feature = "dev")]
         Command::Dev(args) => cmd_dev::run(args),
         Command::Devtools(args) => cmd_devtools::run(args),
         Command::Capabilities(args) => cmd_capabilities::run(args),
