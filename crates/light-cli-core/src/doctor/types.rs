@@ -19,6 +19,42 @@ pub struct DoctorIssue {
     pub severity: Severity,
     /// Описание.
     pub message: String,
+    /// Действие для исправления (аддитивно; отсутствует для старых замечаний).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
+impl DoctorIssue {
+    /// Замечание без действия.
+    pub fn new(severity: Severity, message: String) -> Self {
+        Self {
+            severity,
+            message,
+            action: None,
+        }
+    }
+
+    /// Замечание с действием.
+    pub fn with_action(severity: Severity, message: String, action: String) -> Self {
+        Self {
+            severity,
+            message,
+            action: Some(action),
+        }
+    }
+}
+
+/// Состояние реестра (`light.config.json` + встроенный реестр).
+#[derive(Debug, Clone, Serialize)]
+pub struct RegistryInfo {
+    /// URL реестра из конфига (или дефолтный).
+    pub url: String,
+    /// Конфиг валиден (файл отсутствует — дефолт, не ошибка).
+    pub valid: bool,
+    /// Встроенный реестр не пуст и разбирается.
+    pub builtin_ok: bool,
+    /// Сетевые проверки пропущены (`--offline`).
+    pub offline: bool,
 }
 
 /// Данные об окружении.
@@ -71,6 +107,8 @@ pub struct DoctorReport {
     pub environment: EnvironmentSection,
     /// Проект.
     pub project: ProjectSection,
+    /// Реестр (аддитивно).
+    pub registry: RegistryInfo,
     /// Компоненты.
     pub components: Vec<ComponentStatus>,
     /// Замечания.
@@ -156,6 +194,9 @@ impl DoctorReport {
                 Severity::Warning => "⚠",
             };
             out.push_str(&format!("  {mark} {}\n", issue.message));
+            if let Some(action) = &issue.action {
+                out.push_str(&format!("      → {action}\n"));
+            }
         }
 
         out.push_str("\n────────────────────────────────────────\n");
