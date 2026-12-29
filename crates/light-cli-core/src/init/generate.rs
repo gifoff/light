@@ -230,13 +230,14 @@ fn main() {
 // `{{LIGHT_VERSION}}` и `{{COMPONENTS}}`. Подстановка — только через
 // `str::replace`/`replacen` (никаких регулярных выражений), см.
 // [`render_agents_md`].
-const AGENTS_MD_TITLE: &str = "# AGENTS.md — инструкции для AI-агента в этом проекте\n\n";
-const AGENTS_MD_SUBTITLE: &str = "Проект: **{{PROJECT_NAME}}** · Light Framework **{{LIGHT_VERSION}}** · Компоненты: {{COMPONENTS}}\n";
+pub(crate) const AGENTS_MD_TITLE: &str =
+    "# AGENTS.md — инструкции для AI-агента в этом проекте\n\n";
+pub(crate) const AGENTS_MD_SUBTITLE: &str = "Проект: **{{PROJECT_NAME}}** · Light Framework **{{LIGHT_VERSION}}** · Компоненты: {{COMPONENTS}}\n";
 
 /// Короткий блок «Структура проекта» для GUI-проектов, добавляемый в конец
 /// `AGENTS.md`. `{{LINKME_HINT}}` подставляется `use light_fw_ui as _;`-
 /// подсказкой (или пустой строкой).
-const PROJECT_STRUCTURE_GUI: &str = r##"
+pub(crate) const PROJECT_STRUCTURE_GUI: &str = r##"
 ## Структура проекта
 
 | Файл / каталог | Назначение |
@@ -259,7 +260,7 @@ const PROJECT_STRUCTURE_GUI: &str = r##"
 /// конец `AGENTS.md`. Перечисляет только файлы, которые реально создаются в
 /// headless-проекте (`light-fw-core` с `default-features = false`, пример
 /// `Property` + `watch`), — без GUI-файлов.
-const PROJECT_STRUCTURE_HEADLESS: &str = r##"
+pub(crate) const PROJECT_STRUCTURE_HEADLESS: &str = r##"
 ## Структура проекта
 
 | Файл / каталог | Назначение |
@@ -275,7 +276,7 @@ const PROJECT_STRUCTURE_HEADLESS: &str = r##"
 /// Примечание о недоступности GUI для headless-проектов: вместо полного
 /// DevTools-workflow (GUI) — заголовок `## UI-тестирование через DevTools` с
 /// пояснением, что окно, DevTools и Web UI не доступны в этой сборке.
-const HEADLESS_DEVTOOLS_NOTE: &str = "## UI-тестирование через DevTools\n\n\
+pub(crate) const HEADLESS_DEVTOOLS_NOTE: &str = "## UI-тестирование через DevTools\n\n\
     > Примечание: это **headless**-проект (`light-fw-core` без GUI).\n\
     > Окно, DevTools и Web UI в этой сборке недоступны — тестируйте\n\
     > реактивную логику прямыми вызовами и выводами `println!`.\n\
@@ -311,6 +312,8 @@ pub fn render_agents_md(
     };
 
     let mut out = String::with_capacity(64 * 1024);
+    out.push_str(&super::sync::agents_marker(headless));
+    out.push('\n');
     out.push_str(AGENTS_MD_TITLE);
     out.push_str(&format!(
         "{}\n",
