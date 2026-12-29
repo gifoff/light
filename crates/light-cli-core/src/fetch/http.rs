@@ -441,7 +441,7 @@ pub fn fetch_crate_archive(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_crate_versions, select_crate_version, CrateResponse};
+    use super::{CrateResponse, parse_crate_versions, select_crate_version};
 
     #[test]
     fn select_crate_version_yanked_above_stable_is_stable() {
@@ -562,7 +562,11 @@ mod tests {
         // С флагом: pre-версия включена, yanked всё равно отсечён.
         let versions = parse_crate_versions(&response, true).expect("parse");
         assert_eq!(versions.len(), 2, "{versions:?}");
-        assert!(versions.iter().any(|v| v.version.to_string() == "0.25.0-alpha.1"));
+        assert!(
+            versions
+                .iter()
+                .any(|v| v.version.to_string() == "0.25.0-alpha.1")
+        );
         assert!(!versions.iter().any(|v| v.version.to_string() == "0.26.0"));
     }
 

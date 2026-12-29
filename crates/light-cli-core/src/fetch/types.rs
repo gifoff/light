@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "network")]
 use super::http::{
-    fetch_crate_archive, fetch_crates_io_search_with, fetch_crates_io_with,
-    fetch_crates_io_versions_with, fetch_owners,
+    fetch_crate_archive, fetch_crates_io_search_with, fetch_crates_io_versions_with,
+    fetch_crates_io_with, fetch_owners,
 };
 use crate::error::{Error, Result};
 use crate::manifest::Provides;
