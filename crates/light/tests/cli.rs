@@ -4800,3 +4800,213 @@ fn doctor_outdated_agents_md_warns_with_action() {
         "{json}"
     );
 }
+// --- S3.2 pack ---
+
+fn pack_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf, String) {
+    let dir = scratch_dir("pack");
+    let src = dir.path().join("demo");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    let seed: Vec<u8> = (0u8..32).collect();
+    let key = dir.path().join("key.txt");
+    std::fs::write(&key, hex::encode(&seed)).unwrap();
+    let out = dir.path().join("demo.lightpack");
+    let minor = light_minor_version();
+    (dir, src, key, out, format!("^{minor}"))
+}
+
+fn build_pack_cli(
+    src: &Path,
+    key: &Path,
+    out: &Path,
+    compat: &str,
+    json: bool,
+) -> std::process::Output {
+    let mut cmd = light();
+    cmd.arg("pack")
+        .arg("build")
+        .arg("demo")
+        .arg("--source-dir")
+        .arg(src)
+        .arg("--version")
+        .arg("0.1.0")
+        .arg("--light-compat")
+        .arg(compat)
+        .arg("--out")
+        .arg(out)
+        .arg("--signing-key")
+        .arg(key)
+        .arg("--date")
+        .arg("2026-01-01");
+    if json {
+        cmd.arg("--json");
+    }
+    cmd.output().expect("pack build")
+}
+
+#[test]
+fn pack_help_lists_subcommands() {
+    light()
+        .arg("pack")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("build"))
+        .stdout(predicate::str::contains("inspect"));
+}
+
+#[test]
+fn pack_build_json_shape() {
+    let (_dir, src, key, out, compat) = pack_fixture();
+    let built = build_pack_cli(&src, &key, &out, &compat, true);
+    assert!(
+        built.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(out.exists() && Path::new(&format!("{}.sig", out.display())).exists());
+    let v: serde_json::Value = serde_json::from_slice(&built.stdout).expect("json");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["manifest"]["pack_format"], 1);
+}
+
+#[test]
+fn pack_inspect_missing_pubkey_json() {
+    let (_dir, src, key, out, compat) = pack_fixture();
+    assert!(
+        build_pack_cli(&src, &key, &out, &compat, false)
+            .status
+            .success()
+    );
+    let output = light()
+        .arg("pack")
+        .arg("inspect")
+        .arg(&out)
+        .arg("--json")
+        .env_remove("LIGHT_PACK_PUBKEY")
+        .output()
+        .expect("inspect");
+    assert!(!output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "pack_key_invalid");
+}
+
+#[test]
+fn pack_inspect_bad_key_json() {
+    let (dir, src, key, out, compat) = pack_fixture();
+    assert!(
+        build_pack_cli(&src, &key, &out, &compat, false)
+            .status
+            .success()
+    );
+    let bad = dir.path().join("bad.txt");
+    std::fs::write(&bad, "zz").unwrap();
+    let output = light()
+        .arg("pack")
+        .arg("inspect")
+        .arg(&out)
+        .arg("--pubkey")
+        .arg(&bad)
+        .arg("--json")
+        .output()
+        .expect("inspect");
+    assert!(!output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(v["error"]["code"], "pack_key_invalid");
+}
+
+#[test]
+fn pack_inspect_missing_sig_json() {
+    let (dir, src, key, out, compat) = pack_fixture();
+    assert!(
+        build_pack_cli(&src, &key, &out, &compat, false)
+            .status
+            .success()
+    );
+    let missing = dir.path().join("nope.sig");
+    let pubkey_file = dir.path().join("pub.txt");
+    std::fs::write(&pubkey_file, hex::encode(vec![1u8; 32])).unwrap();
+    let output = light()
+        .arg("pack")
+        .arg("inspect")
+        .arg(&out)
+        .arg("--pubkey")
+        .arg(&pubkey_file)
+        .arg("--sig")
+        .arg(&missing)
+        .arg("--json")
+        .output()
+        .expect("inspect");
+    assert!(!output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(v["error"]["code"], "pack_signature_invalid");
+}
+
+#[test]
+fn pack_build_bad_source_fails() {
+    let dir = scratch_dir("pack-bad");
+    let key = dir.path().join("k.txt");
+    std::fs::write(&key, hex::encode(vec![0u8; 32])).unwrap();
+    let output = light()
+        .arg("pack")
+        .arg("build")
+        .arg("demo")
+        .arg("--source-dir")
+        .arg(dir.path().join("nope"))
+        .arg("--version")
+        .arg("0.1.0")
+        .arg("--light-compat")
+        .arg("^0")
+        .arg("--out")
+        .arg(dir.path().join("x.lightpack"))
+        .arg("--signing-key")
+        .arg(&key)
+        .arg("--json")
+        .output()
+        .expect("build");
+    assert!(!output.status.success());
+}
+
+#[test]
+fn pack_inspect_incompatible_json() {
+    let (dir, src, key, out, _) = pack_fixture();
+    assert!(
+        build_pack_cli(&src, &key, &out, "^9.0", false)
+            .status
+            .success()
+    );
+    let pubkey_file = dir.path().join("pub.txt");
+    std::fs::write(&pubkey_file, hex::encode(vec![1u8; 32])).unwrap();
+    let output = light()
+        .arg("pack")
+        .arg("inspect")
+        .arg(&out)
+        .arg("--pubkey")
+        .arg(&pubkey_file)
+        .arg("--json")
+        .output()
+        .expect("inspect");
+    assert!(!output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(v["error"]["code"], "pack_incompatible");
+}
+
+#[test]
+fn pack_capabilities_include_pack() {
+    let output = light()
+        .arg("capabilities")
+        .arg("--json")
+        .output()
+        .expect("capabilities");
+    assert!(output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let commands = v["commands"].as_array().expect("commands array");
+    assert!(commands.iter().any(|c| c.as_str() == Some("pack")), "{v}");
+}

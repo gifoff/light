@@ -36,6 +36,9 @@ pub mod manifest;
 pub mod metadata;
 /// ТЗ 0.25.0 S2.1: коды возврата процесса и машиночитаемый JSON-ошибка.
 pub mod output;
+/// ТЗ 0.25.0 S3.2: signed deterministic component packs (`.lightpack`).
+#[cfg(feature = "archive")]
+pub mod pack;
 pub mod process;
 /// Анализ проекта: зависимости, шаблоны и рекомендации.
 pub mod project;

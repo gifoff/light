@@ -182,6 +182,34 @@ impl Error {
                 format!("crate {name} v{version} уже опубликован"),
                 "поднимите версию в Cargo.toml перед публикацией".to_string(),
             ),
+            Error::Pack(_) => (
+                "ошибка pack".to_string(),
+                "проверьте параметры `light pack` и повторите".to_string(),
+            ),
+            Error::PackSignatureInvalid(_) => (
+                "подпись pack недействительна".to_string(),
+                "пересоберите pack или проверьте ключ/подпись".to_string(),
+            ),
+            Error::PackChecksumMismatch(_) => (
+                "контрольная сумма pack не совпадает".to_string(),
+                "пересоберите pack из исходников".to_string(),
+            ),
+            Error::PackIncompatible(_) => (
+                "pack несовместим с текущим ядром".to_string(),
+                "используйте pack с совместимым `light_compat`".to_string(),
+            ),
+            Error::PackUnsupportedFormat(_) => (
+                "неподдерживаемая версия формата pack".to_string(),
+                "используйте pack формата 1".to_string(),
+            ),
+            Error::PackCorrupt(_) => (
+                "архив pack повреждён".to_string(),
+                "пересоберите pack из исходников".to_string(),
+            ),
+            Error::PackKeyInvalid(_) => (
+                "некорректный ключ pack".to_string(),
+                "укажите hex-ключ длиной 32 байта".to_string(),
+            ),
             #[cfg(feature = "network")]
             Error::Http(e) => (
                 format!("сетевой запрос не удался: {e}"),

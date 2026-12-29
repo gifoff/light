@@ -134,6 +134,28 @@ pub enum Error {
     #[error("ошибка init: {0}")]
     Init(String),
 
+    /// Pack error (generic).
+    #[error("ошибка pack: {0}")]
+    Pack(String),
+    /// Invalid pack signature.
+    #[error("pack signature invalid: {0}")]
+    PackSignatureInvalid(String),
+    /// Pack checksum mismatch.
+    #[error("pack checksum mismatch: {0}")]
+    PackChecksumMismatch(String),
+    /// Pack incompatible with current core.
+    #[error("pack incompatible: {0}")]
+    PackIncompatible(String),
+    /// Unsupported pack format.
+    #[error("pack unsupported format: {0}")]
+    PackUnsupportedFormat(String),
+    /// Corrupt pack archive.
+    #[error("pack corrupt: {0}")]
+    PackCorrupt(String),
+    /// Invalid pack key.
+    #[error("pack key invalid: {0}")]
+    PackKeyInvalid(String),
+
     /// Версия крейта уже опубликована на crates.io.
     #[error(
         "crate {name} v{version} already published; bump version in Cargo.toml before publishing"
@@ -181,6 +203,13 @@ impl Error {
             Error::Backup(_) => "backup",
             Error::Publish(_) => "publish",
             Error::Init(_) => "init",
+            Error::Pack(_) => "pack",
+            Error::PackSignatureInvalid(_) => "pack_signature_invalid",
+            Error::PackChecksumMismatch(_) => "pack_checksum_mismatch",
+            Error::PackIncompatible(_) => "pack_incompatible",
+            Error::PackUnsupportedFormat(_) => "pack_unsupported_format",
+            Error::PackCorrupt(_) => "pack_corrupt",
+            Error::PackKeyInvalid(_) => "pack_key_invalid",
             Error::AlreadyPublished { .. } => "already_published",
             #[cfg(feature = "network")]
             Error::Http(_) => "http",

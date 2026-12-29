@@ -24,14 +24,16 @@ dialoguer = { version = "0.11", default-features = false, optional = true }
 
 [features]
 # Default preserves the full current CLI behaviour.
-default = ["network", "dev", "devtools-web", "tui", "archive"]
+default = ["network", "dev", "devtools-web", "tui", "archive", "signature"]
 network = ["light-fw-cli-core/network"]
 dev = ["light-fw-cli-core/dev"]
 devtools-web = ["dep:light-fw-devtools-web"]
 tui = ["dep:dialoguer"]
 archive = ["light-fw-cli-core/archive"]
+signature = ["light-fw-cli-core/signature"]
 
 [dev-dependencies]
+hex = "0.4"
 assert_cmd = "2"
 predicates = "3"
 serde_json = "1"

@@ -30,6 +30,7 @@ base64 = "0.22"
 # Этап 0: распаковка .crate (tar.gz)
 tar = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
+ring = { version = "0.17", optional = true }
 
 [features]
 # Default preserves the previous behaviour for external users: `network`
@@ -43,8 +44,10 @@ network = ["dep:reqwest", "dep:sha2", "dep:hex"]
 # `light dev` hot-reload supervisor: file watching (notify) and hashing
 # (sha2/hex).
 dev = ["dep:notify", "dep:sha2", "dep:hex"]
-# `.crate` archive extraction (tar.gz).
-archive = ["dep:tar", "dep:flate2"]
+# `.crate` archive extraction (tar.gz) + pack hashing.
+archive = ["dep:tar", "dep:flate2", "dep:sha2", "dep:hex"]
+# Ed25519 signature verification/signing for packs (opt-in).
+signature = ["dep:ring"]
 
 [dev-dependencies]
 # `wiremock` — только для интеграционного теста `search_integration.rs`.

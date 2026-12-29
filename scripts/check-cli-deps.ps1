@@ -73,6 +73,8 @@ try {
         @{ Label = "devtools-web"; CargoArgs = @("--no-default-features", "--features", "devtools-web") },
         @{ Label = "tui"; CargoArgs = @("--no-default-features", "--features", "tui") },
         @{ Label = "archive"; CargoArgs = @("--no-default-features", "--features", "archive") },
+        @{ Label = "signature"; CargoArgs = @("--no-default-features", "--features", "signature") },
+        @{ Label = "archive+signature"; CargoArgs = @("--no-default-features", "--features", "archive", "--features", "signature") },
         @{ Label = "cli-core no-default-features"; CargoArgs = @("--no-default-features") }
     )
     $allOk = $budgetOk
