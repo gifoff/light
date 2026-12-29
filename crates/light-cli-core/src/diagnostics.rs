@@ -122,6 +122,15 @@ impl Error {
                 format!("`{name}` не является компонентом Light"),
                 "укажите крейт `light-fw-*` (или `light-widget-*`) и повторите".to_string(),
             ),
+            Error::NoCompatibleComponent(query) => (
+                "совместимость определяется по требованию `core` из встроенного реестра \
+                 и версии ядра проекта"
+                    .to_string(),
+                format!(
+                    "обновите ядро проекта до совместимой версии или выполните `light search {query}` \
+                     без --yes, чтобы выбрать совместимый компонент вручную"
+                ),
+            ),
             Error::Incompatible { component, reason } => (
                 reason.clone(),
                 format!(

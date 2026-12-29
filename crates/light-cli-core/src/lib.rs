@@ -14,6 +14,8 @@ pub mod cargo;
 pub mod check;
 /// ТЗ 0.25.0 S2.6a (C4): проверка совместимости компонентов до скачивания.
 pub mod compatibility;
+/// ТЗ 0.25.0 S2.6b-1: метаданные компонента (`light info`, `light search`).
+pub mod component_info;
 /// Супервизор `light dev`: горячая перезагрузка приложения с восстановлением
 /// состояния.
 pub mod dev;
@@ -58,3 +60,7 @@ pub mod vendor;
 pub mod wait;
 
 pub use error::{Error, Result};
+
+/// Перекрёстная зависимость: `semver` — часть публичного контракта
+/// [`fetch::RemoteRegistry`] (`latest_version_with`, [`fetch::RegistryVersion`]).
+pub use semver;

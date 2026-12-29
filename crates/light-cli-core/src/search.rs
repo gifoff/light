@@ -161,7 +161,7 @@ pub fn filter_by_prefix(results: &[CrateSearchResult]) -> Vec<CrateSearchResult>
 // ─── S4 (issue #11): feature-подсказки из встроенного реестра ─────────────
 
 /// Подсказка фичи крейта из встроенного реестра.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FeatureHint {
     /// Имя фичи крейта (например, `widget-list`).
     pub feature: String,

@@ -7,6 +7,7 @@ mod cmd_check;
 mod cmd_dev;
 mod cmd_devtools;
 mod cmd_doctor;
+mod cmd_info;
 mod cmd_init;
 mod cmd_lock;
 mod cmd_publish;
@@ -34,6 +35,8 @@ enum Command {
     Suggest(cmd_suggest::SuggestArgs),
     /// Найти компоненты на crates.io.
     Search(cmd_search::SearchArgs),
+    /// Показать метаданные компонента Light (встроенный реестр + crates.io).
+    Info(cmd_info::InfoArgs),
     /// Диагностика окружения и проекта.
     Doctor(cmd_doctor::DoctorArgs),
     /// Установить компонент в проект.
@@ -74,6 +77,7 @@ fn main() {
         Command::Check(args) => cmd_check::run(args),
         Command::Suggest(args) => cmd_suggest::run(args),
         Command::Search(args) => cmd_search::run(args),
+        Command::Info(args) => cmd_info::run(args),
         Command::Doctor(args) => cmd_doctor::run(args),
         Command::Add(args) => cmd_add::run(args),
         Command::Remove(args) => cmd_remove::run(args),

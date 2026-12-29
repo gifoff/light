@@ -62,6 +62,10 @@ pub enum Error {
     #[error("`{0}` не является компонентом Light: имя должно начинаться с `light-fw-`")]
     NotComponent(String),
 
+    /// Для запроса не найдено ни одного совместимого компонента (`search --yes`).
+    #[error("для запроса `{0}` не найдено ни одного совместимого компонента")]
+    NoCompatibleComponent(String),
+
     /// Компонент несовместим с текущим ядром проекта или другими компонентами.
     #[error("компонент `{component}` несовместим: {reason}")]
     Incompatible {
@@ -166,6 +170,7 @@ impl Error {
             Error::CommandNotFound(_) => "command_not_found",
             Error::ComponentNotFound(_) => "component_not_found",
             Error::NotComponent(_) => "not_component",
+            Error::NoCompatibleComponent(_) => "no_compatible_component",
             Error::Incompatible { .. } => "incompatible",
             Error::NotInstalled(_) => "not_installed",
             Error::Conflict { .. } => "conflict",

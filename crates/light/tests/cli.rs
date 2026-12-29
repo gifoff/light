@@ -4457,3 +4457,105 @@ fn update_incompatible_core_cli_diagnostic() {
     let text = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read");
     assert!(text.contains("light-fw-element-form = \"0.0.1\""), "{text}");
 }
+
+// ─────────── 0.25.0 S2.6b-1: `light info` + обогащённый `light search` ─────
+
+/// S2.6b-1: `light info <known> --offline --json` — exit 0, полный JSON-вид
+/// компонента по встроенному реестру, сеть не задействуется.
+#[test]
+fn info_known_offline_json() {
+    let scratch = scratch_dir("info-offline-json");
+    let output = light()
+        .arg("info")
+        .arg("light-fw-element-form")
+        .arg("--offline")
+        .arg("--json")
+        .arg("--path")
+        .arg(scratch.path())
+        .output()
+        .expect("run light info --offline --json");
+    assert!(
+        output.status.success(),
+        "exit 0 expected, got {:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
+    assert_eq!(value["name"], "light-fw-element-form");
+    assert_eq!(value["version"], "0.24.0");
+    assert_eq!(value["description"], "Form elements");
+    assert_eq!(value["official"], true);
+    assert_eq!(
+        value["link"],
+        "https://crates.io/crates/light-fw-element-form"
+    );
+    assert_eq!(value["required_core"], "^0.24");
+    // Проект без ядра → ядро = версия CLI → совместимо с ^0.24.
+    assert_eq!(value["compatible"], true);
+    assert!(value["project_core"].is_string(), "project_core строка");
+    assert_eq!(
+        value["light_features"],
+        serde_json::json!(["elements-form"])
+    );
+    assert_eq!(
+        value["elements"],
+        serde_json::json!(["select", "checkbox", "radio", "option"])
+    );
+    assert!(value["attributes"].is_array(), "attributes массив");
+    assert!(value["directives"].is_array(), "directives массив");
+    assert!(value["feature_hints"].is_array(), "feature_hints массив");
+    assert!(value["size_bytes"].is_null(), "размер неизвестен офлайн");
+}
+
+/// S2.6b-1: `light info <unknown> --offline` — exit 1, диагностика
+/// (что/почему/что делать) в stderr, stdout пуст.
+#[test]
+fn info_unknown_offline_exits_one_with_diagnostic() {
+    let scratch = scratch_dir("info-offline-unknown");
+    let output = light()
+        .arg("info")
+        .arg("nope")
+        .arg("--offline")
+        .arg("--path")
+        .arg(scratch.path())
+        .output()
+        .expect("run light info --offline (unknown)");
+    assert_eq!(output.status.code(), Some(1), "ожидался exit 1");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.is_empty(), "stdout должен быть пустым: {stdout}");
+    assert!(
+        stderr.contains("отсутствует в workspace, vendor и реестре"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Why:"), "why отсутствует: {stderr}");
+    assert!(
+        stderr.contains("How to fix:"),
+        "action отсутствует: {stderr}"
+    );
+}
+
+/// S2.6b-1: `light info --help` перечисляет флаги `--json`/`--pre`/`--offline`.
+#[test]
+fn info_help_lists_flags() {
+    let output = light()
+        .arg("info")
+        .arg("--help")
+        .output()
+        .expect("run light info --help");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for needle in ["--json", "--pre", "--offline", "--path"] {
+        assert!(stdout.contains(needle), "help без `{needle}`:\n{stdout}");
+    }
+}
+
+/// S2.6b-1: `light --help` перечисляет подкоманду `info`.
+#[test]
+fn help_lists_info_command() {
+    let output = light().arg("--help").output().expect("run light --help");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("info"), "help не содержит 'info': {stdout}");
+}
