@@ -161,6 +161,26 @@ jobs:
       - name: Test feature set
         run: cargo test -p light-fw ${{ matrix.args }}
 
+  # Все шаблоны `light init` (counter/todo/calculator/default/minimal/
+  # headless/with form,validation) должны генерироваться и собираться
+  # (`cargo check` на path-зависимостях workspace). Скрипт общий для
+  # Windows/Linux/macOS, но job — ubuntu-latest (pwsh доступен из коробки).
+  init-templates:
+    name: Init templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build light
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: cargo build -p light --release
+      - name: Check all init templates
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: pwsh scripts/check-init-templates.ps1
+
   # Кросс-компиляционная матрица: ловит платформенные cfg-ветки и ошибки
   # сборки под другие triple'ы. На неродных triple'ах — только compile-check
   # (`cargo check`/`cargo clippy`), без линковки и запуска бинарников.

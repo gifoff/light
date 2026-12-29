@@ -1318,6 +1318,69 @@ fn init_rejects_invalid_name() {
         .code(1);
 }
 
+/// ТЗ 0.25.0 S2.6b-3 (C6): golden path — `light init --template counter`
+/// печатает шаги и ожидания (окно, `light dev`, `light doctor`/`light check`).
+#[test]
+fn init_counter_output_shows_golden_path() {
+    let scratch = scratch_dir("golden-counter");
+    let output = light()
+        .arg("init")
+        .arg("counter-demo")
+        .arg("--template")
+        .arg("counter")
+        .current_dir(scratch.path())
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("✓ Проект создан"), "{stdout}");
+    assert!(stdout.contains("cargo run"), "{stdout}");
+    assert!(stdout.contains("Light Counter"), "{stdout}");
+    assert!(stdout.contains("light dev"), "{stdout}");
+    assert!(stdout.contains("light doctor"), "{stdout}");
+    assert!(stdout.contains("light check"), "{stdout}");
+    assert!(stdout.contains("light add"), "{stdout}");
+}
+
+/// ТЗ 0.25.0 S2.6b-3 (C6): headless golden path — консольный вывод, без окна.
+#[test]
+fn init_headless_output_shows_console_expectation() {
+    let scratch = scratch_dir("golden-headless");
+    let output = light()
+        .arg("init")
+        .arg("headless-demo")
+        .arg("--headless")
+        .current_dir(scratch.path())
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("count = 0"), "{stdout}");
+    assert!(stdout.contains("done, final count = 2"), "{stdout}");
+    assert!(!stdout.contains("Hello, Light!"), "{stdout}");
+}
+
+/// ТЗ 0.25.0 S2.6b-3 (C6): `--minimal` golden path — примечание о `light.lock`.
+#[test]
+fn init_minimal_output_notes_no_lockfile() {
+    let scratch = scratch_dir("golden-minimal");
+    let output = light()
+        .arg("init")
+        .arg("minimal-demo")
+        .arg("--minimal")
+        .current_dir(scratch.path())
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--minimal"), "{stdout}");
+    assert!(stdout.contains("light.lock"), "{stdout}");
+    assert!(stdout.contains(".gitignore"), "{stdout}");
+}
+
 /// ТЗ 0.16.0: `light devtools tree` без запущенного приложения даёт
 /// понятную ошибку «Приложение не запущено» (порт никто не слушает).
 #[test]

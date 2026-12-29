@@ -185,5 +185,8 @@ pub fn apply(runner: &dyn CommandRunner, options: &InitOptions) -> Result<InitRe
         directory: plan.directory,
         files: plan.files.into_iter().map(|(path, _)| path).collect(),
         lockfile,
+        headless: options.headless,
+        minimal: options.minimal,
+        template: options.template,
     })
 }
