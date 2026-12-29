@@ -15,6 +15,9 @@ use crate::pack::{PackManifest, SignatureVerifier, extract_pack, inspect_pack, p
 
 static STAGING_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Staged crate: `(name, version, vendor files)`.
+type StagedCrate = (String, String, Vec<crate::pack::VendorEntry>);
+
 /// Where the store root came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoreRootSource {
@@ -311,8 +314,7 @@ impl Store {
         (match std::fs::read(&obj) {
             Ok(bytes) => sha256_hex(&bytes) == entry.pack_sha256,
             Err(_) => false,
-        })
-            && entry
+        }) && entry
             .manifest
             .crates
             .iter()
@@ -334,7 +336,10 @@ impl Store {
         }
         let sig_path = PathBuf::from(format!("{}.sig", pack_path.display()));
         let sig_text = std::fs::read_to_string(&sig_path).map_err(|e| {
-            Error::StoreMissing(format!("signature sidecar missing: {} ({e})", sig_path.display()))
+            Error::StoreMissing(format!(
+                "signature sidecar missing: {} ({e})",
+                sig_path.display()
+            ))
         })?;
         let signature = parse_signature(&sig_text)
             .map_err(|e| Error::StoreSignatureInvalid(format!("invalid signature sidecar: {e}")))?;
@@ -419,7 +424,7 @@ impl Store {
         write_fsynced(&stage_obj, archive_bytes)?;
         write_fsynced(&stage_sig, sig_text.as_bytes())?;
         // Stage crates
-        let mut by_crate: Vec<(String, String, Vec<(String, Vec<u8>)>)> = Vec::new();
+        let mut by_crate: Vec<StagedCrate> = Vec::new();
         for c in &manifest.crates {
             by_crate.push((c.name.clone(), c.version.to_string(), Vec::new()));
         }
@@ -445,7 +450,7 @@ impl Store {
                 write_fsynced(&dest_stage.join(rel), bytes)?;
             }
         }
-        sync_dir_best_effort(&staging);
+        sync_dir_best_effort(staging);
         // Move crates (reuse if existing hash matches)
         std::fs::create_dir_all(self.crates_dir())?;
         std::fs::create_dir_all(self.objects_dir())?;
@@ -527,7 +532,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut paths: Vec<PathBuf> = Vec::new();
-        for entry in std::fs::read_dir(&self.index_dir())? {
+        for entry in std::fs::read_dir(self.index_dir())? {
             let entry = entry?;
             if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "json")
             {
@@ -735,14 +740,14 @@ impl Store {
         };
         // tmp/*
         if self.tmp_dir().is_dir() {
-            for e in std::fs::read_dir(&self.tmp_dir())? {
+            for e in std::fs::read_dir(self.tmp_dir())? {
                 let e = e?;
                 handle(e.path(), "tmp", false);
             }
         }
         // objects/sha256/*
         if self.objects_dir().is_dir() {
-            for e in std::fs::read_dir(&self.objects_dir())? {
+            for e in std::fs::read_dir(self.objects_dir())? {
                 let e = e?;
                 let name = e.file_name().to_string_lossy().into_owned();
                 let stem = name.split('.').next().unwrap_or("");
@@ -757,7 +762,7 @@ impl Store {
         }
         // crates/*
         if self.crates_dir().is_dir() {
-            for e in std::fs::read_dir(&self.crates_dir())? {
+            for e in std::fs::read_dir(self.crates_dir())? {
                 let e = e?;
                 let keep =
                     referenced_crates.contains(&e.file_name().to_string_lossy().into_owned());

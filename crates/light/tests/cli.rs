@@ -5013,6 +5013,7 @@ fn pack_capabilities_include_pack() {
 
 // --- S3.3 store ---
 
+#[cfg(feature = "archive")]
 fn store_install_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf, String) {
     let dir = scratch_dir("store");
     let src = dir.path().join("demo");
@@ -5031,6 +5032,7 @@ fn store_install_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf, String) {
     (dir, src, key, out, format!("^{minor}"))
 }
 
+#[cfg(feature = "archive")]
 fn install_into_store(
     store_root: &Path,
     pack_path: &Path,
@@ -5089,6 +5091,7 @@ fn store_help_and_empty() {
         .success();
 }
 
+#[cfg(feature = "archive")]
 #[test]
 fn store_list_verify_tamper_clean() {
     let (dir, src, key, out, compat) = store_install_fixture();

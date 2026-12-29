@@ -23,6 +23,9 @@ use crate::error::Error;
 /// Current pack format version.
 pub const PACK_FORMAT: u32 = 1;
 
+/// One vendor file: `(archive path, bytes)`.
+pub type VendorEntry = (String, Vec<u8>);
+
 /// One vendored crate in a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackCrate {
@@ -510,7 +513,7 @@ fn safe_path(path: &Path) -> bool {
 
 /// Extract manifest + vendor entries from a pack archive (no signature/
 /// checksum/compat checks). Used by the local store for manifest parsing.
-pub fn extract_pack(path: &Path) -> crate::error::Result<(PackManifest, Vec<(String, Vec<u8>)>)> {
+pub fn extract_pack(path: &Path) -> crate::error::Result<(PackManifest, Vec<VendorEntry>)> {
     let archive_bytes =
         std::fs::read(path).map_err(|e| corrupt(format!("cannot read pack: {e}")))?;
     let decoded = {

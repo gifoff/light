@@ -182,7 +182,7 @@ fn verify_detects_tampering() {
     assert!(!v.ok && v.issues.iter().any(|i| i.code == "store_checksum_mismatch"));
     // missing sig
     std::fs::remove_file(&obj).unwrap();
-    std::fs::write(&obj, &std::fs::read(&pack.path).unwrap()).unwrap();
+    std::fs::write(&obj, std::fs::read(&pack.path).unwrap()).unwrap();
     std::fs::remove_file(store.sig_path(&entry.pack_sha256)).unwrap();
     let v = store.verify(Some(&pubkey())).unwrap();
     assert!(!v.ok && v.issues.iter().any(|i| i.code == "store_missing"));
