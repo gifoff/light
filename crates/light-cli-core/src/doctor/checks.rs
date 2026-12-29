@@ -343,6 +343,25 @@ fn check_project(
 
     check_dependency_metadata(project_root, &installed, issues);
 
+    if project_root.join("AGENTS.md").is_file()
+        && let Ok(status) = crate::init::agents_md_status(project_root)
+        && status != crate::init::AgentsMdStatus::UpToDate
+    {
+        let reason = match status {
+            crate::init::AgentsMdStatus::OutdatedTemplate => "шаблоны изменились",
+            crate::init::AgentsMdStatus::MissingMarker => "нет маркера версии",
+            crate::init::AgentsMdStatus::InvalidMarker => "маркер повреждён",
+            crate::init::AgentsMdStatus::UpToDate | crate::init::AgentsMdStatus::MissingFile => "",
+        };
+        if !reason.is_empty() {
+            issues.push(issue_action(
+                Severity::Warning,
+                format!("AGENTS.md устарел ({reason})"),
+                "light init --update-agents".to_string(),
+            ));
+        }
+    }
+
     let lock_path = project_root.join(crate::lockfile::LOCKFILE_NAME);
     let lockfile_present = lock_path.is_file();
     let lockfile_actual = if lockfile_present && cargo_toml {
