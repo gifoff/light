@@ -1,18 +1,24 @@
 use super::*;
+#[cfg(feature = "signature")]
 use crate::pack::signature::pubkey_from_seed;
+#[cfg(feature = "signature")]
 use crate::pack::{build_pack, parse_signature};
 use std::path::PathBuf;
 
+#[cfg(feature = "signature")]
 fn seed() -> Vec<u8> {
     (0u8..32).collect()
 }
+#[cfg(feature = "signature")]
 fn pubkey() -> [u8; 32] {
     pubkey_from_seed(&seed()).unwrap()
 }
+#[cfg(feature = "signature")]
 fn compat() -> semver::VersionReq {
     let v = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     semver::VersionReq::parse(&format!("^{}.{}", v.major, v.minor)).unwrap()
 }
+#[cfg(feature = "signature")]
 fn make_crate(root: &Path, name: &str, version: &str) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -24,6 +30,7 @@ fn make_crate(root: &Path, name: &str, version: &str) -> PathBuf {
     std::fs::write(dir.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
     dir
 }
+#[cfg(feature = "signature")]
 fn build_fixture(root: &Path) -> crate::pack::PackBuildResult {
     let src = make_crate(root, "demo", "0.1.0");
     build_pack(

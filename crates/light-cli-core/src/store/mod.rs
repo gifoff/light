@@ -323,8 +323,7 @@ impl Store {
 
     /// Install a signed pack atomically.
     pub fn install_pack(&self, pack_path: &Path, pubkey: &[u8]) -> Result<StoreInstallReport> {
-        #[cfg(not(feature = "signature"))]
-        {
+        if cfg!(not(feature = "signature")) {
             return Err(Error::StoreSignatureInvalid(
                 "signature feature not enabled".to_owned(),
             ));
