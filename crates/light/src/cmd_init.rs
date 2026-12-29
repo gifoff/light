@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use light_fw_cli_core::init::{InitComponent, InitOptions, InitTemplate, apply};
+use light_fw_cli_core::init::{InitComponent, InitOptions, InitTemplate, apply, update_agents};
 use light_fw_cli_core::process::SystemRunner;
 
 fn parse_component(value: &str) -> Result<InitComponent, String> {
@@ -15,7 +15,8 @@ fn parse_template(value: &str) -> Result<InitTemplate, String> {
 #[derive(clap::Args)]
 pub struct InitArgs {
     /// Имя нового проекта (оно же имя крейта).
-    pub name: String,
+    #[arg(required_unless_present = "update_agents")]
+    pub name: Option<String>,
 
     /// Каталог проекта (по умолчанию — `./<имя>`).
     #[arg(long, value_name = "PATH")]
@@ -42,25 +43,60 @@ pub struct InitArgs {
     /// не создаются `templates/` и `light.config.json`.
     #[arg(long, default_value_t = false)]
     pub headless: bool,
+
+    /// Обновить `AGENTS.md` в существующем проекте по текущим шаблонам CLI;
+    /// проект определяется `--path`, иначе позиционным `ИМЯ` как каталог,
+    /// иначе текущий каталог.
+    #[arg(long)]
+    pub update_agents: bool,
 }
 
 /// Создаёт скелет нового проекта Light.
 pub fn run(args: InitArgs) -> anyhow::Result<i32> {
-    if args.headless && args.template.is_some() {
-        eprintln!("light init: --headless и --template несовместимы (headless-проект без GUI)");
-        return Ok(1);
+    if args.update_agents {
+        if args.template.is_some() || !args.with.is_empty() || args.minimal || args.headless {
+            eprintln!(
+                "light init: --update-agents несовместим с --template, --with, --minimal и --headless"
+            );
+            return Ok(1);
+        }
+        let root = match args.path {
+            Some(path) => path,
+            None => match args.name {
+                Some(name) => PathBuf::from(name),
+                None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            },
+        };
+        match update_agents(&root) {
+            Ok(report) => {
+                if report.updated {
+                    println!("AGENTS.md обновлён: {}", report.path.display());
+                } else {
+                    println!("AGENTS.md актуален: {}", report.path.display());
+                }
+                Ok(0)
+            }
+            Err(error) => {
+                eprintln!("light init: {error}");
+                Ok(1)
+            }
+        }
+    } else {
+        let name = args.name.clone().unwrap_or_default();
+        if args.headless && args.template.is_some() {
+            eprintln!("light init: --headless и --template несовместимы (headless-проект без GUI)");
+            return Ok(1);
+        }
+        let options = InitOptions {
+            name,
+            path: args.path,
+            minimal: args.minimal,
+            components: args.with,
+            template: args.template,
+            headless: args.headless,
+        };
+        let report = apply(&SystemRunner, &options)?;
+        print!("{}", report.to_text());
+        Ok(0)
     }
-
-    let options = InitOptions {
-        name: args.name,
-        path: args.path,
-        minimal: args.minimal,
-        components: args.with,
-        template: args.template,
-        headless: args.headless,
-    };
-
-    let report = apply(&SystemRunner, &options)?;
-    print!("{}", report.to_text());
-    Ok(0)
 }

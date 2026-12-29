@@ -391,6 +391,70 @@ mod tests {
     }
 
     #[test]
+    fn outdated_agents_md_is_warning_with_action() {
+        let dir = temp_dir("agents-outdated");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        fs::write(dir.join("AGENTS.md"), "# AGENTS.md\n").expect("write stale AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            report.issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("AGENTS.md устарел")
+                    && i.action.as_deref() == Some("light init --update-agents")
+            }),
+            "{:?}",
+            report.issues
+        );
+        assert!(!report.has_errors());
+        // JSON includes the issue action.
+        let value = report.to_json();
+        assert!(
+            value["issues"]
+                .as_array()
+                .map(|arr| arr
+                    .iter()
+                    .any(|i| i["action"] == "light init --update-agents"))
+                .unwrap_or(false),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn fresh_and_absent_agents_md_have_no_agents_warning() {
+        let dir = temp_dir("agents-fresh");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        let fresh = crate::init::render_agents_md("p", env!("CARGO_PKG_VERSION"), &[], false);
+        fs::write(dir.join("AGENTS.md"), fresh).expect("write fresh AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("AGENTS.md устарел")),
+            "{:?}",
+            report.issues
+        );
+        fs::remove_file(dir.join("AGENTS.md")).expect("remove AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor absent");
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("AGENTS.md устарел")),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
     fn json_serializes_and_round_trips() {
         let dir = temp_dir("json");
         write_project(
