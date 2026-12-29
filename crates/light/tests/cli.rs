@@ -399,6 +399,24 @@ fn doctor_json_has_sections() {
 }
 
 #[test]
+fn doctor_json_has_registry_and_issue_actions() {
+    let output = light()
+        .arg("doctor")
+        .arg("--offline")
+        .arg("--format")
+        .arg("json")
+        .arg(fixture("complete-project"))
+        .output()
+        .expect("run light");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid json");
+    assert!(json["registry"].is_object(), "{json}");
+    assert_eq!(json["registry"]["offline"], true);
+    assert!(json["registry"]["builtin_ok"].is_boolean());
+    // issues serialise with optional action field (additive).
+    assert!(json["issues"].is_array());
+}
+
+#[test]
 fn doctor_fails_without_manifest() {
     let dir = std::env::temp_dir().join("light-fw-cli-doctor-missing");
     let _ = std::fs::remove_dir_all(&dir);

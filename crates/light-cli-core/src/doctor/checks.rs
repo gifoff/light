@@ -8,8 +8,17 @@ use crate::registry::ComponentRegistry;
 
 use super::probe::{EnvironmentProbe, MIN_RUST_VERSION};
 use super::types::{
-    ComponentStatus, DoctorIssue, DoctorReport, EnvironmentSection, ProjectSection, Severity,
+    ComponentStatus, DoctorIssue, DoctorReport, EnvironmentSection, ProjectSection, RegistryInfo,
+    Severity,
 };
+
+fn issue(severity: Severity, message: String) -> DoctorIssue {
+    DoctorIssue::new(severity, message)
+}
+
+fn issue_action(severity: Severity, message: String, action: String) -> DoctorIssue {
+    DoctorIssue::with_action(severity, message, action)
+}
 
 pub(crate) fn push_check(out: &mut String, version: Option<&str>, program: &str, required: bool) {
     match version {
@@ -27,11 +36,13 @@ pub fn doctor(
     let mut issues = Vec::new();
 
     let environment = check_environment(probe, &mut issues);
+    let registry = check_registry(project_root, probe, &mut issues);
     let (project, components) = check_project(project_root, &mut issues)?;
 
     Ok(DoctorReport {
         environment,
         project,
+        registry,
         components,
         issues,
     })
@@ -51,37 +62,31 @@ fn check_environment(
             let min =
                 semver::Version::new(MIN_RUST_VERSION.0, MIN_RUST_VERSION.1, MIN_RUST_VERSION.2);
             if *v < min {
-                issues.push(DoctorIssue {
-                    severity: Severity::Error,
-                    message: format!(
+                issues.push(issue(
+                    Severity::Error,
+                    format!(
                         "rustc {v} старше требуемой {}.{}.{}",
                         MIN_RUST_VERSION.0, MIN_RUST_VERSION.1, MIN_RUST_VERSION.2
                     ),
-                });
+                ));
             }
         }
-        None => issues.push(DoctorIssue {
-            severity: Severity::Error,
-            message: "rustc не найден в PATH".to_string(),
-        }),
+        None => issues.push(issue(Severity::Error, "rustc не найден в PATH".to_string())),
     }
     if cargo.is_none() {
-        issues.push(DoctorIssue {
-            severity: Severity::Error,
-            message: "cargo не найден в PATH".to_string(),
-        });
+        issues.push(issue(Severity::Error, "cargo не найден в PATH".to_string()));
     }
     if rustup.is_none() {
-        issues.push(DoctorIssue {
-            severity: Severity::Warning,
-            message: "rustup не обнаружен (не обязательно)".to_string(),
-        });
+        issues.push(issue(
+            Severity::Warning,
+            "rustup не обнаружен (не обязательно)".to_string(),
+        ));
     }
-    if !network {
-        issues.push(DoctorIssue {
-            severity: Severity::Warning,
-            message: "сеть crates.io недоступна — доступен только vendor/workspace".to_string(),
-        });
+    if !network && !probe.is_offline() {
+        issues.push(issue(
+            Severity::Warning,
+            "сеть crates.io недоступна — доступен только vendor/workspace".to_string(),
+        ));
     }
 
     EnvironmentSection {
@@ -93,6 +98,133 @@ fn check_environment(
     }
 }
 
+fn check_registry(
+    project_root: &Path,
+    probe: &dyn EnvironmentProbe,
+    issues: &mut Vec<DoctorIssue>,
+) -> RegistryInfo {
+    let offline = probe.is_offline();
+    let config_path = project_root.join("light.config.json");
+    let (config, warning) = crate::registry_config::RegistryConfig::load(project_root);
+    let valid = !(config_path.is_file() && warning.is_some());
+    if config_path.is_file()
+        && let Some(w) = &warning
+    {
+        issues.push(issue_action(
+            Severity::Warning,
+            format!("light.config.json некорректен: {w}"),
+            "исправьте light.config.json или удалите его (используется реестр по умолчанию)"
+                .to_string(),
+        ));
+    }
+    let url_ok = config.url.starts_with("http://") || config.url.starts_with("https://");
+    if !url_ok {
+        issues.push(issue_action(
+            Severity::Error,
+            format!("URL реестра некорректен: {}", config.url),
+            "установите валидный URL (http:// или https://) в секции registry light.config.json"
+                .to_string(),
+        ));
+    }
+    let builtin = ComponentRegistry::builtin();
+    let builtin_ok = !builtin.all().is_empty()
+        && builtin
+            .all()
+            .iter()
+            .all(|info| !info.name.is_empty() && !info.core_requirement.to_string().is_empty());
+    if !builtin_ok {
+        issues.push(issue(
+            Severity::Error,
+            "встроенный реестр компонентов пуст или повреждён".to_string(),
+        ));
+    }
+    if !offline && !probe.network_reachable() {
+        issues.push(issue_action(
+            Severity::Warning,
+            format!("реестр {} недоступен (сеть)", config.url),
+            "проверьте сеть или запустите `light doctor --offline`".to_string(),
+        ));
+    }
+    RegistryInfo {
+        url: config.url,
+        valid,
+        builtin_ok,
+        offline,
+    }
+}
+
+/// `requires`/`conflicts` установленных компонентов из локальных манифестов
+/// (vendor/ workspace) — метаданные, когда они доступны офлайн.
+fn check_dependency_metadata(
+    project_root: &Path,
+    installed: &[crate::manifest::Dependency],
+    issues: &mut Vec<DoctorIssue>,
+) {
+    let installed_names: Vec<&str> = installed.iter().map(|d| d.name.as_str()).collect();
+    let candidates = local_manifest_paths(project_root, &installed_names);
+    for (name, path) in candidates {
+        let Ok(text) = read_cargo_toml(&path) else {
+            continue;
+        };
+        let Ok(Some(manifest)) = crate::manifest::parse_manifest_from_text(&text) else {
+            continue;
+        };
+        for requirement in &manifest.requires.components {
+            let parts: Vec<&str> = requirement.split_whitespace().collect();
+            let Some(dep_name) = parts.first() else {
+                continue;
+            };
+            if matches!(*dep_name, "light" | "light-fw" | "light-fw-core")
+                || installed_names.contains(dep_name)
+            {
+                continue;
+            }
+            issues.push(issue_action(
+                Severity::Error,
+                format!("{name} требует {requirement}, но {dep_name} не установлен"),
+                format!("light add {dep_name}"),
+            ));
+            let _ = parts;
+        }
+        for conflict in &manifest.conflicts {
+            if installed_names.contains(&conflict.as_str()) {
+                issues.push(issue_action(
+                    Severity::Error,
+                    format!("{name} конфликтует с установленным {conflict}"),
+                    format!("light remove {conflict}"),
+                ));
+            }
+        }
+    }
+}
+
+/// Локальные Cargo.toml установленных компонентов: vendor/<name> и
+/// workspace crates/<name> (или путь из workspace.dependencies).
+fn local_manifest_paths(project_root: &Path, names: &[&str]) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for name in names {
+        let vendor = project_root.join("vendor").join(name).join("Cargo.toml");
+        if vendor.is_file() {
+            out.push((name.to_string(), vendor));
+            continue;
+        }
+        if let Some(root) = crate::manifest::find_workspace_root(project_root)
+            && let Ok(deps) = crate::manifest::read_workspace_dependencies(&root)
+        {
+            let dir = deps
+                .iter()
+                .find(|d| d.name == *name)
+                .and_then(|d| d.path.clone())
+                .unwrap_or_else(|| root.join("crates").join(name));
+            let manifest = dir.join("Cargo.toml");
+            if manifest.is_file() {
+                out.push((name.to_string(), manifest));
+            }
+        }
+    }
+    out
+}
+
 fn check_project(
     project_root: &Path,
     issues: &mut Vec<DoctorIssue>,
@@ -101,18 +233,18 @@ fn check_project(
     let cargo_toml = cargo_path.is_file();
     let mut package_section = false;
     if !cargo_toml {
-        issues.push(DoctorIssue {
-            severity: Severity::Error,
-            message: "Cargo.toml не найден в указанном каталоге".to_string(),
-        });
+        issues.push(issue(
+            Severity::Error,
+            "Cargo.toml не найден в указанном каталоге".to_string(),
+        ));
     } else {
         let text = read_cargo_toml(&cargo_path)?;
         package_section = has_package_section(&text)?;
         if !package_section {
-            issues.push(DoctorIssue {
-                severity: Severity::Warning,
-                message: "в Cargo.toml нет секции [package]".to_string(),
-            });
+            issues.push(issue(
+                Severity::Warning,
+                "в Cargo.toml нет секции [package]".to_string(),
+            ));
         }
     }
 
@@ -126,10 +258,10 @@ fn check_project(
         )
     };
     if templates_found == 0 {
-        issues.push(DoctorIssue {
-            severity: Severity::Warning,
-            message: "не найдено ни одного *.html-шаблона (templates/)".to_string(),
-        });
+        issues.push(issue(
+            Severity::Warning,
+            "не найдено ни одного *.html-шаблона (templates/)".to_string(),
+        ));
     }
 
     let core_version = if cargo_toml {
@@ -138,10 +270,10 @@ fn check_project(
         None
     };
     if core_version.is_none() && cargo_toml {
-        issues.push(DoctorIssue {
-            severity: Severity::Warning,
-            message: "не удалось определить версию light-fw-core".to_string(),
-        });
+        issues.push(issue(
+            Severity::Warning,
+            "не удалось определить версию light-fw-core".to_string(),
+        ));
     }
 
     let registry = ComponentRegistry::builtin();
@@ -169,9 +301,9 @@ fn check_project(
             let reason = info
                 .map(|i| i.core_requirement.to_string())
                 .unwrap_or_default();
-            issues.push(DoctorIssue {
-                severity: Severity::Error,
-                message: format!(
+            issues.push(issue_action(
+                Severity::Error,
+                format!(
                     "{} несовместим с light-fw-core {} (требуется {})",
                     dep.name,
                     core_version
@@ -180,7 +312,27 @@ fn check_project(
                         .unwrap_or_default(),
                     reason
                 ),
-            });
+                format!("light add {} (совместимая версия)", dep.name),
+            ));
+        }
+        if let Some(info) = info
+            && !info.light_features.is_empty()
+            && let Some(missing) =
+                crate::compatibility::missing_required_features(project_root, &info.light_features)
+        {
+            issues.push(issue_action(
+                Severity::Error,
+                format!(
+                    "{} требует фичи light-fw: {} (default-features = false)",
+                    dep.name,
+                    missing.join(", ")
+                ),
+                format!(
+                    "включите фичи {} в зависимость light-fw или выполните `light add {}`",
+                    missing.join(", "),
+                    dep.name
+                ),
+            ));
         }
         components.push(ComponentStatus {
             name: dep.name.clone(),
@@ -189,6 +341,8 @@ fn check_project(
         });
     }
 
+    check_dependency_metadata(project_root, &installed, issues);
+
     let lock_path = project_root.join(crate::lockfile::LOCKFILE_NAME);
     let lockfile_present = lock_path.is_file();
     let lockfile_actual = if lockfile_present && cargo_toml {
@@ -196,6 +350,32 @@ fn check_project(
     } else {
         false
     };
+    let modern = installed
+        .iter()
+        .any(|d| d.name == "light-fw" || d.name == "light-fw-core")
+        || crate::manifest::collect_dependency_details(
+            &read_cargo_toml(&cargo_path).unwrap_or_default(),
+            project_root,
+        )
+        .map(|deps| {
+            deps.iter()
+                .any(|d| d.name == "light-fw" || d.name == "light-fw-core")
+        })
+        .unwrap_or(false);
+    if cargo_toml && modern && !lockfile_present {
+        issues.push(issue_action(
+            Severity::Warning,
+            "light.lock отсутствует для современного проекта".to_string(),
+            "light lock".to_string(),
+        ));
+    }
+    if lockfile_present && cargo_toml && !lockfile_actual {
+        issues.push(issue_action(
+            Severity::Warning,
+            "light.lock устарел (не соответствует Cargo.toml)".to_string(),
+            "light lock".to_string(),
+        ));
+    }
 
     let project = ProjectSection {
         cargo_toml,
