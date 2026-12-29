@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use dialoguer::Select;
+use light_fw_cli_core::compatibility::{core_matches, project_core_or_cli};
 use light_fw_cli_core::fetch::{RegistryClient, RemoteRegistry};
+use light_fw_cli_core::registry::ComponentRegistry;
 use light_fw_cli_core::search::{
     FeatureHint, feature_hints_for, filter_by_prefix, is_already_installed, rank,
     render_feature_hints, truncate_description,
@@ -59,6 +61,43 @@ struct JsonResult {
     /// Фиче-подсказки из встроенного реестра (пустой массив для
     /// неизвестных крейтов). Аддитивно — существующие поля не меняются.
     feature_hints: Vec<FeatureHint>,
+    /// Совместим ли с ядром проекта (`None` — неизвестно). Аддитивно.
+    compatible: Option<bool>,
+    /// Требование к ядру из встроенного реестра (`None` — неизвестно). Аддитивно.
+    required_core: Option<String>,
+    /// Фичи мета-крейта `light-fw` (пусто для неизвестных крейтов). Аддитивно.
+    light_features: Vec<String>,
+    /// Элементы, которые предоставляет компонент (пусто для неизвестных). Аддитивно.
+    elements: Vec<String>,
+    /// Атрибуты, которые предоставляет компонент (пусто для неизвестных). Аддитивно.
+    attributes: Vec<String>,
+    /// Директивы, которые предоставляет компонент (пусто для неизвестных). Аддитивно.
+    directives: Vec<String>,
+    /// Размер `.crate`-архива в байтах (`None` — неизвестно). Аддитивно.
+    size_bytes: Option<u64>,
+}
+
+/// Результат расширенного поиска с метаданными: базовый [`SearchResult`]
+/// плюс обогащение из встроенного реестра (совместимость, ядро, фичи, теги)
+/// и удалённого реестра (размер архива). ТЗ 0.25.0 S2.6b-1.
+#[derive(Debug, Clone)]
+struct SearchResultEnriched {
+    /// Базовый результат поиска.
+    pub result: SearchResult,
+    /// Совместим ли с ядром проекта (`None` — неизвестно).
+    pub compatible: Option<bool>,
+    /// Требование к ядру из встроенного реестра.
+    pub required_core: Option<String>,
+    /// Фичи мета-крейта `light-fw`.
+    pub light_features: Vec<String>,
+    /// Элементы, которые предоставляет компонент.
+    pub elements: Vec<String>,
+    /// Атрибуты, которые предоставляет компонент.
+    pub attributes: Vec<String>,
+    /// Директивы, которые предоставляет компонент.
+    pub directives: Vec<String>,
+    /// Размер `.crate`-архива в байтах.
+    pub size_bytes: Option<u64>,
 }
 
 /// Ищет компоненты Light в настраиваемом реестре.
@@ -79,6 +118,8 @@ pub fn run(args: SearchArgs) -> anyhow::Result<i32> {
     };
 
     let results = execute_search(&client, &options, &args.path)?;
+    // С2.6b-1: обогащение результатов метаданными (реестр + remote).
+    let results = enrich_results(&client, &options, &args.path, &results);
 
     if args.json {
         return print_json(&results, &options.query, &config.url, options.include_pre);
@@ -90,7 +131,7 @@ pub fn run(args: SearchArgs) -> anyhow::Result<i32> {
     }
 
     if args.yes {
-        return auto_select_official(&client, &results, &args.path);
+        return auto_select_official(&client, &results, &args.path, &options.query);
     }
 
     interactive_loop(&client, &results, &args.path)
@@ -134,9 +175,56 @@ fn execute_search(
     Ok(rank(&results, &options.query))
 }
 
+/// S2.6b-1: обогащает результаты поиска метаданными из встроенного
+/// реестра (совместимость с ядром проекта, `core`-требование, фичи, теги)
+/// и удалённого реестра (размер `.crate`-архива для выбранной версии).
+/// Сетевые ошибки — `None`/пусто, как и для неизвестных крейтов.
+fn enrich_results(
+    client: &RegistryClient,
+    options: &SearchOptions,
+    project_root: &std::path::Path,
+    results: &[SearchResult],
+) -> Vec<SearchResultEnriched> {
+    let registry = ComponentRegistry::builtin();
+    let project_core = project_core_or_cli(project_root);
+
+    results
+        .iter()
+        .map(|r| {
+            let info = registry.by_name(&r.name);
+            let compatible = match (info, project_core.as_ref()) {
+                (Some(i), Some(core)) => Some(core_matches(&i.core_requirement, core)),
+                _ => None,
+            };
+            let size_bytes = client
+                .versions(&r.name, options.include_pre)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|v| v.version.to_string() == r.version)
+                .and_then(|v| v.crate_size);
+            SearchResultEnriched {
+                result: r.clone(),
+                compatible,
+                required_core: info.map(|i| i.core_requirement.to_string()),
+                light_features: info.map(|i| i.light_features.clone()).unwrap_or_default(),
+                elements: info
+                    .map(|i| i.provides.elements.clone())
+                    .unwrap_or_default(),
+                attributes: info
+                    .map(|i| i.provides.attributes.clone())
+                    .unwrap_or_default(),
+                directives: info
+                    .map(|i| i.provides.directives.clone())
+                    .unwrap_or_default(),
+                size_bytes,
+            }
+        })
+        .collect()
+}
+
 /// Печатает JSON-вывод.
 fn print_json(
-    results: &[SearchResult],
+    results: &[SearchResultEnriched],
     query: &str,
     registry_url: &str,
     include_pre: bool,
@@ -148,14 +236,21 @@ fn print_json(
         results: results
             .iter()
             .map(|r| JsonResult {
-                name: r.name.clone(),
-                version: r.version.clone(),
-                description: r.description.clone(),
-                official: r.official,
-                downloads: r.downloads,
-                link: r.link.clone(),
-                already_installed: r.already_installed,
-                feature_hints: feature_hints_for(&r.name),
+                name: r.result.name.clone(),
+                version: r.result.version.clone(),
+                description: r.result.description.clone(),
+                official: r.result.official,
+                downloads: r.result.downloads,
+                link: r.result.link.clone(),
+                already_installed: r.result.already_installed,
+                feature_hints: feature_hints_for(&r.result.name),
+                compatible: r.compatible,
+                required_core: r.required_core.clone(),
+                light_features: r.light_features.clone(),
+                elements: r.elements.clone(),
+                attributes: r.attributes.clone(),
+                directives: r.directives.clone(),
+                size_bytes: r.size_bytes,
             })
             .collect(),
     };
@@ -165,26 +260,53 @@ fn print_json(
 }
 
 /// Ненормативный режим: автоматически выбирает первый официальный компонент.
+///
+/// S2.6b-1: учитываются только совместимые кандидаты — несовместимые
+/// пропускаются полностью (без скачивания). Если совместимых кандидатов
+/// нет вовсе — диагностика (exit 1), скачивание не начинается.
 fn auto_select_official(
-    client: &RegistryClient,
-    results: &[SearchResult],
+    client: &dyn RemoteRegistry,
+    results: &[SearchResultEnriched],
     project_root: &std::path::Path,
+    query: &str,
 ) -> anyhow::Result<i32> {
     use crate::cmd_search::cmd_search_internal::validate_and_report;
 
-    let first_official = results.iter().find(|r| r.official);
+    // Только совместимые кандидаты: `compatible == Some(false)` пропущено.
+    let compatible: Vec<&SearchResultEnriched> = results
+        .iter()
+        .filter(|r| r.compatible != Some(false))
+        .collect();
+
+    if compatible.is_empty() {
+        // Совместимых кандидатов нет вовсе — диагностика, скачивание не начинаем.
+        return Err(
+            light_fw_cli_core::error::Error::NoCompatibleComponent(query.to_string()).into(),
+        );
+    }
+
+    let first_official = compatible.iter().find(|r| r.result.official);
     match first_official {
         Some(r) => {
-            println!("✓ Выбран {name} (официальный)", name = r.name);
-            println!("  Версия: {}", r.version);
-            println!("  Описание: {}", r.description);
+            let result = &r.result;
+            println!("✓ Выбран {name} (официальный)", name = result.name);
+            println!("  Версия: {}", result.version);
+            println!("  Описание: {}", result.description);
+            if let Some(core) = &r.required_core {
+                match r.compatible {
+                    Some(true) => println!("  Ядро: {core} (совместимо)"),
+                    None => println!("  Ядро: {core} (совместимость неизвестна)"),
+                    // Some(false) здесь недостижимо: отфильтровано выше.
+                    Some(false) => {}
+                }
+            }
             // Фиче-подсказки из встроенного реестра (если есть).
-            let hints = feature_hints_for(&r.name);
+            let hints = feature_hints_for(&result.name);
             if !hints.is_empty() {
                 println!("  features: {}", render_feature_hints(&hints));
             }
 
-            match validate_and_report(client, r, project_root) {
+            match validate_and_report(client, result, project_root) {
                 Ok(meta) => {
                     println!(
                         "✅ {} v{} прошёл валидацию. Готов к установке (Этап 2).",
@@ -193,13 +315,13 @@ fn auto_select_official(
                     Ok(0)
                 }
                 Err(ChoiceResult::Fatal(msg)) => {
-                    eprintln!("❌ {} отклонён: {msg}", r.name);
+                    eprintln!("❌ {} отклонён: {msg}", result.name);
                     Ok(1)
                 }
                 Err(ChoiceResult::Declined | ChoiceResult::WarningAcknowledged) => {
                     eprintln!(
                         "❌ {}: требуется интерактивное подтверждение. Запустите без --yes.",
-                        r.name
+                        result.name
                     );
                     Ok(1)
                 }
@@ -215,7 +337,7 @@ fn auto_select_official(
 /// Интерактивный цикл выбора компонентов.
 fn interactive_loop(
     client: &RegistryClient,
-    initial_results: &[SearchResult],
+    initial_results: &[SearchResultEnriched],
     project_root: &std::path::Path,
 ) -> anyhow::Result<i32> {
     use crate::cmd_search::cmd_search_internal::validate_and_report;
@@ -223,34 +345,64 @@ fn interactive_loop(
     // Список ошибок по индексам (для повторного выбора ⛔).
     let mut error_cache: std::collections::HashMap<usize, String> =
         std::collections::HashMap::new();
-    let current: Vec<SearchResult> = initial_results.to_vec();
+    let current: Vec<SearchResultEnriched> = initial_results.to_vec();
 
     loop {
         // Строим строки для Select.
         let mut lines: Vec<String> = Vec::with_capacity(current.len());
         for (idx, r) in current.iter().enumerate() {
-            let badge = if r.official { "✅" } else { "⬜" };
+            let result = &r.result;
+            let badge = if result.official { "✅" } else { "⬜" };
             let err_mark = if error_cache.contains_key(&idx) {
                 " ⛔"
             } else {
                 ""
             };
-            let installed_mark = if r.already_installed {
+            let installed_mark = if result.already_installed {
                 " (уже установлен)"
             } else {
                 ""
             };
             let features_mark = {
-                let hints = feature_hints_for(&r.name);
+                let hints = feature_hints_for(&result.name);
                 if hints.is_empty() {
                     String::new()
                 } else {
                     format!(" [{}]", render_feature_hints(&hints))
                 }
             };
+            // S2.6b-1: краткие подсказки совместимости, размера и тегов.
+            let compat_mark = match r.compatible {
+                Some(false) => format!(
+                    " ⚠️ несовместимо (ядро {})",
+                    r.required_core.as_deref().unwrap_or("?")
+                ),
+                _ => String::new(),
+            };
+            let size_mark = r
+                .size_bytes
+                .map(|s| format!(" ({} б)", human_size(s)))
+                .unwrap_or_default();
+            let tags_mark = {
+                let mut parts = Vec::new();
+                if !r.elements.is_empty() {
+                    parts.push(format!("элементы: {}", r.elements.join(", ")));
+                }
+                if !r.attributes.is_empty() {
+                    parts.push(format!("атрибуты: {}", r.attributes.join(", ")));
+                }
+                if !r.directives.is_empty() {
+                    parts.push(format!("директивы: {}", r.directives.join(", ")));
+                }
+                if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", parts.join("; "))
+                }
+            };
             lines.push(format!(
-                "{badge} {} v{}{err_mark}{installed_mark}{features_mark}",
-                r.name, r.version
+                "{badge} {} v{}{err_mark}{installed_mark}{features_mark}{compat_mark}{size_mark}{tags_mark}",
+                result.name, result.version
             ));
         }
 
@@ -282,14 +434,17 @@ fn interactive_loop(
 
         // Если был кэшированный error для этого индекса — показываем сразу.
         if let Some(err_msg) = error_cache.get(&selection) {
-            eprintln!("⛔ Ошибка при выборе {name}:", name = chosen.name);
+            eprintln!("⛔ Ошибка при выборе {name}:", name = chosen.result.name);
             eprintln!("   {err_msg}");
             continue;
         }
 
-        println!("Загрузка {} v{}…", chosen.name, chosen.version);
+        println!(
+            "Загрузка {} v{}…",
+            chosen.result.name, chosen.result.version
+        );
 
-        match validate_and_report(client, &chosen, project_root) {
+        match validate_and_report(client, &chosen.result, project_root) {
             Ok(meta) => {
                 println!(
                     "✓ Валидация пройдена: {} v{}",
@@ -308,7 +463,7 @@ fn interactive_loop(
                     println!("  requires: {}", meta.requires_components.join(", "));
                 }
                 // Фиче-подсказки из встроенного реестра (если есть).
-                let hints = feature_hints_for(&chosen.name);
+                let hints = feature_hints_for(&chosen.result.name);
                 if !hints.is_empty() {
                     println!("  features: {}", render_feature_hints(&hints));
                 }
@@ -331,6 +486,17 @@ fn interactive_loop(
                 continue;
             }
         }
+    }
+}
+
+/// Человеческое чтение размера в байтах (для текстовых подсказок).
+fn human_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} б")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} КБ", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -457,6 +623,13 @@ mod tests {
             link: "https://crates.io/crates/light-fw-ui".to_string(),
             already_installed: false,
             feature_hints: feature_hints_for("light-fw-ui"),
+            compatible: Some(true),
+            required_core: Some("^0.24".to_string()),
+            light_features: vec!["widget-list".to_string()],
+            elements: vec!["list".to_string()],
+            attributes: Vec::new(),
+            directives: Vec::new(),
+            size_bytes: None,
         }];
         let json_out = JsonOutput {
             query: "ui".to_string(),
@@ -490,6 +663,13 @@ mod tests {
                 link: "https://crates.io/crates/light-fw-unknown".to_string(),
                 already_installed: false,
                 feature_hints: Vec::new(),
+                compatible: None,
+                required_core: None,
+                light_features: Vec::new(),
+                elements: Vec::new(),
+                attributes: Vec::new(),
+                directives: Vec::new(),
+                size_bytes: None,
             }],
             ..json_out
         };
@@ -583,6 +763,172 @@ mod tests {
             downloads.load(Ordering::SeqCst),
             0,
             "скачивание .crate не должно начинаться при несовместимости"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S2.6b-1: `search --yes` учитывает только совместимые кандидаты.
+    /// Если совместимых кандидатов нет вовсе — диагностика (что/почему/что
+    /// делать) и скачивание не начинается (счётчик — 0).
+    #[test]
+    fn yes_no_compatible_candidates_is_diagnostic_without_download() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingRemote {
+            downloads: Arc<AtomicUsize>,
+        }
+        impl RemoteRegistry for CountingRemote {
+            fn download_crate(
+                &self,
+                _name: &str,
+                _version: &str,
+            ) -> light_fw_cli_core::Result<Vec<u8>> {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                Err(light_fw_cli_core::error::Error::Offline(
+                    "mock: download".to_string(),
+                ))
+            }
+        }
+
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let client = CountingRemote {
+            downloads: Arc::clone(&downloads),
+        };
+
+        let results = vec![SearchResultEnriched {
+            result: SearchResult {
+                name: "light-fw-element-form".to_string(),
+                version: "0.24.0".to_string(),
+                description: String::new(),
+                official: true,
+                downloads: 0,
+                link: String::new(),
+                already_installed: false,
+            },
+            compatible: Some(false),
+            required_core: Some("^0.24".to_string()),
+            light_features: Vec::new(),
+            elements: Vec::new(),
+            attributes: Vec::new(),
+            directives: Vec::new(),
+            size_bytes: None,
+        }];
+
+        let err = auto_select_official(&client, &results, std::path::Path::new("."), "form")
+            .expect_err("совместимых кандидатов нет — ожидаю ошибку");
+        let err = err
+            .downcast_ref::<light_fw_cli_core::error::Error>()
+            .expect("ошибка должна быть Error из ядра");
+        assert_eq!(err.code(), "no_compatible_component");
+        let diag = err.diagnostic();
+        assert!(!diag.what.is_empty(), "what: {}", diag.what);
+        assert!(!diag.why.is_empty(), "why: {}", diag.why);
+        assert!(!diag.action.is_empty(), "action: {}", diag.action);
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            0,
+            "скачивание не должно начинаться при отсутствии совместимых кандидатов"
+        );
+    }
+
+    /// S2.6b-1: `search --yes` пропускает несовместимого официального
+    /// компонента и выбирает первый совместимый официальный; скачивание
+    /// начинается только для выбранного.
+    #[test]
+    fn yes_skips_incompatible_in_favor_of_compatible() {
+        use std::sync::Arc;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingRemote {
+            downloads: Arc<AtomicUsize>,
+            names: Arc<Mutex<Vec<String>>>,
+        }
+        impl RemoteRegistry for CountingRemote {
+            fn download_crate(
+                &self,
+                name: &str,
+                _version: &str,
+            ) -> light_fw_cli_core::Result<Vec<u8>> {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                self.names.lock().unwrap().push(name.to_string());
+                Err(light_fw_cli_core::error::Error::Offline(
+                    "mock: download".to_string(),
+                ))
+            }
+        }
+
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let names = Arc::new(Mutex::new(Vec::new()));
+        let client = CountingRemote {
+            downloads: Arc::clone(&downloads),
+            names: Arc::clone(&names),
+        };
+
+        let results = vec![
+            SearchResultEnriched {
+                result: SearchResult {
+                    name: "light-fw-behavior-validation".to_string(),
+                    version: "0.24.0".to_string(),
+                    description: String::new(),
+                    official: true,
+                    downloads: 0,
+                    link: String::new(),
+                    already_installed: false,
+                },
+                compatible: Some(false),
+                required_core: Some("^0.24".to_string()),
+                light_features: Vec::new(),
+                elements: Vec::new(),
+                attributes: Vec::new(),
+                directives: Vec::new(),
+                size_bytes: None,
+            },
+            SearchResultEnriched {
+                result: SearchResult {
+                    name: "light-fw-element-form".to_string(),
+                    version: "0.24.0".to_string(),
+                    description: String::new(),
+                    official: true,
+                    downloads: 0,
+                    link: String::new(),
+                    already_installed: false,
+                },
+                compatible: Some(true),
+                required_core: Some("^0.24".to_string()),
+                light_features: Vec::new(),
+                elements: Vec::new(),
+                attributes: Vec::new(),
+                directives: Vec::new(),
+                size_bytes: None,
+            },
+        ];
+
+        // Проект без Cargo.toml → ядро = версия CLI → совместимо с ^0.24.
+        let dir = std::env::temp_dir().join(format!(
+            "light-s2.6b-1-yes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        // Выбранный совместимый компонент: precheck проходит, скачивание
+        // инициируется (mock вернёт ошибку — это не важно для подсчёта).
+        let _ = auto_select_official(&client, &results, &dir, "form");
+
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            1,
+            "скачивание должно попытаться только для совместимого компонента"
+        );
+        assert_eq!(
+            names.lock().unwrap().as_slice(),
+            &["light-fw-element-form"],
+            "несовместимый компонент не должен быть скачан"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
