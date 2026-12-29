@@ -68,7 +68,9 @@ function Patch-CargoToml {
         $matched = $false
         foreach ($name in $depMap.Keys) {
             if ($line -match "^\s*$([regex]::Escape($name))\s*=\s*(.+)$") {
-                $rest = $Matches[2]
+                # Single capture group: $Matches[1] is the value after '='.
+                # ($Matches[2] does not exist — using it dropped features.)
+                $rest = $Matches[1]
                 $features = ""
                 $defaultFeatures = ""
                 if ($rest -match 'features\s*=\s*(\[[^\]]*\])') { $features = $Matches[1] }
@@ -77,7 +79,15 @@ function Patch-CargoToml {
                 $parts = @('path = "' + $absPath + '"')
                 if ($features) { $parts += "features = $features" }
                 if ($defaultFeatures) { $parts += "default-features = $defaultFeatures" }
-                $out += "$name = { $($parts -join ', ') }"
+                $newLine = "$name = { $($parts -join ', ') }"
+                # Self-check: never silently drop requested features/default-features.
+                if ($features -and $newLine -notmatch [regex]::Escape($features)) {
+                    throw "Patch-CargoToml dropped features $features for $name in $ManifestPath"
+                }
+                if ($defaultFeatures -and $newLine -notmatch "default-features\s*=\s*$([regex]::Escape($defaultFeatures))") {
+                    throw "Patch-CargoToml dropped default-features=$defaultFeatures for $name in $ManifestPath"
+                }
+                $out += $newLine
                 $matched = $true
                 break
             }
@@ -101,9 +111,13 @@ $results = @()
 foreach ($case in $cases) {
     $projectDir = Join-Path $WorkDir $case.Name
     Log "=== $($case.Name): light init $($case.Name) $($case.Args -join ' ')"
-    & $LightBin init $case.Name --path $projectDir @($case.Args) | Tee-Object -FilePath (Join-Path $WorkDir "$($case.Name).init.log") -Encoding utf8
-    if ($LASTEXITCODE -ne 0) {
-        Log "FAIL $($case.Name): light init exit=$LASTEXITCODE"
+    $initLog = Join-Path $WorkDir "$($case.Name).init.log"
+    # Redirect (no pipeline): $LASTEXITCODE is the init exit code, not Tee-Object's.
+    & $LightBin init $case.Name --path $projectDir @($case.Args) *> $initLog
+    $initExit = $LASTEXITCODE
+    Get-Content -LiteralPath $initLog | ForEach-Object { Write-Host $_ }
+    if ($initExit -ne 0) {
+        Log "FAIL $($case.Name): light init exit=$initExit"
         $results += [pscustomobject]@{ Name = $case.Name; Status = "FAIL (init)" }
         continue
     }
@@ -114,6 +128,28 @@ foreach ($case in $cases) {
         continue
     }
     Patch-CargoToml -ManifestPath $manifest -Root $RepoRoot
+    foreach ($patchedLine in (Get-Content -LiteralPath $manifest)) {
+        foreach ($depName in $depMap.Keys) {
+            if ($patchedLine -match "^\s*$([regex]::Escape($depName))\s*=") {
+                Log "patched dep: $patchedLine"
+                break
+            }
+        }
+    }
+    if ($case.Name -eq "with-form-validation") {
+        $patchedText = Get-Content -LiteralPath $manifest -Raw
+        if ($patchedText -notmatch 'light-fw\s*=\s*\{[^}]*features\s*=\s*\[\s*"elements-form"\s*,\s*"validation"\s*\]') {
+            Log "FAIL with-form-validation: patched light-fw line lost features"
+            $results += [pscustomobject]@{ Name = $case.Name; Status = "FAIL (patch dropped features)" }
+            continue
+        }
+        if ($patchedText -notmatch 'light-fw-element-form\s*=\s*\{[^}]*path\s*=' -or
+            $patchedText -notmatch 'light-fw-behavior-validation\s*=\s*\{[^}]*path\s*=') {
+            Log "FAIL with-form-validation: component path deps missing after patch"
+            $results += [pscustomobject]@{ Name = $case.Name; Status = "FAIL (patch)" }
+            continue
+        }
+    }
     $checkLog = Join-Path $WorkDir "$($case.Name).check.log"
     Log "=== $($case.Name): cargo check --offline"
     & cargo check --manifest-path $manifest --offline *> $checkLog
