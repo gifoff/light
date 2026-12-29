@@ -309,9 +309,7 @@ mod tests {
             report.issues.iter().any(|i| {
                 i.severity == Severity::Error
                     && i.message.contains("elements-form")
-                    && i.action
-                        .as_deref()
-                        .map_or(false, |a| a.contains("light add"))
+                    && i.action.as_deref().is_some_and(|a| a.contains("light add"))
             }),
             "{:?}",
             report.issues
