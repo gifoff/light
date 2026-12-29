@@ -191,7 +191,10 @@ mod tests {
             caps.features.contains(&"network".to_owned()),
             cfg!(feature = "network")
         );
-        assert_eq!(caps.features.contains(&"dev".to_owned()), cfg!(feature = "dev"));
+        assert_eq!(
+            caps.features.contains(&"dev".to_owned()),
+            cfg!(feature = "dev")
+        );
         assert_eq!(
             caps.features.contains(&"archive".to_owned()),
             cfg!(feature = "archive")

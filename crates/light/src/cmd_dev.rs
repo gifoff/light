@@ -430,7 +430,9 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     #[cfg(not(feature = "devtools-web"))]
     let web_port: Option<u16> = None;
     #[cfg(not(feature = "devtools-web"))]
-    eprintln!("light dev: web UI отключён в этой сборке (нет фичи devtools-web); продолжаю без Web UI");
+    eprintln!(
+        "light dev: web UI отключён в этой сборке (нет фичи devtools-web); продолжаю без Web UI"
+    );
 
     let mut instance = match DevInstance::acquire(&project_root, DEVTOOLS_PORT, web_port) {
         Ok(i) => i,

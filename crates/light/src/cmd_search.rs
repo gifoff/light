@@ -560,7 +560,8 @@ mod cmd_search_internal {
                 eprintln!("⚠️ {msg}");
                 #[cfg(not(feature = "tui"))]
                 return Err(ChoiceResult::Fatal(
-                    "interactive prompt requires the `tui` feature; use --yes (non-interactive)".to_owned(),
+                    "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
+                        .to_owned(),
                 ));
                 #[cfg(feature = "tui")]
                 let confirmed = Confirm::new()
