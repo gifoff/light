@@ -69,11 +69,16 @@ impl Capabilities {
         commands.sort();
         commands.dedup();
 
-        let features = if cfg!(feature = "network") {
-            vec!["network".to_owned()]
-        } else {
-            Vec::new()
-        };
+        let mut features = Vec::new();
+        if cfg!(feature = "network") {
+            features.push("network".to_owned());
+        }
+        if cfg!(feature = "dev") {
+            features.push("dev".to_owned());
+        }
+        if cfg!(feature = "archive") {
+            features.push("archive".to_owned());
+        }
         let backend = if cfg!(feature = "network") {
             "rustls".to_owned()
         } else {
@@ -178,15 +183,22 @@ mod tests {
         assert_eq!(caps.session.dir, ".light/agent-sessions");
     }
 
-    /// ТЗ 0.25.0 S2.1: `features`/`backend` соответствуют `cfg!(feature = "network")`.
+    /// ТЗ 0.25.0 S2.1: `features`/`backend` соответствуют `cfg!` фич сборки.
     #[test]
     fn capabilities_features_backend_match_cfg() {
         let caps = Capabilities::collect(Vec::new());
+        assert_eq!(
+            caps.features.contains(&"network".to_owned()),
+            cfg!(feature = "network")
+        );
+        assert_eq!(caps.features.contains(&"dev".to_owned()), cfg!(feature = "dev"));
+        assert_eq!(
+            caps.features.contains(&"archive".to_owned()),
+            cfg!(feature = "archive")
+        );
         if cfg!(feature = "network") {
-            assert!(caps.features.contains(&"network".to_owned()));
             assert_eq!(caps.backend, "rustls");
         } else {
-            assert!(caps.features.is_empty());
             assert_eq!(caps.backend, "none");
         }
     }

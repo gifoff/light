@@ -16,12 +16,10 @@ semver = { version = "1", features = ["serde"] }
 walkdir = "2"
 ignore = "0.4"
 thiserror = "2"
-glob = "0.3"
-notify = "6.0"
 light-fw-html = { workspace = true }
-sha2 = "0.10"
-hex = "0.4"
-dirs = "5"
+notify = { version = "6.0", optional = true }
+sha2 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
 reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
     "json",
@@ -29,22 +27,35 @@ reqwest = { version = "0.12", default-features = false, features = [
 ], optional = true }
 # для декодирования PNG из SHOT
 base64 = "0.22"
-# Этап 0: распаковка .crate (tar.gz) и валидация [package.metadata.light]
-tar = "0.4"
-flate2 = "1"
-tempfile = "3"
+# Этап 0: распаковка .crate (tar.gz)
+tar = { version = "0.4", optional = true }
+flate2 = { version = "1", optional = true }
 
 [features]
-default = []
-# Сетевой доступ к реестру (обёртка над `reqwest`). Выключен по умолчанию,
-# чтобы `check`/`suggest`/`doctor` и тесты собирались без тяжёлых зависимостей.
-network = ["dep:reqwest"]
+# Default preserves the previous unconditional behaviour for external users:
+# every previously unconditional heavy dep is behind a feature in `default`,
+# and `network` (previously enabled explicitly by the `light` binary) is
+# included here too.
+default = ["network", "dev", "archive"]
+# Сетевой доступ к реестру (обёртка над `reqwest`). sha2/hex for checksum
+# verification in `fetch::download`.
+network = ["dep:reqwest", "dep:sha2", "dep:hex"]
+# `light dev` hot-reload supervisor: file watching (notify) and hashing
+# (sha2/hex).
+dev = ["dep:notify", "dep:sha2", "dep:hex"]
+# `.crate` archive extraction (tar.gz).
+archive = ["dep:tar", "dep:flate2"]
 
 [dev-dependencies]
 # `wiremock` — только для интеграционного теста `search_integration.rs`.
 wiremock = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 flate2 = "1"
+tar = "0.4"
+tempfile = "3"
+notify = "6.0"
+sha2 = "0.10"
+hex = "0.4"
 
 [lints]
 workspace = true

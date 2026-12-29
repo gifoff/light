@@ -41,6 +41,8 @@ pub mod lifecycle;
 ///
 /// Функция [`run`] запускает дочерний процесс, устанавливает watcher на
 /// файлы и обрабатывает события (перезагрузка HTML / полная пересборка).
+/// Главный цикл супервизора `light dev` (только с фичей `dev`: notify/sha2/hex).
+#[cfg(feature = "dev")]
 pub mod run;
 /// Чистые функции статуса экземпляра `light dev` (`--status --json`,
 /// `--wait-ready`): JSON статуса, решение готовности, ошибка `dev_not_ready`.
@@ -72,6 +74,7 @@ pub use lifecycle::{
     BuildStatus, DetachDecision, DetachFailure, DetachInfo, DetachTracker, DevEvent, DevPhase,
     DevState, transition,
 };
+#[cfg(feature = "dev")]
 pub use run::{run, run_with_instance};
 pub use status::{
     DEV_NOT_READY_CODE, LOG_REL_PATH, ReadyDecision, is_ready, not_ready_json, session_dir,

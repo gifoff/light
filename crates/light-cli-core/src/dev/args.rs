@@ -7,11 +7,13 @@ use std::time::Duration;
 /// при конфликте `light dev` останавливает предыдущий экземпляр или выходит
 /// с ошибкой (см. [`crate::dev::instance`]).
 pub const DEVTOOLS_PORT: u16 = 9229;
+#[cfg(feature = "dev")]
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Максимум времени, которое наблюдатель игнорирует события, пока приложение
 /// собирается/стартует. Защита от вечной блокировки: если порт 9229 так и не
 /// открылся (например, сборка зависла), по истечении этого дедлайна наблюдение
 /// всё равно возобновляется.
+#[cfg(feature = "dev")]
 pub(super) const STARTUP_IGNORE: Duration = Duration::from_secs(30);
 /// Максимум времени ожидания восстановления TCP-доступа к порту 9229 после
 /// неудачной отправки `RELOAD_TEMPLATE` (приложение могло умереть или
@@ -21,8 +23,10 @@ pub(super) const RELOAD_WAIT_MAX: Duration = Duration::from_secs(3);
 /// Период опроса TCP при ожидании восстановления после неудачного reload.
 pub(super) const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// Дебаунс для изменений `.rs`/`Cargo.toml` (полная пересборка + рестарт).
+#[cfg(feature = "dev")]
 pub(super) const RS_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Дебаунс для изменений `.html` (runtime-перезагрузка шаблона без пересборки).
+#[cfg(feature = "dev")]
 pub(super) const HTML_DEBOUNCE: Duration = Duration::from_millis(100);
 /// ТЗ 0.25.0 S1.6: дефолтный тайм-аут ожидания готовности приложения/сборки
 /// (`--timeout` не задан). 120 с — достаточно для холодной `cargo build`.

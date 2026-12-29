@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[cfg(feature = "tui")]
 use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::remove::{RemoveOptions, apply_remove, plan_remove_with_dependents};
@@ -43,6 +44,13 @@ pub fn run(args: RemoveArgs) -> anyhow::Result<i32> {
         return Ok(0);
     }
 
+    #[cfg(not(feature = "tui"))]
+    if !opts.yes {
+        return Err(anyhow::anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
+        ));
+    }
+    #[cfg(feature = "tui")]
     if !plan.dependents.is_empty() && !opts.yes {
         let prompt = format!(
             "От {} зависят другие компоненты. Всё равно удалить?",
@@ -57,6 +65,7 @@ pub fn run(args: RemoveArgs) -> anyhow::Result<i32> {
             return Ok(0);
         }
     } else if plan.dependents.is_empty() && !opts.yes {
+        // (tui-only branch above; non-tui handled by the guard above)
         let confirmed = Confirm::new()
             .with_prompt(format!("Удалить {}?", plan.name))
             .default(true)

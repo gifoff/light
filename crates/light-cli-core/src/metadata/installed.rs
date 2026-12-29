@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+#[cfg(any(feature = "archive", test))]
 use std::io::Read as _;
 use std::path::Path;
 
@@ -265,6 +266,7 @@ pub(crate) fn manifest_version_from_text(toml_text: &str) -> Option<String> {
 /// `<name>-<version>/…`. Ищем первый путь, завершающийся `Cargo.toml`.
 /// Возвращает текст `Cargo.toml`; если архив битый или файл не найден —
 /// [`Error::Manifest`].
+#[cfg(any(feature = "archive", test))]
 pub fn extract_cargo_toml(crate_bytes: &[u8]) -> Result<String> {
     use flate2::read::GzDecoder;
     use tar::Archive;
@@ -293,4 +295,12 @@ pub fn extract_cargo_toml(crate_bytes: &[u8]) -> Result<String> {
         }
     }
     Err(Error::Manifest("в .crate не найден Cargo.toml".to_string()))
+}
+
+/// Stub without the `archive` feature: `.crate` extraction needs tar/flate2.
+#[cfg(not(any(feature = "archive", test)))]
+pub fn extract_cargo_toml(_crate_bytes: &[u8]) -> Result<String> {
+    Err(Error::Manifest(
+        "archive feature disabled: enable `archive` to extract .crate archives".to_owned(),
+    ))
 }

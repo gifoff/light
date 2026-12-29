@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[cfg(feature = "tui")]
 use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::update::{UpdateOptions, apply_update, plan_update};
@@ -56,10 +57,16 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<i32> {
     }
 
     if !opts.yes {
+        #[cfg(not(feature = "tui"))]
+        return Err(anyhow::anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
+        ));
+        #[cfg(feature = "tui")]
         let confirmed = Confirm::new()
             .with_prompt(format!("Обновить {changed} компонент(ов)?"))
             .default(true)
             .interact()?;
+        #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
             return Ok(0);

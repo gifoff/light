@@ -20,6 +20,7 @@ use light_fw_cli_core::dev::{
 };
 use light_fw_cli_core::diagnostics::Diagnostic;
 use light_fw_cli_core::output::{EXIT_NOT_READY, error_json};
+#[cfg(feature = "devtools-web")]
 use light_fw_devtools_web::{config, server};
 
 use crate::interaction;
@@ -412,16 +413,24 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     // lock + sidecar ДО Web UI: если предыдущий экземпляр есть — останавливаем
     // его; если порт DevTools занят чужим процессом — выходим с ошибкой
     // (порты не подбираются, чужое не убиваем).
+    #[cfg(feature = "devtools-web")]
     let cfg_json = std::fs::read_to_string("light.config.json").unwrap_or_default();
+    #[cfg(feature = "devtools-web")]
     let web_cfg = config::parse(&cfg_json);
+    #[cfg(feature = "devtools-web")]
     // ТЗ 0.18.0: приоритет: --no-web > --web-port (implies enabled) >
     // config `dev.devtools.web.enabled:false` > default (enabled, port 9228).
     let web_enabled = args.web_port.is_some() || web_cfg.enabled;
+    #[cfg(feature = "devtools-web")]
     let web_port: Option<u16> = if args.no_web || !web_enabled {
         None
     } else {
         Some(args.web_port.unwrap_or(web_cfg.port))
     };
+    #[cfg(not(feature = "devtools-web"))]
+    let web_port: Option<u16> = None;
+    #[cfg(not(feature = "devtools-web"))]
+    eprintln!("light dev: web UI отключён в этой сборке (нет фичи devtools-web); продолжаю без Web UI");
 
     let mut instance = match DevInstance::acquire(&project_root, DEVTOOLS_PORT, web_port) {
         Ok(i) => i,
@@ -448,6 +457,7 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     // ТЗ PHASE3-04: ждём результат бинда (2 с) — порт фиксированный, без
     // fallback'а. Сервер запускаем всегда (кроме `--no-web`), даже если в
     // конфиге `enabled: false` — он сам сообщит `BindOutcome::Disabled`.
+    #[cfg(feature = "devtools-web")]
     let web = if !args.no_web {
         let opts = server::ServeOptions {
             config: light_fw_devtools_web::config::WebConfig {
@@ -460,6 +470,9 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     } else {
         None
     };
+    #[cfg(not(feature = "devtools-web"))]
+    let _web: Option<()> = None;
+    #[cfg(feature = "devtools-web")]
     let web_port_effective = if let Some(w) = &web {
         match w.wait_bound(std::time::Duration::from_secs(2)) {
             Some(server::BindOutcome::Bound(p)) => Some(p),
@@ -489,6 +502,8 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     } else {
         None
     };
+    #[cfg(not(feature = "devtools-web"))]
+    let web_port_effective: Option<u16> = None;
     // ТЗ 0.25.0 S1.6: фиксируем только фактический web-порт в sidecar.
     // Готовность (`ready`) ставится только после DevTools handshake в
     // `run_with_instance` — ранее `mark_ready` здесь делал `--detach` честным.
@@ -517,6 +532,7 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     };
 
     // ТЗ 0.18.0: останавливаем web UI DevTools (блокирующее join до 3 c).
+    #[cfg(feature = "devtools-web")]
     if let Some(w) = web {
         w.stop();
     }

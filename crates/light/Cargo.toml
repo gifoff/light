@@ -14,15 +14,22 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-light-fw-cli-core = { workspace = true, features = ["network"] }
-light-fw-devtools-web = { workspace = true }
+light-fw-cli-core = { workspace = true, default-features = false }
+light-fw-devtools-web = { workspace = true, optional = true }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-dialoguer = { version = "0.11", default-features = false }
-console = { version = "0.15", default-features = false }
-indicatif = "0.17"
+dialoguer = { version = "0.11", default-features = false, optional = true }
+
+[features]
+# Default preserves the full current CLI behaviour.
+default = ["network", "dev", "devtools-web", "tui", "archive"]
+network = ["light-fw-cli-core/network"]
+dev = ["light-fw-cli-core/dev"]
+devtools-web = ["dep:light-fw-devtools-web"]
+tui = ["dep:dialoguer"]
+archive = ["light-fw-cli-core/archive"]
 
 [dev-dependencies]
 assert_cmd = "2"

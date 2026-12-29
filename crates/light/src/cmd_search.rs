@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[cfg(feature = "tui")]
 use dialoguer::Select;
 use light_fw_cli_core::compatibility::{core_matches, project_core_or_cli};
 use light_fw_cli_core::fetch::{RegistryClient, RemoteRegistry};
@@ -335,11 +336,17 @@ fn auto_select_official(
 }
 
 /// Интерактивный цикл выбора компонентов.
+/// `unreachable_code`/`unused_variables` под `not(tui)`: ранний возврат.
+#[allow(unreachable_code, unused_variables)]
 fn interactive_loop(
     client: &RegistryClient,
     initial_results: &[SearchResultEnriched],
     project_root: &std::path::Path,
 ) -> anyhow::Result<i32> {
+    #[cfg(not(feature = "tui"))]
+    return Err(anyhow::anyhow!(
+        "interactive selection requires the `tui` feature; use --yes (non-interactive)"
+    ));
     use crate::cmd_search::cmd_search_internal::validate_and_report;
 
     // Список ошибок по индексам (для повторного выбора ⛔).
@@ -410,6 +417,7 @@ fn interactive_loop(
         lines.push("(Пропустить — ничего не устанавливать)".into());
 
         let n = current.len();
+        #[cfg(feature = "tui")]
         let selection = match Select::new()
             .with_prompt("Какой установить?")
             .items(&lines)
@@ -424,6 +432,8 @@ fn interactive_loop(
             }
         };
 
+        #[cfg(not(feature = "tui"))]
+        let selection = n;
         if selection == n {
             // Skip
             println!("Ничего не установлено.");
@@ -502,11 +512,13 @@ fn human_size(bytes: u64) -> String {
 
 mod cmd_search_internal {
     use super::{ChoiceResult, SearchResult};
+    #[cfg(feature = "tui")]
     use dialoguer::Confirm;
     use light_fw_cli_core::fetch::RemoteRegistry;
     use light_fw_cli_core::metadata::ComponentMetadata;
 
     /// Валидирует выбранный компонент и обрабатывает warnings.
+    #[allow(unreachable_code)]
     pub fn validate_and_report(
         client: &dyn RemoteRegistry,
         choice: &SearchResult,
@@ -546,11 +558,18 @@ mod cmd_search_internal {
             } => {
                 let msg = warning.message();
                 eprintln!("⚠️ {msg}");
+                #[cfg(not(feature = "tui"))]
+                return Err(ChoiceResult::Fatal(
+                    "interactive prompt requires the `tui` feature; use --yes (non-interactive)".to_owned(),
+                ));
+                #[cfg(feature = "tui")]
                 let confirmed = Confirm::new()
                     .with_prompt("Установить несмотря на предупреждение?")
                     .default(false)
                     .interact()
                     .map_err(|e| ChoiceResult::Fatal(format!("Ошибка ввода: {e}")))?;
+                #[cfg(not(feature = "tui"))]
+                let confirmed = false;
                 if confirmed {
                     Err(ChoiceResult::WarningAcknowledged)
                 } else {
