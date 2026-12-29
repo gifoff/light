@@ -181,6 +181,22 @@ jobs:
           CARGO_BUILD_JOBS: "default"
         run: pwsh scripts/check-init-templates.ps1
 
+  docs-examples:
+    name: Docs examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build light
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: cargo build -p light --release
+      - name: Check docs examples
+        env:
+          CARGO_BUILD_JOBS: "default"
+        run: pwsh scripts/check-docs-examples.ps1
+
   # Кросс-компиляционная матрица: ловит платформенные cfg-ветки и ошибки
   # сборки под другие triple'ы. На неродных triple'ах — только compile-check
   # (`cargo check`/`cargo clippy`), без линковки и запуска бинарников.
