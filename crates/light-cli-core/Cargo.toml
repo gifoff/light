@@ -32,11 +32,11 @@ tar = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
 
 [features]
-# Default preserves the previous unconditional behaviour for external users:
-# every previously unconditional heavy dep is behind a feature in `default`,
-# and `network` (previously enabled explicitly by the `light` binary) is
-# included here too.
-default = ["network", "dev", "archive"]
+# Default preserves the previous behaviour for external users: `network`
+# stays opt-in (before `default = []`, network OFF unless explicitly enabled),
+# while the previously unconditional heavy deps (`dev`, `archive`) stay in
+# `default` so those modules remain available by default.
+default = ["dev", "archive"]
 # Сетевой доступ к реестру (обёртка над `reqwest`). sha2/hex for checksum
 # verification in `fetch::download`.
 network = ["dep:reqwest", "dep:sha2", "dep:hex"]
