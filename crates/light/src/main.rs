@@ -15,6 +15,7 @@ mod cmd_pack;
 mod cmd_publish;
 mod cmd_remove;
 mod cmd_search;
+mod cmd_store;
 mod cmd_suggest;
 mod cmd_update;
 mod cmd_vendor;
@@ -57,6 +58,8 @@ enum Command {
     Publish(cmd_publish::PublishArgs),
     /// Signed deterministic component packs (build/inspect).
     Pack(cmd_pack::PackArgs),
+    /// Local content-addressed store (list/verify/clean/path).
+    Store(cmd_store::StoreArgs),
     /// Собрать приложение в release-режиме (`light build [ПУТЬ]`).
     Build(cmd_build::BuildArgs),
     /// Разработать приложение Light с горячей перезагрузкой и восстановлением
@@ -91,6 +94,7 @@ fn main() {
         Command::Vendor(args) => cmd_vendor::run(args),
         Command::Publish(args) => cmd_publish::run(args),
         Command::Pack(args) => cmd_pack::run(args),
+        Command::Store(args) => cmd_store::run(args),
         Command::Build(args) => cmd_build::run(args),
         #[cfg(feature = "dev")]
         Command::Dev(args) => cmd_dev::run(args),

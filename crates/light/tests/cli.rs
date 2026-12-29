@@ -5010,3 +5010,183 @@ fn pack_capabilities_include_pack() {
     let commands = v["commands"].as_array().expect("commands array");
     assert!(commands.iter().any(|c| c.as_str() == Some("pack")), "{v}");
 }
+
+// --- S3.3 store ---
+
+fn store_install_fixture() -> (TempDir, PathBuf, PathBuf, PathBuf, String) {
+    let dir = scratch_dir("store");
+    let src = dir.path().join("demo");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    let seed: Vec<u8> = (0u8..32).collect();
+    let key = dir.path().join("key.txt");
+    std::fs::write(&key, hex::encode(&seed)).unwrap();
+    let out = dir.path().join("demo.lightpack");
+    let minor = light_minor_version();
+    (dir, src, key, out, format!("^{minor}"))
+}
+
+fn install_into_store(
+    store_root: &Path,
+    pack_path: &Path,
+    pubkey: &[u8],
+) -> light_fw_cli_core::store::StoreInstallReport {
+    let store = light_fw_cli_core::store::Store::open(store_root);
+    store
+        .install_pack(pack_path, pubkey)
+        .expect("install pack into store")
+}
+
+#[test]
+fn store_help_and_empty() {
+    let dir = scratch_dir("store-empty");
+    let root = dir.path().join("store");
+    light()
+        .arg("store")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("list"))
+        .stdout(predicate::str::contains("verify"))
+        .stdout(predicate::str::contains("clean"))
+        .stdout(predicate::str::contains("path"));
+    let out = light()
+        .arg("store")
+        .arg("path")
+        .arg("--json")
+        .env("LIGHT_STORE", &root)
+        .output()
+        .expect("store path");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["source"], "env");
+    light()
+        .arg("store")
+        .arg("list")
+        .arg("--json")
+        .env("LIGHT_STORE", &root)
+        .assert()
+        .success();
+    light()
+        .arg("store")
+        .arg("verify")
+        .arg("--json")
+        .env("LIGHT_STORE", &root)
+        .assert()
+        .success();
+    light()
+        .arg("store")
+        .arg("clean")
+        .arg("--json")
+        .env("LIGHT_STORE", &root)
+        .assert()
+        .success();
+}
+
+#[test]
+fn store_list_verify_tamper_clean() {
+    let (dir, src, key, out, compat) = store_install_fixture();
+    let store_root = dir.path().join("store");
+    assert!(
+        build_pack_cli(&src, &key, &out, &compat, false)
+            .status
+            .success()
+    );
+    let seed: Vec<u8> = (0u8..32).collect();
+    let pubkey = light_fw_cli_core::pack::signature::pubkey_from_seed(&seed).unwrap();
+    let pubkey_file = dir.path().join("pub.txt");
+    std::fs::write(&pubkey_file, hex::encode(pubkey)).unwrap();
+    let report = install_into_store(&store_root, &out, &pubkey);
+    assert!(report.installed);
+    let out2 = light()
+        .arg("store")
+        .arg("list")
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .output()
+        .expect("list");
+    assert!(out2.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out2.stdout).expect("json");
+    assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(v["entries"][0]["manifest"]["component"], "demo");
+    light()
+        .arg("store")
+        .arg("verify")
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .assert()
+        .success();
+    light()
+        .arg("store")
+        .arg("verify")
+        .arg("--pubkey")
+        .arg(&pubkey_file)
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .assert()
+        .success();
+    // tamper crate
+    let crate_file = store_root
+        .join("crates")
+        .join("demo-0.1.0")
+        .join("src/lib.rs");
+    std::fs::write(&crate_file, "tampered").unwrap();
+    let out3 = light()
+        .arg("store")
+        .arg("verify")
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .output()
+        .expect("verify tampered");
+    assert!(!out3.status.success());
+    let v3: serde_json::Value = serde_json::from_slice(&out3.stdout).expect("json");
+    assert_eq!(v3["ok"], false);
+    assert!(
+        v3["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| { i["code"] == "store_checksum_mismatch" }),
+        "{v3}"
+    );
+    std::fs::write(&crate_file, "pub fn f() {}\n").unwrap();
+    // orphan clean
+    std::fs::create_dir_all(store_root.join("tmp")).unwrap();
+    std::fs::write(store_root.join("tmp").join("leftover"), "x").unwrap();
+    light()
+        .arg("store")
+        .arg("clean")
+        .arg("--dry-run")
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .assert()
+        .success();
+    assert!(store_root.join("tmp").join("leftover").exists());
+    light()
+        .arg("store")
+        .arg("clean")
+        .arg("--json")
+        .env("LIGHT_STORE", &store_root)
+        .assert()
+        .success();
+    assert!(!store_root.join("tmp").join("leftover").exists());
+}
+
+#[test]
+fn store_capabilities_include_store() {
+    let output = light()
+        .arg("capabilities")
+        .arg("--json")
+        .output()
+        .expect("capabilities");
+    assert!(output.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    let commands = v["commands"].as_array().expect("commands array");
+    assert!(commands.iter().any(|c| c.as_str() == Some("store")), "{v}");
+}
