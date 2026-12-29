@@ -155,6 +155,27 @@ pub enum Error {
     /// Invalid pack key.
     #[error("pack key invalid: {0}")]
     PackKeyInvalid(String),
+    /// Corrupt local store.
+    #[error("store corrupt: {0}")]
+    StoreCorrupt(String),
+    /// Store checksum mismatch.
+    #[error("store checksum mismatch: {0}")]
+    StoreChecksumMismatch(String),
+    /// Missing store object/signature/crate.
+    #[error("store missing: {0}")]
+    StoreMissing(String),
+    /// Store conflict.
+    #[error("store conflict: {0}")]
+    StoreConflict(String),
+    /// Invalid store name.
+    #[error("store invalid name: {0}")]
+    StoreInvalidName(String),
+    /// Store root unavailable.
+    #[error("store root unavailable: {0}")]
+    StoreRootUnavailable(String),
+    /// Store signature invalid.
+    #[error("store signature invalid: {0}")]
+    StoreSignatureInvalid(String),
 
     /// Версия крейта уже опубликована на crates.io.
     #[error(
@@ -210,6 +231,13 @@ impl Error {
             Error::PackUnsupportedFormat(_) => "pack_unsupported_format",
             Error::PackCorrupt(_) => "pack_corrupt",
             Error::PackKeyInvalid(_) => "pack_key_invalid",
+            Error::StoreCorrupt(_) => "store_corrupt",
+            Error::StoreChecksumMismatch(_) => "store_checksum_mismatch",
+            Error::StoreMissing(_) => "store_missing",
+            Error::StoreConflict(_) => "store_conflict",
+            Error::StoreInvalidName(_) => "store_invalid_name",
+            Error::StoreRootUnavailable(_) => "store_root_unavailable",
+            Error::StoreSignatureInvalid(_) => "store_signature_invalid",
             Error::AlreadyPublished { .. } => "already_published",
             #[cfg(feature = "network")]
             Error::Http(_) => "http",

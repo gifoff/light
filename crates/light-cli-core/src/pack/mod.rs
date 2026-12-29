@@ -174,7 +174,7 @@ pub fn today_utc() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn crate_tree_hash(files: &[(String, Vec<u8>)]) -> String {
+pub(crate) fn crate_tree_hash(files: &[(String, Vec<u8>)]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     for (path, bytes) in files {
@@ -508,23 +508,9 @@ fn safe_path(path: &Path) -> bool {
     true
 }
 
-/// Inspect and verify a pack. `pubkey` and `signature` are raw bytes
-/// (32-byte pubkey, 64-byte signature).
-pub fn inspect_pack(
-    path: &Path,
-    pubkey: &[u8],
-    signature: &[u8],
-) -> crate::error::Result<PackInspectResult> {
-    if pubkey.len() != 32 {
-        return Err(Error::PackKeyInvalid(
-            "public key must be 32 bytes".to_owned(),
-        ));
-    }
-    if signature.len() != 64 {
-        return Err(Error::PackSignatureInvalid(
-            "signature must be 64 bytes".to_owned(),
-        ));
-    }
+/// Extract manifest + vendor entries from a pack archive (no signature/
+/// checksum/compat checks). Used by the local store for manifest parsing.
+pub fn extract_pack(path: &Path) -> crate::error::Result<(PackManifest, Vec<(String, Vec<u8>)>)> {
     let archive_bytes =
         std::fs::read(path).map_err(|e| corrupt(format!("cannot read pack: {e}")))?;
     let decoded = {
@@ -587,6 +573,29 @@ pub fn inspect_pack(
             manifest.pack_format, PACK_FORMAT
         )));
     }
+    Ok((manifest, vendor))
+}
+
+/// Inspect and verify a pack. `pubkey` and `signature` are raw bytes
+/// (32-byte pubkey, 64-byte signature).
+pub fn inspect_pack(
+    path: &Path,
+    pubkey: &[u8],
+    signature: &[u8],
+) -> crate::error::Result<PackInspectResult> {
+    if pubkey.len() != 32 {
+        return Err(Error::PackKeyInvalid(
+            "public key must be 32 bytes".to_owned(),
+        ));
+    }
+    if signature.len() != 64 {
+        return Err(Error::PackSignatureInvalid(
+            "signature must be 64 bytes".to_owned(),
+        ));
+    }
+    let archive_bytes =
+        std::fs::read(path).map_err(|e| corrupt(format!("cannot read pack: {e}")))?;
+    let (manifest, vendor) = extract_pack(path)?;
     if manifest.crates.is_empty() {
         return Err(checksum("manifest has no crates"));
     }
