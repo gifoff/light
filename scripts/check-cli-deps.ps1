@@ -20,7 +20,8 @@ if ($RepoRoot -eq "") {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
 }
 if ($LogFile -eq "") {
-    $LogFile = Join-Path $RepoRoot "verify/0.25.0/s3.1/check-cli-deps.log"
+    # Default log under target/temp/ (gitignored, no repo pollution).
+    $LogFile = Join-Path $RepoRoot "target/temp/check-cli-deps.log"
 }
 $logDir = Split-Path -Parent $LogFile
 if ($logDir -and !(Test-Path $logDir)) {
@@ -35,12 +36,12 @@ function Add-Log {
 }
 
 function Run-CargoCheck {
-    param([string]$Label, [string[]]$Args)
-    Add-Log "==> cargo check $Label : cargo check -p light $($Args -join ' ')"
-    & cargo check -p light @Args 2>&1 | Tee-Object -Variable checkOut | Out-Null
+    param([string]$Label, [string[]]$CargoArgs)
+    Add-Log "==> cargo check $Label : cargo check -p light $($CargoArgs -join ' ')"
+    & cargo check -p light @CargoArgs 2>&1 | Tee-Object -Variable checkOut | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Add-Log "FAIL: cargo check $Label exited $LASTEXITCODE"
-        Add-Log ($checkOut | Select-Object -Last 20 | Out-String)
+        Add-Log (($checkOut | Select-Object -Last 20 | ForEach-Object { "$_" }) -join "`n")
         return $false
     }
     Add-Log "PASS: cargo check $Label (exit 0)"
@@ -51,12 +52,14 @@ Push-Location $RepoRoot
 try {
     # --- Budget: minimal tree ---
     Add-Log "==> cargo tree -p light --no-default-features --edges normal --prefix none"
-    $tree = & cargo tree -p light --no-default-features --edges normal --prefix none 2>&1
+    # Stderr (warnings) must not pollute the tree parse: discard it, keep exit code.
+    $tree = & cargo tree -p light --no-default-features --edges normal --prefix none 2>$null
     if ($LASTEXITCODE -ne 0) {
         Add-Log "FAIL: cargo tree exited $LASTEXITCODE"
         exit 1
     }
-    $names = @($tree | ForEach-Object { $_.Split("`t")[0].Split(" ")[0] } | Where-Object { $_ } | Sort-Object -Unique)
+    # Defensive: only string lines (in case a future capture yields ErrorRecords).
+    $names = @($tree | Where-Object { $_ -is [string] -and $_ -ne "" } | ForEach-Object { $_.Split("`t")[0].Split(" ")[0] } | Where-Object { $_ } | Sort-Object -Unique)
     $count = $names.Count
     Add-Log "Unique crates (light --no-default-features, root included): $count (max $MaxCrates)"
     Add-Log "Crates: $($names -join ', ')"
@@ -64,13 +67,13 @@ try {
 
     # --- Feature matrix ---
     $matrix = @(
-        @{ Label = "no-default-features"; Args = @("--no-default-features") },
-        @{ Label = "network"; Args = @("--no-default-features", "--features", "network") },
-        @{ Label = "dev"; Args = @("--no-default-features", "--features", "dev") },
-        @{ Label = "devtools-web"; Args = @("--no-default-features", "--features", "devtools-web") },
-        @{ Label = "tui"; Args = @("--no-default-features", "--features", "tui") },
-        @{ Label = "archive"; Args = @("--no-default-features", "--features", "archive") },
-        @{ Label = "cli-core no-default-features"; Args = @("--no-default-features") }
+        @{ Label = "no-default-features"; CargoArgs = @("--no-default-features") },
+        @{ Label = "network"; CargoArgs = @("--no-default-features", "--features", "network") },
+        @{ Label = "dev"; CargoArgs = @("--no-default-features", "--features", "dev") },
+        @{ Label = "devtools-web"; CargoArgs = @("--no-default-features", "--features", "devtools-web") },
+        @{ Label = "tui"; CargoArgs = @("--no-default-features", "--features", "tui") },
+        @{ Label = "archive"; CargoArgs = @("--no-default-features", "--features", "archive") },
+        @{ Label = "cli-core no-default-features"; CargoArgs = @("--no-default-features") }
     )
     $allOk = $budgetOk
     foreach ($entry in $matrix) {
@@ -83,7 +86,7 @@ try {
             } else {
                 Add-Log "PASS: cli-core no-default-features (exit 0)"
             }
-        } elseif (!(Run-CargoCheck $entry.Label $entry.Args)) {
+        } elseif (!(Run-CargoCheck $entry.Label $entry.CargoArgs)) {
             $allOk = $false
         }
     }
