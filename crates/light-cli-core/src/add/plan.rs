@@ -170,33 +170,64 @@ pub fn plan_add_with_catalog(
     if let Some(core) = &core
         && !crate::compatibility::core_matches(&component.core, core)
     {
+        // Явная `--version`: только валидация, никогда не подменяем версией.
+        if opts.version.is_some() {
+            let mv = opts
+                .version
+                .clone()
+                .unwrap_or_else(|| component.version.to_string());
+            return Err(Error::Incompatible {
+                component: name.to_string(),
+                reason: crate::compatibility::incompatible_reason(
+                    name,
+                    &component.core,
+                    core,
+                    &mv,
+                    &component.light_features,
+                ),
+            });
+        }
         // Ядро проекта несовместимо с версией из реестра (например, проект на
-        // 0.16, а реестр требует ^0.17). Не падаем сразу: пробуем найти свежую
-        // совместимую версию компонента — сначала в локальном workspace/vendor,
-        // затем на crates.io (через `remote`, без сети возвращает `None`).
-        // Если ничего нет — выдаём понятную ошибку с инструкцией (C4).
-        let fresh = catalog
+        // 0.16, а реестр требует ^0.17). Ищем максимальную совместимую версию:
+        // сначала локальный workspace/vendor, затем `remote.versions()` по
+        // убыванию semver (`--pre` соблюдается). Если список версий есть и ни
+        // одна не совместима — ошибка; если списка нет — прежний fallback на
+        // последнюю remote-версию (C4).
+        let local = catalog
             .resolve_local(name)?
-            .and_then(|c| crate::compatibility::core_matches(&c.core, core).then_some(c))
-            .or_else(|| catalog.resolve_remote_latest(name).ok().flatten());
-        component = match fresh {
+            .and_then(|c| crate::compatibility::core_matches(&c.core, core).then_some(c));
+        let compatible =
+            local.or_else(|| catalog.resolve_remote_compatible(name, core).ok().flatten());
+        let has_versions = catalog.has_remote_versions(name).unwrap_or(false);
+        component = match compatible {
             Some(fresh) => fresh,
-            None => {
-                let mv = opts
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| component.version.to_string());
+            None if has_versions => {
                 return Err(Error::Incompatible {
                     component: name.to_string(),
                     reason: crate::compatibility::incompatible_reason(
                         name,
                         &component.core,
                         core,
-                        &mv,
+                        &component.version.to_string(),
                         &component.light_features,
                     ),
                 });
             }
+            None => match catalog.resolve_remote_latest(name).ok().flatten() {
+                Some(fresh) => fresh,
+                None => {
+                    return Err(Error::Incompatible {
+                        component: name.to_string(),
+                        reason: crate::compatibility::incompatible_reason(
+                            name,
+                            &component.core,
+                            core,
+                            &component.version.to_string(),
+                            &component.light_features,
+                        ),
+                    });
+                }
+            },
         };
     }
 

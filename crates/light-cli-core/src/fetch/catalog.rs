@@ -217,6 +217,78 @@ impl Catalog {
         }
     }
 
+    /// Подразумеваемое требование ядра для версии компонента, когда метаданные
+    /// конкретной версии недоступны: версия компонента отслеживает ядро
+    /// (`0.N` → `^0.N`, `M` → `^M`).
+    pub fn implied_core_req(version: &semver::Version) -> semver::VersionReq {
+        let text = if version.major == 0 {
+            format!("^0.{}", version.minor)
+        } else {
+            format!("^{}", version.major)
+        };
+        semver::VersionReq::parse(&text).unwrap_or(semver::VersionReq::STAR)
+    }
+
+    /// Есть ли у `remote` список версий (не пустой `versions()`).
+    pub fn has_remote_versions(&self, name: &str) -> Result<bool> {
+        if self.offline {
+            return Ok(false);
+        }
+        Ok(!self.remote.versions(name, self.include_pre)?.is_empty())
+    }
+
+    /// Самая высокая версия из `remote.versions()` (по убыванию semver,
+    /// без yanked, pre-release только при `include_pre`), совместимая с
+    /// ядром проекта. Для версии, равной записи встроенного реестра, берётся
+    /// её `core_requirement`; для остальных — подразумеваемое требование
+    /// [`implied_core_req`]. `None` — ни одна версия не совместима (или
+    /// список пуст/офлайн).
+    pub fn resolve_remote_compatible(
+        &self,
+        name: &str,
+        core: &semver::Version,
+    ) -> Result<Option<ResolvedComponent>> {
+        if self.offline {
+            return Ok(None);
+        }
+        let info = self.registry.by_name(name);
+        let mut versions = self.remote.versions(name, self.include_pre)?;
+        versions.sort_by(|a, b| b.version.cmp(&a.version));
+        for entry in versions {
+            if entry.yanked {
+                continue;
+            }
+            if !self.include_pre && !entry.version.pre.is_empty() {
+                continue;
+            }
+            let req = if info.is_some_and(|i| i.latest_version == entry.version) {
+                info.map(|i| i.core_requirement.clone())
+                    .unwrap_or_else(|| Self::implied_core_req(&entry.version))
+            } else {
+                Self::implied_core_req(&entry.version)
+            };
+            if !crate::compatibility::core_matches(&req, core) {
+                continue;
+            }
+            let (light_features, provides) = match info {
+                Some(i) => (i.light_features.clone(), i.provides.clone()),
+                None => (Vec::new(), crate::manifest::Provides::default()),
+            };
+            return Ok(Some(ResolvedComponent {
+                name: name.to_string(),
+                version: entry.version.clone(),
+                core: req,
+                light_features,
+                provides,
+                requires: Vec::new(),
+                conflicts: Vec::new(),
+                source: SourceKind::CratesIo,
+                path: None,
+            }));
+        }
+        Ok(None)
+    }
+
     /// Последняя версия компонента на crates.io (через `remote`), без учёта
     /// локальных workspace/vendor. Используется при несовместимости реестра с
     /// ядром проекта: берём свежую версию, которая может уже поддерживать это

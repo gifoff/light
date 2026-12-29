@@ -128,7 +128,10 @@ pub fn precheck_registry_component(
 
 /// Список обязательных `light_features`, отсутствующих в конфигурации
 /// `light-fw` проекта, когда `default-features = false`.
-fn missing_required_features(project_root: &Path, required: &[String]) -> Option<Vec<String>> {
+pub(crate) fn missing_required_features(
+    project_root: &Path,
+    required: &[String],
+) -> Option<Vec<String>> {
     if !project_root.join("Cargo.toml").is_file() {
         return None;
     }
