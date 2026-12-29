@@ -153,14 +153,29 @@ pub fn ensure_components_present_with_policy(
     policy: &InteractionPolicy,
     prompt_fn: &mut dyn FnMut(&[String], Duration) -> PromptAnswer,
 ) -> crate::Result<bool> {
+    ensure_components_present_with_policy_quiet(project_root, install_fn, policy, prompt_fn, false)
+}
+
+/// То же, что [`ensure_components_present_with_policy`], но `quiet = true`
+/// подавляет человекочитаемый блок/прогресс в stdout (`--quiet`/`--json`);
+/// ошибки/инструкции в stderr остаются.
+pub fn ensure_components_present_with_policy_quiet(
+    project_root: &Path,
+    install_fn: &mut dyn FnMut(&str) -> crate::Result<()>,
+    policy: &InteractionPolicy,
+    prompt_fn: &mut dyn FnMut(&[String], Duration) -> PromptAnswer,
+    quiet: bool,
+) -> crate::Result<bool> {
     let report = analyze_project(project_root)?;
     if report.missing.is_empty() {
         return Ok(true);
     }
 
-    let block = super::run::format_missing_block(&report);
-    print!("{block}");
-    io::stdout().flush()?;
+    if !quiet {
+        let block = super::run::format_missing_block(&report);
+        print!("{block}");
+        io::stdout().flush()?;
+    }
 
     let decision = decide_interaction(policy);
     let install = match decision {
@@ -204,10 +219,14 @@ pub fn ensure_components_present_with_policy(
 
     // Устанавливаем каждый недостающий компонент.
     for name in &report.missing {
-        eprintln!("⏳ Установка {}…", name.name);
-        eprintln!("  → cargo check…");
+        if !quiet {
+            eprintln!("⏳ Установка {}…", name.name);
+            eprintln!("  → cargo check…");
+        }
         install_fn(&name.name)?;
-        eprintln!("  ✅ Компонент установлен.");
+        if !quiet {
+            eprintln!("  ✅ Компонент установлен.");
+        }
     }
     Ok(true)
 }

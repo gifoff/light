@@ -33,6 +33,25 @@ pub fn plan(options: &InitOptions) -> Result<InitPlan> {
     }
 
     let components = normalized_components(&options.components);
+    // ТЗ 0.25.0 S2.6a (C4): совместимость компонентов реестра с ядром нового
+    // проекта проверяется ДО создания файлов/скачивания (структурированная
+    // ошибка what/why/action).
+    if !components.is_empty() {
+        let registry = crate::registry::ComponentRegistry::builtin();
+        let core = semver::Version::parse(LIGHT_DEPENDENCY_VERSION)?;
+        for component in &components {
+            let crate_name = component.crate_name();
+            if let Some(info) = registry.by_name(crate_name)
+                && let Err(diag) =
+                    crate::compatibility::precheck_init_component(crate_name, info, &core)
+            {
+                return Err(Error::Incompatible {
+                    component: crate_name.to_string(),
+                    reason: diag.why,
+                });
+            }
+        }
+    }
 
     // ТЗ 0.21.0: headless-ветка — отдельный план, без GUI.
     if options.headless {

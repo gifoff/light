@@ -12,11 +12,15 @@ pub mod capabilities;
 pub mod cargo;
 /// Автоматическая проверка недостающих компонентов перед dev/build.
 pub mod check;
+/// ТЗ 0.25.0 S2.6a (C4): проверка совместимости компонентов до скачивания.
+pub mod compatibility;
 /// Супервизор `light dev`: горячая перезагрузка приложения с восстановлением
 /// состояния.
 pub mod dev;
 /// ТЗ 0.16.0: клиент DevTools по TCP (TREE/LAYOUT/FIND/TYPE/KEY/SHOT и др.).
 pub mod devtools;
+/// ТЗ 0.25.0 S2.6a (C4): единая диагностика «что → почему → что делать».
+pub mod diagnostics;
 pub mod doctor;
 pub mod edit;
 /// Типы ошибок CLI.

@@ -4187,3 +4187,273 @@ fn devtools_help_and_help_listing() {
         );
     }
 }
+
+// ─────────────── 0.25.0 S2.6a (C1/C4): build/dev --json/--quiet + Diagnostic ───────────────
+
+/// C1: `light build --json` — ровно один JSON-объект в stdout, без человеческих
+/// строк; фазы/тайминги, exit 0, stderr пуст.
+#[test]
+fn build_json_emits_single_report_with_phases() {
+    let dir = temp_copy("dev-dummy");
+    let output = light()
+        .arg("build")
+        .arg("--json")
+        .arg(dir.path())
+        .timeout(std::time::Duration::from_secs(180))
+        .output()
+        .expect("run light build --json");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit 0 expected, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(stderr.is_empty(), "stderr пуст при --json: {stderr}");
+    assert!(
+        !stdout.contains("⏳") && !stdout.contains("Бинарный файл:"),
+        "нет человеческих строк в --json: {stdout}"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "ровно одна строка JSON: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(lines[0]).expect("валидный JSON");
+    assert_eq!(v["ok"], true);
+    assert!(v["total_ms"].is_u64());
+    let phases = v["phases"].as_array().expect("phases array");
+    let names: Vec<&str> = phases.iter().filter_map(|p| p["name"].as_str()).collect();
+    for expected in ["check_components", "cargo_build", "locate_binary"] {
+        assert!(names.contains(&expected), "нет фазы {expected}: {names:?}");
+    }
+    for phase in phases {
+        assert_eq!(phase["status"], "finished");
+        assert!(phase["duration_ms"].is_u64());
+    }
+    assert!(
+        v["binary"]
+            .as_str()
+            .is_some_and(|p| p.contains("dev-dummy"))
+    );
+    assert!(v["size"].as_u64().is_some_and(|s| s > 0));
+    assert!(v.get("error").is_none());
+}
+
+/// C1: `light build --quiet` — без прогресса/статуса, итог (бинарник/размер)
+/// остаётся в stdout, stderr пуст, exit 0.
+#[test]
+fn build_quiet_suppresses_progress_keeps_result() {
+    let dir = temp_copy("dev-dummy");
+    let output = light()
+        .arg("build")
+        .arg("--quiet")
+        .arg(dir.path())
+        .timeout(std::time::Duration::from_secs(180))
+        .output()
+        .expect("run light build --quiet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit 0 expected, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(stderr.is_empty(), "stderr пуст при --quiet: {stderr}");
+    assert!(
+        !stdout.contains("⏳") && !stdout.contains("Сборка"),
+        "прогресс/статус подавлены: {stdout}"
+    );
+    assert!(
+        stdout.contains("Бинарный файл:") && stdout.contains("Размер:"),
+        "итог сохранён: {stdout}"
+    );
+}
+
+/// C4: человекочитаемая ошибка содержит «что → почему → что делать» с
+/// сохранением прежней подстроки.
+#[test]
+fn non_json_error_includes_why_and_action() {
+    let scratch = scratch_dir("diag-format");
+    let missing = scratch.path().join("nope");
+    let output = light()
+        .arg("check")
+        .arg("--path")
+        .arg(&missing)
+        .output()
+        .expect("run light check");
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("Cargo.toml не найден"), "{err}");
+    assert!(err.contains("Why:"), "why отсутствует: {err}");
+    assert!(err.contains("How to fix:"), "action отсутствует: {err}");
+}
+
+/// C1: `dev --detach --quiet` сохраняет JSON-контракт detach в stdout,
+/// подавляя человеческие строки (stderr пуст).
+#[test]
+fn dev_detach_quiet_keeps_json_contract() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("dev-dummy");
+    let guard = DevInstanceGuard::new(dir.path());
+    let output = light()
+        .arg("dev")
+        .arg("--detach")
+        .arg("--quiet")
+        .arg("--no-web")
+        .arg("--timeout")
+        .arg("60")
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run light dev --detach --quiet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit 0 expected, got {:?}; stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(
+        stderr.trim().is_empty(),
+        "stderr пуст в detach --quiet: {stderr}"
+    );
+    let first_line = stdout.lines().next().expect("JSON в stdout");
+    let json: serde_json::Value = serde_json::from_str(first_line).expect("валидный JSON detach");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["phase"], "ready");
+    assert!(
+        !stdout.contains("PID: "),
+        "человеческие строки подавлены: {stdout}"
+    );
+    let _ = guard;
+}
+
+/// C1: foreground `dev --quiet` подавляет статусные строки, ошибки остаются
+/// в stderr (missing-form, non-TTY → exit 1 с подсказкой `light add`).
+#[test]
+fn dev_quiet_suppresses_status_but_keeps_errors() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("missing-form");
+    let output = light()
+        .arg("dev")
+        .arg("--quiet")
+        .arg("--no-web")
+        .current_dir(dir.path())
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .expect("run light dev --quiet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !stdout.contains("⏳") && !stderr.contains("⏳ Запуск"),
+        "статус подавлен: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("light add light-fw-element-form"),
+        "ошибка/подсказка в stderr: {stderr}"
+    );
+}
+
+/// C1: foreground `dev --json` — NDJSON-события; на ошибке (missing-form)
+/// ровно одна строка `{"event":"error","diagnostic":{code,what,why,action}}`.
+#[test]
+fn dev_json_foreground_emits_ndjson_error_event() {
+    let _guard = dev_instance_lock();
+    let dir = temp_copy("missing-form");
+    let output = light()
+        .arg("dev")
+        .arg("--json")
+        .arg("--no-web")
+        .current_dir(dir.path())
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .expect("run light dev --json");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1));
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "одна NDJSON-строка: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(lines[0]).expect("NDJSON JSON");
+    assert_eq!(v["event"], "error");
+    assert_eq!(v["diagnostic"]["code"], "missing_components");
+    assert!(
+        v["diagnostic"]["what"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        v["diagnostic"]["why"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        v["diagnostic"]["action"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+}
+
+/// C1: `build --json` при ошибке (missing-form, non-TTY) — ровно один JSON
+/// `BuildReport` с `ok:false`, проваленной фазой и `error`-диагностикой.
+#[test]
+fn build_json_error_reports_diagnostic() {
+    let dir = temp_copy("missing-form");
+    let output = light()
+        .arg("build")
+        .arg("--json")
+        .arg(dir.path())
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .expect("run light build --json (error)");
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "один JSON-объект: {stdout}");
+    let v: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON BuildReport");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "missing_components");
+    assert!(v["error"]["what"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(v["error"]["why"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(v["error"]["action"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(v["phases"][0]["name"], "check_components");
+    assert_eq!(v["phases"][0]["status"], "failed");
+}
+
+/// C4: `light update --dry-run` на проекте со старым ядром `light-fw`
+/// отклоняет несовместимый компонент до сети/обновления; ошибка —
+/// what/why/action с сохранением подстроки «несовместим».
+#[test]
+fn update_incompatible_core_cli_diagnostic() {
+    let dir = scratch_dir("update-incompat");
+    let minor = LIGHT_VERSION
+        .split('.')
+        .nth(1)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1);
+    let old_core = format!("0.{}.0", minor.saturating_sub(1));
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"{old_core}\"\nlight-fw-element-form = \"0.0.1\"\n"
+        ),
+    )
+    .expect("write Cargo.toml");
+    let output = light()
+        .arg("update")
+        .arg(dir.path())
+        .arg("--dry-run")
+        .output()
+        .expect("run light update --dry-run");
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("несовместим"), "{err}");
+    assert!(err.contains("Why:"), "{err}");
+    assert!(err.contains("How to fix:"), "{err}");
+    assert!(err.contains("light add light-fw-element-form@"), "{err}");
+    assert!(err.contains(&old_core), "{err}");
+    // Cargo.toml не изменён.
+    let text = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read");
+    assert!(text.contains("light-fw-element-form = \"0.0.1\""), "{text}");
+}

@@ -4,14 +4,25 @@
 //! аргументами), затем находит собранный бинарный файл и выводит его путь
 //! и размер. Перед сборкой автоматически проверяет наличие недостающих
 //! компонентов.
+//!
+//! ТЗ 0.25.0 S2.6a (C1): фазы (`check_components`, `cargo_build`,
+//! `locate_binary`) с таймингами; `--json` — ровно один JSON-объект
+//! [`light_fw_cli_core::build::BuildReport`] в stdout; `--quiet` подавляет
+//! прогресс/статус (итоговые строки о бинарнике остаются в stdout, ошибки —
+//! в stderr).
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::time::Instant;
 
-use light_fw_cli_core::build::{self, BuildOptions};
-use light_fw_cli_core::check::{
-    AutoInstallMode, InteractionPolicy, ensure_components_present_with_policy, env_noninteractive,
+use light_fw_cli_core::build::{
+    self, BuildOptions, BuildPhaseStatus, BuildReport, BuildTimings, human_status_enabled,
 };
+use light_fw_cli_core::check::{
+    AutoInstallMode, InteractionPolicy, ensure_components_present_with_policy_quiet,
+    env_noninteractive,
+};
+use light_fw_cli_core::diagnostics::Diagnostic;
 use light_fw_cli_core::process::SystemRunner;
 
 use crate::interaction;
@@ -41,6 +52,15 @@ pub struct BuildArgs {
     /// и инструкции `light add`. Альтернативное имя: `--no-auto-install`.
     #[arg(long, alias = "no-auto-install", conflicts_with = "yes")]
     pub no: bool,
+    /// ТЗ 0.25.0 S2.6a: машиночитаемый вывод — ровно один JSON-объект
+    /// (`BuildReport`: `ok`, `total_ms`, `phases[]`, `binary?`, `size?`,
+    /// `error?`).
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+    /// ТЗ 0.25.0 S2.6a: подавить прогресс/человекочитаемый статус (ошибки
+    /// остаются в stderr; итоговые строки о бинарнике сохраняются).
+    #[arg(long, default_value_t = false)]
+    pub quiet: bool,
     /// Дополнительные аргументы cargo (передаются как есть).
     #[arg(trailing_var_arg = true)]
     pub extra: Vec<String>,
@@ -87,15 +107,39 @@ fn bin_name_from_metadata(cwd: &std::path::Path) -> anyhow::Result<String> {
     anyhow::bail!("не удалось определить имя бинарного файла");
 }
 
+/// Печатает JSON-отчёт об ошибке и возвращает код 1 (для `--json`).
+fn finish_json_error(mut timings: BuildTimings, started: Instant, error: Diagnostic) -> i32 {
+    timings.finish(started);
+    let mut report = BuildReport::from_timings(false, &timings);
+    report.error = Some(error);
+    println!("{}", report.to_json());
+    1
+}
+
 /// Точка входа подкоманды `light build`.
 pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
     let release = args.release && !args.no_release;
     let cwd = PathBuf::from(&args.path);
+    let started = Instant::now();
+    let mut timings = BuildTimings::new();
+    let human = human_status_enabled(args.quiet, args.json);
+
     if !cwd.exists() {
-        anyhow::bail!("каталог {} не существует", args.path.display());
+        let what = format!("каталог {} не существует", args.path.display());
+        if args.json {
+            let diag = Diagnostic::new(
+                "invalid_path",
+                what,
+                "указанный путь не найден на диске",
+                "укажите существующий каталог проекта `light build <путь>`",
+            );
+            return Ok(finish_json_error(timings, started, diag));
+        }
+        anyhow::bail!("{what}");
     }
 
     // Автоматическая проверка компонентов перед сборкой (C2: явная политика).
+    let check_phase = Instant::now();
     let mut install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
         // ТЗ 0.17.2: автоподгрузка явно уважает дефолтные фичи `light-fw`
         // (не отключает их); опция прописана в обоих вызовах.
@@ -125,37 +169,105 @@ pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
         agent: false,
         prompt_timeout: std::time::Duration::from_secs(30),
     };
-    let ready = ensure_components_present_with_policy(
+    let ready = match ensure_components_present_with_policy_quiet(
         &cwd,
         &mut install_fn,
         &policy,
         &mut |names, timeout| interaction::prompt_install(names, timeout),
-    )?;
+        args.quiet || args.json,
+    ) {
+        Ok(ready) => ready,
+        Err(e) => {
+            timings.record(
+                "check_components",
+                BuildPhaseStatus::Failed,
+                check_phase,
+                Some(e.to_string()),
+            );
+            if args.json {
+                return Ok(finish_json_error(timings, started, e.diagnostic()));
+            }
+            return Err(e.into());
+        }
+    };
     if !ready {
+        timings.record(
+            "check_components",
+            BuildPhaseStatus::Failed,
+            check_phase,
+            Some("missing components".to_string()),
+        );
+        if args.json {
+            let diag = Diagnostic::new(
+                "missing_components",
+                "light build: недостающие компоненты не установлены",
+                "в шаблонах проекта используются компоненты, отсутствующие в зависимостях",
+                "установите их вручную (`light add <компонент>`) или повторите с `--yes`",
+            );
+            return Ok(finish_json_error(timings, started, diag));
+        }
         return Ok(1);
     }
+    timings.record(
+        "check_components",
+        BuildPhaseStatus::Finished,
+        check_phase,
+        None,
+    );
 
     let opts = BuildOptions {
         release,
         features: args.features.clone(),
         no_default_features: args.no_default_features,
         extra_cargo_args: args.extra.clone(),
+        quiet: args.quiet || args.json,
     };
 
-    eprintln!(
-        "⏳ Сборка (cargo build{})…",
-        if release { " --release" } else { "" }
-    );
+    if human {
+        eprintln!(
+            "⏳ Сборка (cargo build{})…",
+            if release { " --release" } else { "" }
+        );
+    }
 
+    let cargo_phase = Instant::now();
     let runner = SystemRunner;
-    let _output = build::run_build(&runner, &cwd, &opts)?;
+    if let Err(e) = build::run_build(&runner, &cwd, &opts) {
+        timings.record(
+            "cargo_build",
+            BuildPhaseStatus::Failed,
+            cargo_phase,
+            Some(e.to_string()),
+        );
+        if args.json {
+            return Ok(finish_json_error(timings, started, e.diagnostic()));
+        }
+        return Err(e.into());
+    }
+    timings.record("cargo_build", BuildPhaseStatus::Finished, cargo_phase, None);
 
     // Определяем имя бинарного файла.
+    let locate_phase = Instant::now();
     let bin_name = match bin_name_from_metadata(&cwd) {
         Ok(name) => name,
         Err(_) => {
-            // Fallback: используем имя пакета.
-            eprintln!("light build: не удалось определить имя бинарника, пропускаю поиск файла");
+            timings.record(
+                "locate_binary",
+                BuildPhaseStatus::Finished,
+                locate_phase,
+                Some("binary_name_not_detected".to_string()),
+            );
+            timings.finish(started);
+            if args.json {
+                let report = BuildReport::from_timings(true, &timings);
+                println!("{}", report.to_json());
+                return Ok(0);
+            }
+            if !args.quiet {
+                eprintln!(
+                    "light build: не удалось определить имя бинарника, пропускаю поиск файла"
+                );
+            }
             return Ok(0);
         }
     };
@@ -163,11 +275,32 @@ pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
     // Ищем бинарный файл.
     let target_dir = cwd.join("target");
     let binary_path = build::locate_binary(&target_dir, &bin_name, release)?;
+    let size = if binary_path.exists() {
+        Some(
+            std::fs::metadata(&binary_path)
+                .map(|m| m.len())
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
+    timings.record(
+        "locate_binary",
+        BuildPhaseStatus::Finished,
+        locate_phase,
+        (size.is_none()).then(|| "binary_not_found".to_string()),
+    );
+    timings.finish(started);
 
-    if binary_path.exists() {
-        let size = std::fs::metadata(&binary_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
+    if args.json {
+        let mut report = BuildReport::from_timings(true, &timings);
+        report.binary = Some(binary_path.display().to_string());
+        report.size = size;
+        println!("{}", report.to_json());
+        return Ok(0);
+    }
+
+    if let Some(size) = size {
         println!("Бинарный файл: {}", binary_path.display());
         println!("Размер: {}", build::format_size(size));
     } else {

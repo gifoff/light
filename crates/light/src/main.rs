@@ -89,7 +89,17 @@ fn main() {
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("{error}");
+            // ТЗ 0.25.0 S2.6a (C4): ключевые ошибки — через единый формат
+            // «что → почему → что делать»; `what` сохраняет прежний текст.
+            if let Some(e) = error.downcast_ref::<light_fw_cli_core::error::Error>() {
+                eprintln!("{}", e.diagnostic());
+            } else if let Some(e) =
+                error.downcast_ref::<light_fw_cli_core::devtools::DevtoolsError>()
+            {
+                eprintln!("{}", e.diagnostic());
+            } else {
+                eprintln!("{error}");
+            }
             std::process::exit(light_fw_cli_core::output::EXIT_ERROR);
         }
     }

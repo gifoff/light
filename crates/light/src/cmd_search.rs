@@ -335,17 +335,28 @@ fn interactive_loop(
 }
 
 mod cmd_search_internal {
-    use super::{ChoiceResult, RegistryClient, SearchResult};
+    use super::{ChoiceResult, SearchResult};
     use dialoguer::Confirm;
     use light_fw_cli_core::fetch::RemoteRegistry;
     use light_fw_cli_core::metadata::ComponentMetadata;
 
     /// Валидирует выбранный компонент и обрабатывает warnings.
     pub fn validate_and_report(
-        client: &RegistryClient,
+        client: &dyn RemoteRegistry,
         choice: &SearchResult,
-        _project_root: &std::path::Path,
+        project_root: &std::path::Path,
     ) -> anyhow::Result<ComponentMetadata, ChoiceResult> {
+        // ТЗ 0.25.0 S2.6a (C4): проверка совместимости по встроенному реестру
+        // и конфигурации проекта ДО скачивания `.crate` (при несовместимости
+        // `download_crate` не вызывается).
+        let registry = light_fw_cli_core::registry::ComponentRegistry::builtin();
+        if let Err(diag) = light_fw_cli_core::compatibility::precheck_search_selection(
+            project_root,
+            &choice.name,
+            &registry,
+        ) {
+            return Err(ChoiceResult::Fatal(diag.to_string()));
+        }
         let bytes = match client.download_crate(&choice.name, &choice.version) {
             Ok(b) => b,
             Err(e) => {
@@ -490,5 +501,89 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// ТЗ 0.25.0 S2.6a (C4): несовместимый компонент отсекается по встроенному
+    /// реестру и Cargo.toml проекта ДО скачивания `.crate` — счётчик запросов
+    /// загрузки остаётся 0, ошибка структурированная (what/why/action).
+    #[test]
+    fn incompatible_component_is_rejected_before_download() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingRemote {
+            downloads: Arc<AtomicUsize>,
+        }
+        impl RemoteRegistry for CountingRemote {
+            fn download_crate(
+                &self,
+                _name: &str,
+                _version: &str,
+            ) -> light_fw_cli_core::Result<Vec<u8>> {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                Err(light_fw_cli_core::error::Error::Offline(
+                    "mock: download".to_string(),
+                ))
+            }
+        }
+
+        let registry = light_fw_cli_core::registry::ComponentRegistry::builtin();
+        let info = registry
+            .by_name("light-fw-element-form")
+            .expect("bundled component");
+        let required_minor = info.core_requirement.comparators[0].minor.unwrap_or(0);
+        let old_core = format!("0.{}.0", required_minor.saturating_sub(1));
+        let dir = std::env::temp_dir().join(format!(
+            "light-s2.6a-search-predownload-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                 [dependencies]\nlight-fw = \"{old_core}\"\n"
+            ),
+        )
+        .expect("write Cargo.toml");
+
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let client = CountingRemote {
+            downloads: Arc::clone(&downloads),
+        };
+        let choice = SearchResult {
+            name: info.name.clone(),
+            version: info.latest_version.to_string(),
+            description: String::new(),
+            official: true,
+            downloads: 0,
+            link: String::new(),
+            already_installed: false,
+        };
+        let err = cmd_search_internal::validate_and_report(&client, &choice, &dir)
+            .expect_err("должна быть Fatal-ошибка несовместимости");
+        match err {
+            ChoiceResult::Fatal(msg) => {
+                assert!(msg.contains("несовместим"), "what: {msg}");
+                assert!(msg.contains("Why:"), "why: {msg}");
+                assert!(msg.contains("How to fix:"), "action: {msg}");
+                assert!(msg.contains(&old_core), "текущее ядро: {msg}");
+                assert!(
+                    msg.contains(&info.core_requirement.to_string()),
+                    "требуемое ядро: {msg}"
+                );
+            }
+            _ => panic!("ожидался ChoiceResult::Fatal"),
+        }
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            0,
+            "скачивание .crate не должно начинаться при несовместимости"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

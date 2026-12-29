@@ -60,6 +60,11 @@ pub struct DevArgs {
     /// ТЗ 0.25.0 S2.4: не создавать/не финализировать agent-сессию даже при
     /// `--agent` (машинный запуск без recorder). Без `--agent` — no-op.
     pub no_session: bool,
+    /// ТЗ 0.25.0 S2.6a: подавить прогресс/человекочитаемые статусные строки
+    /// (`--quiet`); ошибки остаются в stderr.
+    pub quiet: bool,
+    /// ТЗ 0.25.0 S2.6a: NDJSON-события в stdout (`--json` в foreground).
+    pub json: bool,
 }
 
 /// Чистый разбор сырых аргументов командной строки в [`DevArgs`].

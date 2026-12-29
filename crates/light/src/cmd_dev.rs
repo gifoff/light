@@ -9,14 +9,16 @@ use std::path::Path;
 
 use light_fw_cli_core::check::{
     AutoInstallMode, InteractionDecision, InteractionPolicy, PromptAnswer, build_check_report,
-    decide_interaction, ensure_components_present_with_policy, env_noninteractive,
+    decide_interaction, ensure_components_present_with_policy_quiet, env_noninteractive,
 };
+use light_fw_cli_core::dev::events::error_event_json;
 use light_fw_cli_core::dev::{
     BuildStatus, DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DetachDecision, DetachFailure,
     DetachTracker, DevInstance, DevPhase, ENV_DETACH_CHILD, ReadyDecision, StopOutcome,
     current_sidecar, instance::Sidecar, live_sidecar, not_ready_json, parse_dev_command,
     run_with_instance, session_dir as sidecar_session_dir, status_json, wait_ready_step,
 };
+use light_fw_cli_core::diagnostics::Diagnostic;
 use light_fw_cli_core::output::{EXIT_NOT_READY, error_json};
 use light_fw_devtools_web::{config, server};
 
@@ -97,6 +99,11 @@ pub struct DevArgs {
     /// `--agent` — no-op.
     #[arg(long, default_value_t = false)]
     pub no_session: bool,
+    /// ТЗ 0.25.0 S2.6a: подавить спиннер/прогресс/человекочитаемые статусные
+    /// строки (ошибки остаются в stderr; JSON-контракт `--detach`/`--status`/
+    /// `--stop` сохраняется).
+    #[arg(long, default_value_t = false)]
+    pub quiet: bool,
     /// Дополнительные флаги cargo (включая `--`, если нужно передать аргументы
     /// самому приложению). Пример: `--release`.
     #[arg(trailing_var_arg = true)]
@@ -117,6 +124,7 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     if args.status {
         return status_dev(&project_root, &args);
     }
+    let human = !args.quiet && !args.json;
     // Автоматическая проверка компонентов перед запуском (C2: явная политика).
     if project_root.join("Cargo.toml").exists() {
         let mut install_fn = |name: &str| -> light_fw_cli_core::Result<()> {
@@ -159,13 +167,25 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             agent: args.agent,
             prompt_timeout: std::time::Duration::from_secs(30),
         };
-        let ready = ensure_components_present_with_policy(
+        let ready = ensure_components_present_with_policy_quiet(
             &project_root,
             &mut install_fn,
             &policy,
             &mut |names, timeout| interaction::prompt_install(names, timeout),
+            args.quiet || args.json,
         )?;
         if !ready {
+            if args.json {
+                println!(
+                    "{}",
+                    error_event_json(&Diagnostic::new(
+                        "missing_components",
+                        "light dev: недостающие компоненты не установлены",
+                        "в проекте используются компоненты, которых нет в зависимостях",
+                        "установите вручную (`light add <компонент>`) или запустите с `--yes`",
+                    ))
+                );
+            }
             return Ok(1);
         }
 
@@ -186,10 +206,21 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             Ok(report) => report,
             Err(e) => {
                 eprintln!("light dev: не удалось построить отчёт `light check`: {e}");
+                if args.json {
+                    println!(
+                        "{}",
+                        error_event_json(&Diagnostic::new(
+                            "check_failed",
+                            format!("light dev: не удалось построить отчёт `light check`: {e}"),
+                            "ошибка проверки проекта перед запуском",
+                            "запустите `light check` и исправьте ошибки",
+                        ))
+                    );
+                }
                 return Ok(1);
             }
         };
-        if !check_report.available.is_empty() || !check_report.unknown.is_empty() {
+        if human && (!check_report.available.is_empty() || !check_report.unknown.is_empty()) {
             eprintln!("\n🔍 Light: обнаружены кастомные теги в шаблонах проекта:\n");
             for a in &check_report.available {
                 eprintln!(
@@ -234,12 +265,36 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
                     eprintln!(
                         "Для автоматической установки добавьте флаг --yes (или установите вручную)."
                     );
+                    if args.json {
+                        let names: Vec<String> = check_report
+                            .available
+                            .iter()
+                            .map(|a| a.crate_name.clone())
+                            .collect();
+                        println!(
+                            "{}",
+                            error_event_json(&Diagnostic::new(
+                                "missing_components",
+                                format!(
+                                    "light dev: не установлены компоненты: {}",
+                                    names.join(", ")
+                                ),
+                                "кастомные теги требуют плагинов, которых нет в зависимостях",
+                                format!(
+                                    "выполните `light add {}` или запустите с `--yes`",
+                                    names.first().cloned().unwrap_or_default()
+                                ),
+                            ))
+                        );
+                    }
                     return Ok(1);
                 }
             };
             if install_all {
                 for a in &check_report.available {
-                    eprintln!("⏳ Устанавливаю {} …", a.crate_name);
+                    if human {
+                        eprintln!("⏳ Устанавливаю {} …", a.crate_name);
+                    }
                     if let Err(e) = (install_fn)(&a.crate_name) {
                         eprintln!(
                             "❌ Не удалось установить {}: {e}\n   Попробуйте вручную: light add {}",
@@ -247,9 +302,11 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
                         );
                         return Ok(1);
                     }
-                    eprintln!("✅ {} установлен", a.crate_name);
+                    if human {
+                        eprintln!("✅ {} установлен", a.crate_name);
+                    }
                 }
-            } else {
+            } else if human {
                 for a in &check_report.available {
                     eprintln!(
                         "   ⚠️ Отказано. Сборка может не пройти, пока <{}> не подключён.",
@@ -259,13 +316,32 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             }
         }
         if !check_report.unknown.is_empty() {
-            eprintln!();
+            if human {
+                eprintln!();
+            }
             for t in &check_report.unknown {
                 eprintln!(
                     "   ❌ <{t}> — неизвестный тег. Проверьте опечатку или найдите плагин: `light search {t}`"
                 );
             }
-            eprintln!();
+            if human {
+                eprintln!();
+            }
+            if args.json {
+                let tags = check_report.unknown.join(", ");
+                println!(
+                    "{}",
+                    error_event_json(&Diagnostic::new(
+                        "unknown_tags",
+                        format!("light dev: неизвестные теги: {tags}"),
+                        "теги не входят в ядро и отсутствуют в реестре компонентов",
+                        format!(
+                            "проверьте опечатку или найдите плагин: `light search {}`",
+                            check_report.unknown[0]
+                        ),
+                    ))
+                );
+            }
             return Ok(1);
         }
     }
@@ -317,16 +393,21 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     // Повторно разбираем через чистую функцию `parse_dev_command`, чтобы
     // поведение CLI полностью соответствовало логике библиотеки (и чтобы
     // тесты могли покрывать именно её).
-    let parsed = parse_dev_command(&raw);
-    eprintln!(
-        "⏳ Запуск (cargo run{} --features dev-mode {})",
-        parsed
-            .package
-            .as_ref()
-            .map(|p| format!(" -p {p}"))
-            .unwrap_or_default(),
-        parsed.extra_cargo_args.join(" "),
-    );
+    let mut parsed = parse_dev_command(&raw);
+    // ТЗ 0.25.0 S2.6a: quiet/json — не аргументы cargo, а режим вывода dev.
+    parsed.quiet = args.quiet;
+    parsed.json = args.json;
+    if human {
+        eprintln!(
+            "⏳ Запуск (cargo run{} --features dev-mode {})",
+            parsed
+                .package
+                .as_ref()
+                .map(|p| format!(" -p {p}"))
+                .unwrap_or_default(),
+            parsed.extra_cargo_args.join(" "),
+        );
+    }
     // ТЗ PHASE3-04: единственный экземпляр `light dev` на проект. Захватываем
     // lock + sidecar ДО Web UI: если предыдущий экземпляр есть — останавливаем
     // его; если порт DevTools занят чужим процессом — выходим с ошибкой
@@ -347,6 +428,17 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
         Err(e) => {
             eprintln!("light dev: {}", e);
             eprintln!("light dev: остановите предыдущий экземпляр: `light dev --stop`");
+            if args.json {
+                println!(
+                    "{}",
+                    error_event_json(&Diagnostic::new(
+                        "dev_instance_failed",
+                        format!("light dev: {e}"),
+                        "не удалось занять единственный экземпляр light dev / порт DevTools",
+                        "остановите предыдущий экземпляр: `light dev --stop`",
+                    ))
+                );
+            }
             return Ok(1);
         }
     };
@@ -376,6 +468,17 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
                 let p = args.web_port.unwrap_or(web_cfg.port);
                 eprintln!("light dev: web UI порт {p} занят: {msg}");
                 eprintln!("light dev: освободите порт, укажите --web-port <p> или --no-web");
+                if args.json {
+                    println!(
+                        "{}",
+                        error_event_json(&Diagnostic::new(
+                            "dev_web_port_busy",
+                            format!("light dev: web UI порт {p} занят: {msg}"),
+                            format!("порт {p} уже занят другим процессом"),
+                            "освободите порт, укажите `--web-port <p>` или `--no-web`",
+                        ))
+                    );
+                }
                 return Ok(1);
             }
             None => {
@@ -396,7 +499,21 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
     // Ядро CLI не тянет anyhow; здесь, в бинарном слое, переводим в anyhow.
     let code = match run_with_instance(&parsed, &mut instance) {
         Ok(code) => code,
-        Err(e) => return Err(anyhow::anyhow!("{e}")),
+        Err(e) => {
+            if args.json {
+                println!(
+                    "{}",
+                    error_event_json(&Diagnostic::new(
+                        "dev_run_failed",
+                        format!("light dev: {e}"),
+                        "ошибка выполнения супервизора light dev",
+                        "проверьте лог и повторите `light dev --verbose`",
+                    ))
+                );
+                return Ok(1);
+            }
+            return Err(anyhow::anyhow!("{e}"));
+        }
     };
 
     // ТЗ 0.18.0: останавливаем web UI DevTools (блокирующее join до 3 c).
@@ -637,6 +754,9 @@ fn build_detached_child_args(args: &DevArgs) -> Vec<String> {
     }
     if args.no_session {
         child_args.push("--no-session".into());
+    }
+    if args.quiet {
+        child_args.push("--quiet".into());
     }
     if args.yes {
         child_args.push("--yes".into());
@@ -942,7 +1062,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
     // он не установит ничего автоматически).
     let child_args = build_detached_child_args(args);
 
-    if !args.json {
+    if !args.json && !args.quiet {
         eprintln!(
             "light dev: --detach — запускаю в фоне: {:?} (лог → {})",
             child_args,
@@ -1116,7 +1236,7 @@ fn run_detached(args: &DevArgs, project_root: &Path) -> anyhow::Result<i32> {
             if let Ok(s) = serde_json::to_string(&out) {
                 println!("{s}");
             }
-            if !args.json {
+            if !args.json && !args.quiet {
                 println!("PID: {pid}");
                 println!("DevTools port: {}", info.devtools_port);
                 match info.web_port {
@@ -1184,6 +1304,7 @@ mod tests {
             status: false,
             wait_ready: false,
             no_session: false,
+            quiet: false,
             extra_cargo_args: vec![],
         }
     }
@@ -1262,6 +1383,14 @@ mod tests {
         args.no_session = true;
         let child_args = build_detached_child_args(&args);
         assert_eq!(child_args, vec!["dev", "--agent", "--no-session"]);
+    }
+
+    #[test]
+    fn build_detached_child_args_forwards_quiet() {
+        let mut args = dev_args();
+        args.quiet = true;
+        let child_args = build_detached_child_args(&args);
+        assert_eq!(child_args, vec!["dev", "--quiet"]);
     }
 
     #[test]

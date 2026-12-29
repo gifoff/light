@@ -28,6 +28,8 @@ pub mod args;
 /// Хеширование файлов, классификация изменений, машина состояний пересборки
 /// и утилиты для работы с бинарником (`bin_name`, `fresh_bin_path`).
 pub mod build;
+/// ТЗ 0.25.0 S2.6a: NDJSON-события `light dev --json` (phase/build/ready/error).
+pub mod events;
 /// Единственный экземпляр `light dev` на проект: lock-файл, sidecar-состояние,
 /// остановка предыдущего экземпляра, идентификация Light по протоколу DevTools
 /// (`PING` → `PONG`).

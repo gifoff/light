@@ -168,16 +168,16 @@ pub fn plan_add_with_catalog(
     // версии дают версию ядра.
     let core = crate::manifest::resolve_core_version(project_root)?;
     if let Some(core) = &core
-        && !component.core.matches(core)
+        && !crate::compatibility::core_matches(&component.core, core)
     {
         // Ядро проекта несовместимо с версией из реестра (например, проект на
         // 0.16, а реестр требует ^0.17). Не падаем сразу: пробуем найти свежую
         // совместимую версию компонента — сначала в локальном workspace/vendor,
         // затем на crates.io (через `remote`, без сети возвращает `None`).
-        // Если ничего нет — выдаём понятную ошибку с инструкцией.
+        // Если ничего нет — выдаём понятную ошибку с инструкцией (C4).
         let fresh = catalog
             .resolve_local(name)?
-            .and_then(|c| c.core.matches(core).then_some(c))
+            .and_then(|c| crate::compatibility::core_matches(&c.core, core).then_some(c))
             .or_else(|| catalog.resolve_remote_latest(name).ok().flatten());
         component = match fresh {
             Some(fresh) => fresh,
@@ -188,11 +188,12 @@ pub fn plan_add_with_catalog(
                     .unwrap_or_else(|| component.version.to_string());
                 return Err(Error::Incompatible {
                     component: name.to_string(),
-                    reason: format!(
-                        "Компонент {name} требует ядро {}, но в проекте {core}. \
-                         Обновите проект до версии ядра, совместимой с {}, \
-                         или установите компонент вручную: light add {name}@{mv}",
-                        component.core, component.core,
+                    reason: crate::compatibility::incompatible_reason(
+                        name,
+                        &component.core,
+                        core,
+                        &mv,
+                        &component.light_features,
                     ),
                 });
             }
