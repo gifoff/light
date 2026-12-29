@@ -11,6 +11,7 @@ mod cmd_doctor;
 mod cmd_info;
 mod cmd_init;
 mod cmd_lock;
+mod cmd_pack;
 mod cmd_publish;
 mod cmd_remove;
 mod cmd_search;
@@ -54,6 +55,8 @@ enum Command {
     Vendor(cmd_vendor::VendorArgs),
     /// Опубликовать крейты воркспейса в crates.io.
     Publish(cmd_publish::PublishArgs),
+    /// Signed deterministic component packs (build/inspect).
+    Pack(cmd_pack::PackArgs),
     /// Собрать приложение в release-режиме (`light build [ПУТЬ]`).
     Build(cmd_build::BuildArgs),
     /// Разработать приложение Light с горячей перезагрузкой и восстановлением
@@ -87,6 +90,7 @@ fn main() {
         Command::Update(args) => cmd_update::run(args),
         Command::Vendor(args) => cmd_vendor::run(args),
         Command::Publish(args) => cmd_publish::run(args),
+        Command::Pack(args) => cmd_pack::run(args),
         Command::Build(args) => cmd_build::run(args),
         #[cfg(feature = "dev")]
         Command::Dev(args) => cmd_dev::run(args),
