@@ -402,6 +402,100 @@ mod tests {
     /// `default-features = false` в `Cargo.toml` нового проекта. Зависимость
     /// `light-fw` должна остаться с дефолтными фичами (строка или inline-таблица
     /// с `version`/`features`, но без `default-features = false`).
+    fn report_text(
+        name: &str,
+        headless: bool,
+        minimal: bool,
+        template: Option<InitTemplate>,
+    ) -> String {
+        InitReport {
+            directory: PathBuf::from(name),
+            files: vec![PathBuf::from("Cargo.toml")],
+            lockfile: !minimal && !headless,
+            headless,
+            minimal,
+            template,
+        }
+        .to_text()
+    }
+
+    #[test]
+    fn report_default_shows_window_and_next_steps() {
+        let text = report_text("demo", false, false, None);
+        assert!(text.contains("✓ Проект создан"), "{text}");
+        assert!(text.contains("cd \"demo\" && cargo run"), "{text}");
+        assert!(text.contains("Hello, Light!"), "{text}");
+        assert!(text.contains("light dev"), "{text}");
+        assert!(text.contains("hot reload"), "{text}");
+        assert!(text.contains("light doctor"), "{text}");
+        assert!(text.contains("light check"), "{text}");
+        assert!(text.contains("light add"), "{text}");
+    }
+
+    #[test]
+    fn report_template_shows_template_expectation() {
+        for (template, needle) in [
+            (InitTemplate::Counter, "Light Counter"),
+            (InitTemplate::Todo, "Light Todo"),
+            (InitTemplate::Calculator, "Light Calculator"),
+        ] {
+            let text = report_text("demo", false, false, Some(template));
+            assert!(text.contains(needle), "{text}");
+            assert!(text.contains("light dev"), "{text}");
+        }
+    }
+
+    #[test]
+    fn report_headless_shows_console_expectation_without_window() {
+        let text = report_text("demo", true, false, None);
+        assert!(text.contains("cd \"demo\" && cargo run"), "{text}");
+        assert!(text.contains("count = 0"), "{text}");
+        assert!(text.contains("done, final count = 2"), "{text}");
+        assert!(!text.contains("Hello, Light!"), "{text}");
+        assert!(!text.contains("light dev"), "{text}");
+    }
+
+    #[test]
+    fn report_minimal_notes_no_lockfile_or_gitignore() {
+        let text = report_text("demo", false, true, None);
+        assert!(text.contains("light.lock"), "{text}");
+        assert!(text.contains(".gitignore"), "{text}");
+        assert!(text.contains("--minimal"), "{text}");
+    }
+
+    #[test]
+    fn apply_report_carries_headless_and_template_flags() {
+        let root = scratch("apply-report-flags");
+        let dir = root.join("headless-app");
+        let options = InitOptions {
+            name: "headless-app".to_string(),
+            path: Some(dir.clone()),
+            minimal: false,
+            headless: true,
+            components: Vec::new(),
+            template: None,
+        };
+        let report = apply(&StubRunner { found: true }, &options).expect("apply headless");
+        assert!(report.headless);
+        assert!(!report.minimal);
+        assert_eq!(report.template, None);
+        assert!(report.to_text().contains("count = 0"));
+
+        let root2 = scratch("apply-report-template");
+        let options2 = InitOptions {
+            name: "counter-app".to_string(),
+            path: Some(root2.join("counter-app")),
+            minimal: true,
+            headless: false,
+            components: Vec::new(),
+            template: Some(InitTemplate::Counter),
+        };
+        let report2 = apply(&StubRunner { found: true }, &options2).expect("apply counter");
+        assert!(report2.minimal);
+        assert_eq!(report2.template, Some(InitTemplate::Counter));
+        assert!(report2.to_text().contains("Light Counter"));
+    }
+
     #[test]
     fn cargo_toml_never_disables_default_features() {
         // Без компонентов: `light-fw = "0.17"`.
