@@ -4640,3 +4640,163 @@ fn help_lists_info_command() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("info"), "help не содержит 'info': {stdout}");
 }
+
+// --- S2.7a: `light init --update-agents` ---
+
+#[test]
+fn init_update_agents_help_lists_flag() {
+    light()
+        .arg("init")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--update-agents"));
+}
+
+#[test]
+fn init_update_agents_fresh_is_up_to_date_and_removed_marker_updates() {
+    let scratch = scratch_dir("update-agents");
+    let project = scratch.path().join("upd-app");
+    light()
+        .arg("init")
+        .arg("upd-app")
+        .arg("--path")
+        .arg(&project)
+        .current_dir(scratch.path())
+        .assert()
+        .success();
+    light()
+        .arg("init")
+        .arg("--update-agents")
+        .arg("--path")
+        .arg(&project)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("актуален"))
+        .stdout(predicate::str::contains("AGENTS.md"));
+    // Remove marker line.
+    let path = project.join("AGENTS.md");
+    let content = std::fs::read_to_string(&path).expect("read AGENTS.md");
+    let stripped = content.lines().skip(1).collect::<Vec<_>>().join("\n");
+    std::fs::write(&path, stripped).expect("strip marker");
+    light()
+        .arg("init")
+        .arg("--update-agents")
+        .arg("--path")
+        .arg(&project)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("обновлён"));
+    let restored = std::fs::read_to_string(&path).expect("read restored");
+    assert!(
+        restored.lines().next().unwrap().contains("light:agents"),
+        "маркер восстановлен"
+    );
+    // doctor no longer warns.
+    let out = light()
+        .arg("doctor")
+        .arg("--offline")
+        .arg(&project)
+        .output()
+        .expect("doctor");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("AGENTS.md устарел"),
+        "doctor clean after update: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn init_update_agents_from_cwd_and_headless_preserves_mode() {
+    let scratch = scratch_dir("update-headless");
+    light()
+        .arg("init")
+        .arg("hl-app")
+        .arg("--headless")
+        .current_dir(scratch.path())
+        .assert()
+        .success();
+    let project = scratch.path().join("hl-app");
+    let path = project.join("AGENTS.md");
+    let content = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(
+        &path,
+        content.lines().skip(1).collect::<Vec<_>>().join("\n"),
+    )
+    .expect("strip");
+    light()
+        .arg("init")
+        .arg("--update-agents")
+        .current_dir(&project)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("обновлён"));
+    let restored = std::fs::read_to_string(&path).expect("read restored");
+    assert!(restored.lines().next().unwrap().contains("mode=headless"));
+    assert!(restored.contains("**hl-app**"));
+}
+
+#[test]
+fn init_update_agents_rejects_conflicts_and_missing_file() {
+    let scratch = scratch_dir("update-conflicts");
+    light()
+        .arg("init")
+        .arg("--update-agents")
+        .arg("--template")
+        .arg("counter")
+        .assert()
+        .failure()
+        .code(1);
+    light()
+        .arg("init")
+        .arg("--update-agents")
+        .arg("--path")
+        .arg(scratch.path().join("nope"))
+        .assert()
+        .failure()
+        .code(1);
+}
+
+#[test]
+fn doctor_outdated_agents_md_warns_with_action() {
+    let scratch = scratch_dir("doctor-agents");
+    let project = scratch.path().join("doc-app");
+    light()
+        .arg("init")
+        .arg("doc-app")
+        .arg("--path")
+        .arg(&project)
+        .current_dir(scratch.path())
+        .assert()
+        .success();
+    let path = project.join("AGENTS.md");
+    let content = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(
+        &path,
+        content.lines().skip(1).collect::<Vec<_>>().join("\n"),
+    )
+    .expect("strip marker");
+    let output = light()
+        .arg("doctor")
+        .arg("--offline")
+        .arg("--format")
+        .arg("json")
+        .arg(&project)
+        .output()
+        .expect("doctor json");
+    assert!(output.status.success(), "warning only, exit 0");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert!(
+        json["issues"]
+            .as_array()
+            .map(|arr| arr.iter().any(|i| {
+                i["message"]
+                    .as_str()
+                    .map(|m| m.contains("AGENTS.md устарел"))
+                    .unwrap_or(false)
+                    && i["action"] == "light init --update-agents"
+            }))
+            .unwrap_or(false),
+        "{json}"
+    );
+}
