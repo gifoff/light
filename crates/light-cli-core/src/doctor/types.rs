@@ -85,6 +85,10 @@ pub struct ProjectSection {
     pub lockfile_present: bool,
     /// Актуален ли `light.lock` (если он есть).
     pub lockfile_actual: bool,
+    /// Версия формата `light.lock` (аддитивно; `null` если непарсится).
+    pub lock_version: Option<u32>,
+    /// Аддитивные проблемы `light.lock` (shared verify helper).
+    pub lock_issues: Vec<crate::lockfile::LockIssue>,
     /// Версия ядра проекта (если определена).
     pub core_version: Option<String>,
 }

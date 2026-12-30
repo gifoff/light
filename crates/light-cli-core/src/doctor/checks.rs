@@ -402,11 +402,16 @@ fn check_project(
 
     let lock_path = project_root.join(crate::lockfile::LOCKFILE_NAME);
     let lockfile_present = lock_path.is_file();
-    let lockfile_actual = if lockfile_present && cargo_toml {
-        crate::lockfile::is_actual(project_root)?
+    let store_root = crate::lockfile::default_store_root_opt();
+    let lock_issues = if cargo_toml {
+        crate::lockfile::verify_project_lock(project_root, store_root.as_deref())
     } else {
-        false
+        Vec::new()
     };
+    let lockfile_actual = lockfile_present && lock_issues.is_empty();
+    let lock_version = crate::lockfile::Lockfile::read(project_root)
+        .ok()
+        .map(|l| l.version);
     let modern = installed
         .iter()
         .any(|d| d.name == "light-fw" || d.name == "light-fw-core")
@@ -419,18 +424,16 @@ fn check_project(
                 .any(|d| d.name == "light-fw" || d.name == "light-fw-core")
         })
         .unwrap_or(false);
-    if cargo_toml && modern && !lockfile_present {
+    let _ = modern;
+    for lock_issue in &lock_issues {
+        let severity = match lock_issue.severity {
+            crate::lockfile::LockSeverity::Error => Severity::Error,
+            crate::lockfile::LockSeverity::Warning => Severity::Warning,
+        };
         issues.push(issue_action(
-            Severity::Warning,
-            "light.lock отсутствует для современного проекта".to_string(),
-            "light lock".to_string(),
-        ));
-    }
-    if lockfile_present && cargo_toml && !lockfile_actual {
-        issues.push(issue_action(
-            Severity::Warning,
-            "light.lock устарел (не соответствует Cargo.toml)".to_string(),
-            "light lock".to_string(),
+            severity,
+            lock_issue.message.clone(),
+            lock_issue.action.clone(),
         ));
     }
 
@@ -440,6 +443,8 @@ fn check_project(
         templates_found,
         lockfile_present,
         lockfile_actual,
+        lock_version,
+        lock_issues,
         core_version: core_version.map(|v| v.to_string()),
     };
     Ok((project, components))

@@ -341,6 +341,7 @@ mod tests {
                 tag: "dup".into(),
                 owners: vec!["a".into(), "b".into()],
             }],
+            lock: crate::lockfile::LockCheck::default(),
         };
         let text = report.to_text();
         assert!(text.contains("🟢 Установлено"));
@@ -365,6 +366,7 @@ mod tests {
             unknown: vec!["custom".into()],
             unused: Vec::new(),
             conflicts: Vec::new(),
+            lock: crate::lockfile::LockCheck::default(),
         };
         let json = report.to_json();
         assert_eq!(json["available"][0]["tag"], "checkbox");
@@ -584,6 +586,7 @@ mod tests {
             unknown: Vec::new(),
             unused: Vec::new(),
             conflicts: Vec::new(),
+            lock: crate::lockfile::LockCheck::default(),
         };
         let json = report.to_json();
         assert_eq!(json["available"][0]["tag"], "list");
@@ -609,6 +612,7 @@ mod tests {
             unknown: Vec::new(),
             unused: Vec::new(),
             conflicts: Vec::new(),
+            lock: crate::lockfile::LockCheck::default(),
         };
         let json = report.to_json();
         assert_eq!(json["available"][0]["feature"], serde_json::json!(null));
@@ -628,6 +632,7 @@ mod tests {
             unknown: Vec::new(),
             unused: Vec::new(),
             conflicts: Vec::new(),
+            lock: crate::lockfile::LockCheck::default(),
         };
         let text = report.to_text();
         assert!(
