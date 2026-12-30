@@ -61,21 +61,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
-      - name: Install cross toolchain (Linux non-native)
+      - name: Cross build (Linux non-native)
         if: matrix.os == 'ubuntu-latest' && matrix.cross
+        uses: houseabsolute/actions-rust-cross@v1
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          args: --release -p light --locked
+      - name: Configure ARM64 linker (Windows aarch64, best-effort)
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $linker = Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio\*\*\MSBuild\Current\Bin\arm64" -Filter "link.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($linker) {
+            "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=$($linker.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Output "ARM64 linker configured from VS tools"
+          } else {
+            Write-Warning "VS ARM64 linker not found; relying on rustup target (best-effort)"
+          }
+      - name: Build release (native)
+        if: matrix.os != 'ubuntu-latest' || matrix.cross == false
         shell: bash
         run: |
           set -euo pipefail
-          case "${{ matrix.target }}" in
-            aarch64-*) sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu ;;
-            *-musl) sudo apt-get update && sudo apt-get install -y musl-tools ;;
-          esac
-      - name: Build release
-        shell: bash
-        run: |
-          set -euo pipefail
-          # aarch64-pc-windows-msvc on windows-latest may need an ARM64 linker;
-          # best-effort: use the native toolchain target.
           cargo build --release -p light --locked --target ${{ matrix.target }}
       - name: Package archive
         shell: bash
@@ -109,24 +117,46 @@ jobs:
           mkdir -p dist-flat
           find dist -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec cp {} dist-flat/ \;
           ls -l dist-flat
-      - name: Make manifest and sign
+      - name: Extract Linux light binary
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${LIGHT_RELEASE_SSH_KEY:-}" ]; then
-            echo "::error::Secret LIGHT_RELEASE_SSH_KEY is missing; signing is required"
+          version="${{ needs.check-version.outputs.version }}"
+          tar -xzf "dist-flat/light-${version}-x86_64-unknown-linux-gnu.tar.gz" -C dist-flat light
+          chmod +x dist-flat/light
+          test -x dist-flat/light
+      - name: Package components and make manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          for secret_name in LIGHT_RELEASE_SSH_KEY LIGHT_PACK_SIGNING_KEY LIGHT_PACK_PUBKEY; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Secret $secret_name is missing; signing is required"
+              exit 1
+            fi
+          done
+          if ! printf '%s' "$LIGHT_PACK_SIGNING_KEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error::Secret LIGHT_PACK_SIGNING_KEY must be 64 hex chars"
             exit 1
           fi
-          key_file="$(mktemp)"
-          chmod 600 "$key_file"
-          printf '%s' "$LIGHT_RELEASE_SSH_KEY" > "$key_file"
-          trap 'rm -f "$key_file"' EXIT
+          if ! printf '%s' "$LIGHT_PACK_PUBKEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error::Secret LIGHT_PACK_PUBKEY must be 64 hex chars"
+            exit 1
+          fi
+          ssh_key_file="$(mktemp)"
+          seed_file="$(mktemp)"
+          chmod 600 "$ssh_key_file" "$seed_file"
+          printf '%s' "$LIGHT_RELEASE_SSH_KEY" > "$ssh_key_file"
+          printf '%s\n' "$LIGHT_PACK_SIGNING_KEY" > "$seed_file"
+          trap 'rm -f "$ssh_key_file" "$seed_file"' EXIT
           version="${{ needs.check-version.outputs.version }}"
           commit="${{ github.sha }}"
-          pwsh -NoProfile -File scripts/make-release-manifest.ps1 -DistDir dist-flat -Version "$version" -Commit "$commit" -SigningKey "$key_file" -OutDir dist-flat
-          rm -f "$key_file"
+          pwsh -NoProfile -File scripts/package-components.ps1 -Version "$version" -Light dist-flat/light -OutDir dist-flat -SigningKey "$seed_file" -Pubkey "$LIGHT_PACK_PUBKEY" -Commit "$commit"
+          pwsh -NoProfile -File scripts/make-release-manifest.ps1 -DistDir dist-flat -Version "$version" -Commit "$commit" -SigningKey "$ssh_key_file" -OutDir dist-flat
         env:
           LIGHT_RELEASE_SSH_KEY: ${{ secrets.LIGHT_RELEASE_SSH_KEY }}
+          LIGHT_PACK_SIGNING_KEY: ${{ secrets.LIGHT_PACK_SIGNING_KEY }}
+          LIGHT_PACK_PUBKEY: ${{ secrets.LIGHT_PACK_PUBKEY }}
       - name: Publish GitHub Release (tag push only)
         if: github.ref_type == 'tag'
         shell: bash
