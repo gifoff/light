@@ -315,6 +315,19 @@ impl Store {
     pub fn crate_path_pub(&self, name: &str, version: &str) -> PathBuf {
         self.crate_path(name, version)
     }
+    /// Public object path for a pack hash.
+    pub fn object_path_pub(&self, hash: &str) -> PathBuf {
+        self.object_path(hash)
+    }
+    /// Public signature sidecar path for a pack hash.
+    pub fn sig_path_pub(&self, hash: &str) -> PathBuf {
+        self.sig_path(hash)
+    }
+    /// Canonical crate-tree hash of an installed crate directory.
+    pub fn crate_dir_hash(&self, name: &str, version: &str) -> Result<String> {
+        let files = collect_dir_files(&self.crate_path(name, version))?;
+        Ok(crate::pack::crate_tree_hash(&files))
+    }
 
     /// Directory containing installed crates (for `.cargo/config.toml`).
     pub fn crates_root(&self) -> PathBuf {

@@ -9,13 +9,68 @@ use crate::registry::ComponentRegistry;
 
 use super::project::{collect_project_components, relative_path, resolve_core_version};
 
+/// Enrich components from the local store (best-effort: missing/empty store
+/// or unreadable index never fails lock generation).
+#[cfg(feature = "archive")]
+fn enrich_from_store(components: &mut [LockComponent]) {
+    let Ok((root, _)) = crate::store::default_store_root() else {
+        return;
+    };
+    let store = crate::store::Store::open(&root);
+    let Ok(entries) = store.list() else {
+        return;
+    };
+    for component in components.iter_mut() {
+        let Some(entry) = entries.iter().find(|e| {
+            (e.manifest.component == component.name
+                && e.manifest.version.to_string() == component.version)
+                || e.manifest
+                    .crates
+                    .iter()
+                    .any(|c| c.name == component.name && c.version.to_string() == component.version)
+        }) else {
+            continue;
+        };
+        component.format = Some(entry.manifest.pack_format);
+        component.pack_sha256 = Some(entry.pack_sha256.clone());
+        if let Some(crate_entry) = entry
+            .manifest
+            .crates
+            .iter()
+            .find(|c| c.name == component.name && c.version.to_string() == component.version)
+        {
+            component.sha256 = Some(crate_entry.sha256.clone());
+        }
+        let sig_path = store.sig_path_pub(&entry.pack_sha256);
+        if let Ok(text) = std::fs::read_to_string(&sig_path) {
+            for line in text.lines() {
+                let t = line.trim();
+                if !t.is_empty() && !t.starts_with('#') {
+                    component.signature = Some(t.to_string());
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Имя lock-файла в корне проекта.
 pub const LOCKFILE_NAME: &str = "light.lock";
 
 /// Заголовок, записываемый в начало файла.
 const HEADER: &str = "# light.lock — генерируется автоматически, не редактировать вручную.\n";
 
+/// Current `light.lock` format version (v2).
+pub const LOCK_VERSION: u32 = 2;
+
 /// Содержимое `light.lock`.
+///
+/// Format v2 (written by [`Lockfile::from_project`]): top-level `version`,
+/// `core`, `[[component]]` and `[plugins]`. Additive component fields
+/// (`format`, `sha256`, `pack_sha256`, `signature`) and dependency `sha256`
+/// default to `None` when absent, so v1 files still parse (backward
+/// compatibility). `signature` is the base64 Ed25519 signature line stored
+/// in the store `.sig` sidecar (not a hash of it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lockfile {
     /// Версия формата.
@@ -51,6 +106,18 @@ pub struct LockComponent {
     /// Зависимости компонента.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<LockDependency>,
+    /// Pack format version (v2, additive; `None` for workspace/crates.io).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
+    /// Canonical crate-tree sha256 (v2, additive; `None` when unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Sha256 of the source `.lightpack` object (v2, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_sha256: Option<String>,
+    /// Base64 Ed25519 signature from the store `.sig` sidecar (v2, additive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// Зависимость компонента.
@@ -60,6 +127,9 @@ pub struct LockDependency {
     pub name: String,
     /// Требование/версия.
     pub version: String,
+    /// Sha256 of the dependency crate (v2, additive; `None` when unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 impl Lockfile {
@@ -127,12 +197,19 @@ impl Lockfile {
                 dependencies: vec![LockDependency {
                     name: "light-fw-core".to_string(),
                     version: core.clone(),
+                    sha256: None,
                 }],
+                format: None,
+                sha256: None,
+                pack_sha256: None,
+                signature: None,
             });
         }
         components.sort_by(|a, b| a.name.cmp(&b.name));
+        #[cfg(feature = "archive")]
+        enrich_from_store(&mut components);
         Ok(Lockfile {
-            version: 1,
+            version: LOCK_VERSION,
             core,
             components,
             plugins: existing_plugins,

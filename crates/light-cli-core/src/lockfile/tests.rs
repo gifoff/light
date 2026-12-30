@@ -37,7 +37,12 @@ mod tests {
                 dependencies: vec![LockDependency {
                     name: "light-fw-core".to_string(),
                     version: "0.1.0".to_string(),
+                    sha256: None,
                 }],
+                format: None,
+                sha256: None,
+                pack_sha256: None,
+                signature: None,
             }],
         };
         let text = lock.to_toml().expect("to_toml");
@@ -87,7 +92,7 @@ mod tests {
         )
         .expect("write");
         let lock = Lockfile::from_project(&dir).expect("from_project");
-        assert_eq!(lock.version, 1);
+        assert_eq!(lock.version, 2);
         assert_eq!(lock.components.len(), 1);
         assert_eq!(lock.components[0].name, "light-fw-element-form");
         assert_eq!(lock.core, "0.1.0");
@@ -170,6 +175,10 @@ mod tests {
             source: "workspace".to_string(),
             path: None,
             dependencies: Vec::new(),
+            format: None,
+            sha256: None,
+            pack_sha256: None,
+            signature: None,
         }
     }
 
@@ -255,5 +264,183 @@ mod tests {
         )
         .expect("write");
         assert_eq!(template_count(&dir).expect("count"), 0);
+    }
+
+    #[test]
+    fn v1_lock_reads_with_missing_additive_fields() {
+        let text = "version = 1\ncore = \"0.1.0\"\n\n\
+                    [[component]]\nname = \"light-fw-element-form\"\n\
+                    version = \"0.1.0\"\nsource = \"crates.io\"\n\n\
+                    [[component.dependencies]]\nname = \"light-fw-core\"\nversion = \"0.1.0\"\n";
+        let parsed = Lockfile::from_toml(text).expect("v1 parse");
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.components[0].format, None);
+        assert_eq!(parsed.components[0].sha256, None);
+        assert_eq!(parsed.components[0].pack_sha256, None);
+        assert_eq!(parsed.components[0].signature, None);
+        assert_eq!(parsed.components[0].dependencies[0].sha256, None);
+    }
+
+    #[test]
+    fn v2_roundtrip_preserves_additive_fields() {
+        let mut lock = Lockfile {
+            version: 2,
+            core: "0.1.0".to_string(),
+            plugins: BTreeMap::new(),
+            components: vec![component("light-fw-element-form", "0.1.0")],
+        };
+        lock.components[0].format = Some(1);
+        lock.components[0].sha256 = Some("a".repeat(64));
+        lock.components[0].pack_sha256 = Some("b".repeat(64));
+        lock.components[0].signature = Some("QUJD".to_string());
+        let text = lock.to_toml().expect("to_toml");
+        assert!(text.contains("format = 1"), "{text}");
+        assert_eq!(Lockfile::from_toml(&text).expect("parse"), lock);
+    }
+
+    fn write_cargo(dir: &std::path::Path) {
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"p\"\nversion=\"0.1.0\"\n\n[dependencies]\nlight = \"0.1\"\nlight-fw-element-form = \"0.1\"\n",
+        )
+        .expect("write Cargo.toml");
+    }
+
+    #[test]
+    fn verify_missing_and_v1_and_invalid() {
+        let dir = temp_dir("verify-basic");
+        write_cargo(&dir);
+        assert_eq!(verify_project_lock(&dir, None)[0].code, "lock_missing");
+        fs::write(dir.join("light.lock"), "version = 1\ncore = \"0.1.0\"\n").expect("v1");
+        assert!(
+            verify_project_lock(&dir, None)
+                .iter()
+                .any(|i| i.code == "lock_outdated"),
+            "v1 must be outdated"
+        );
+        fs::write(dir.join("light.lock"), "version = [[\n").expect("invalid");
+        assert_eq!(verify_project_lock(&dir, None)[0].code, "lock_invalid");
+    }
+
+    #[test]
+    fn verify_cargo_lock_version_mismatch() {
+        let dir = temp_dir("verify-cargolock");
+        write_cargo(&dir);
+        Lockfile::from_project(&dir)
+            .expect("build")
+            .write(&dir)
+            .expect("write");
+        assert!(verify_project_lock(&dir, None).is_empty(), "fresh lock ok");
+        fs::write(
+            dir.join("Cargo.lock"),
+            "[[package]]\nname = \"light-fw-element-form\"\nversion = \"9.9.9\"\n",
+        )
+        .expect("Cargo.lock");
+        let issues = verify_project_lock(&dir, None);
+        assert!(
+            issues.iter().any(|i| i.code == "lock_mismatch"),
+            "version mismatch: {issues:?}"
+        );
+        fs::write(
+            dir.join("Cargo.lock"),
+            "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("Cargo.lock missing pkg");
+        assert!(
+            verify_project_lock(&dir, None)
+                .iter()
+                .any(|i| i.code == "lock_mismatch"),
+            "missing package"
+        );
+    }
+
+    #[cfg(feature = "archive")]
+    #[test]
+    fn from_project_enriches_from_store_and_missing_store_ok() {
+        let old = std::env::var("LIGHT_STORE").ok();
+        let store_root = temp_dir("store-enrich");
+        let index = store_root.join("index");
+        fs::create_dir_all(&index).expect("index");
+        let obj_dir = store_root.join("objects").join("sha256");
+        fs::create_dir_all(&obj_dir).expect("objects");
+        let pack_sha = "a".repeat(64);
+        let entry_json = format!(
+            "{{\"manifest\":{{\"pack_format\":1,\"component\":\"light-fw-element-form\",\"version\":\"0.1.0\",\"light_compat\":\"^0.1\",\"features\":[],\"tags\":[],\"crates\":[{{\"name\":\"light-fw-element-form\",\"version\":\"0.1.0\",\"sha256\":\"{}\"}}],\"size\":0,\"date\":\"2026-01-01\"}},\"pack_sha256\":\"{pack_sha}\"}}",
+            "c".repeat(64)
+        );
+        fs::write(index.join("light-fw-element-form-0.1.0.json"), entry_json).expect("index json");
+        fs::write(obj_dir.join(format!("{pack_sha}.sig")), "Zm9v\n").expect("sig");
+        unsafe { std::env::set_var("LIGHT_STORE", &store_root) };
+        let dir = temp_dir("enrich-project");
+        write_cargo(&dir);
+        let lock = Lockfile::from_project(&dir).expect("from_project with store");
+        let comp = &lock.components[0];
+        assert_eq!(comp.format, Some(1));
+        assert_eq!(comp.pack_sha256.as_deref(), Some(pack_sha.as_str()));
+        assert_eq!(comp.sha256.as_deref(), Some("c".repeat(64).as_str()));
+        assert_eq!(comp.signature.as_deref(), Some("Zm9v"));
+        unsafe { std::env::set_var("LIGHT_STORE", store_root.join("nonexistent")) };
+        let lock2 = Lockfile::from_project(&dir).expect("missing store must not fail");
+        assert_eq!(lock2.components[0].pack_sha256, None);
+        match old {
+            Some(v) => unsafe { std::env::set_var("LIGHT_STORE", v) },
+            None => unsafe { std::env::remove_var("LIGHT_STORE") },
+        }
+    }
+
+    #[cfg(feature = "archive")]
+    #[test]
+    fn verify_store_tamper_and_signature() {
+        let store_root = temp_dir("store-verify");
+        let crate_dir = store_root
+            .join("crates")
+            .join("light-fw-element-form-0.1.0");
+        fs::create_dir_all(crate_dir.join("src")).expect("crate dir");
+        let content = "pub fn f() {}\n";
+        fs::write(crate_dir.join("src/lib.rs"), content).expect("crate file");
+        let crate_sha = crate::pack::crate_tree_hash(&[(
+            "src/lib.rs".to_string(),
+            content.as_bytes().to_vec(),
+        )]);
+        let obj_bytes = b"pack-bytes";
+        use sha2::{Digest, Sha256};
+        let pack_sha = hex::encode(Sha256::digest(obj_bytes));
+        let obj_dir = store_root.join("objects").join("sha256");
+        fs::create_dir_all(&obj_dir).expect("objects");
+        fs::write(obj_dir.join(format!("{pack_sha}.lightpack")), obj_bytes).expect("object");
+        fs::write(obj_dir.join(format!("{pack_sha}.sig")), "Zm9v\n").expect("sig");
+        let index = store_root.join("index");
+        fs::create_dir_all(&index).expect("index");
+        let entry_json = format!(
+            "{{\"manifest\":{{\"pack_format\":1,\"component\":\"light-fw-element-form\",\"version\":\"0.1.0\",\"light_compat\":\"^0.1\",\"features\":[],\"tags\":[],\"crates\":[{{\"name\":\"light-fw-element-form\",\"version\":\"0.1.0\",\"sha256\":\"{crate_sha}\"}}],\"size\":0,\"date\":\"2026-01-01\"}},\"pack_sha256\":\"{pack_sha}\"}}"
+        );
+        fs::write(index.join("light-fw-element-form-0.1.0.json"), entry_json).expect("index");
+        let dir = temp_dir("verify-store-project");
+        write_cargo(&dir);
+        let mut lock = Lockfile::from_project(&dir).expect("build");
+        lock.components[0].format = Some(1);
+        lock.components[0].sha256 = Some(crate_sha.clone());
+        lock.components[0].pack_sha256 = Some(pack_sha.clone());
+        lock.components[0].signature = Some("Zm9v".to_string());
+        lock.write(&dir).expect("write lock");
+        assert!(
+            verify_project_lock(&dir, Some(&store_root)).is_empty(),
+            "intact store must verify"
+        );
+        lock.components[0].signature = Some("bad".to_string());
+        lock.write(&dir).expect("write bad sig lock");
+        assert!(
+            verify_project_lock(&dir, Some(&store_root))
+                .iter()
+                .any(|i| i.code == "lock_signature_mismatch"),
+            "signature mismatch"
+        );
+        fs::write(crate_dir.join("src/lib.rs"), "tampered").expect("tamper crate");
+        assert!(
+            verify_project_lock(&dir, Some(&store_root))
+                .iter()
+                .any(|i| i.code == "lock_store_corrupt"),
+            "crate tamper"
+        );
     }
 }
