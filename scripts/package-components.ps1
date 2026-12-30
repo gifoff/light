@@ -62,7 +62,6 @@ foreach ($line in Get-Content -LiteralPath $registryPath) {
     $t = $line.Trim()
     if ($t -eq "[[components]]") {
         $current = @{}
-        $registryCount = 0
         continue
     }
     if ($t.StartsWith("[[") -or $t.StartsWith("[") -and $current -ne $null -and $t -ne "[[components]]") {
@@ -191,14 +190,13 @@ try {
         if ($values.Count -eq 0) { return "[]" }
         return "[" + (($values | ForEach-Object { '"' + $_ + '"' }) -join ", ") + "]"
     }
-    $lines = @(
-        '{',
-        '  "schema": 1,',
-        '  "name": "light",',
-        '  "version": "' + $Version + '",',
-        '  "commit": "' + $Commit + '",',
-        '  "components": ['
-    )
+    $lines = @()
+    $lines += '{'
+    $lines += '  "schema": 1,'
+    $lines += '  "name": "light",'
+    $lines += '  "version": "' + $Version + '",'
+    $lines += '  "commit": "' + $Commit + '",'
+    $lines += '  "components": ['
     for ($i = 0; $i -lt $results.Count; $i++) {
         $r = $results[$i]
         $comma = if ($i -lt $results.Count - 1) { ',' } else { '' }
