@@ -14,6 +14,21 @@ pub enum PackSubcommand {
     Build(BuildArgs),
     /// Inspect and verify a pack.
     Inspect(InspectArgs),
+    /// Generate a new Ed25519 pack signing keypair.
+    Keygen(KeygenArgs),
+}
+
+#[derive(clap::Args)]
+pub struct KeygenArgs {
+    /// Output directory for `pack-signing-key.hex` and `pack-signing-key.pub.hex`.
+    #[arg(long)]
+    pub out_dir: PathBuf,
+    /// Overwrite existing key files.
+    #[arg(long)]
+    pub force: bool,
+    /// JSON output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(clap::Args)]
@@ -72,6 +87,14 @@ mod imp {
         build_pack, inspect_pack, pack_code, parse_hex_key, parse_signature,
     };
 
+    fn bytes_to_hex(bytes: &[u8]) -> String {
+        let mut s = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            s.push_str(&format!("{b:02x}"));
+        }
+        s
+    }
+
     fn split_list(v: Option<String>) -> Vec<String> {
         v.map(|s| {
             s.split(',')
@@ -99,7 +122,54 @@ mod imp {
         match args.sub {
             PackSubcommand::Build(b) => build(b),
             PackSubcommand::Inspect(i) => inspect(i),
+            PackSubcommand::Keygen(k) => keygen(k),
         }
+    }
+
+    fn keygen(k: KeygenArgs) -> anyhow::Result<i32> {
+        #[cfg(not(feature = "signature"))]
+        {
+            return fail_json(
+                k.json,
+                "pack_signature_invalid",
+                "signature feature not enabled",
+            );
+        }
+        let seed_path = k.out_dir.join("pack-signing-key.hex");
+        let pubkey_path = k.out_dir.join("pack-signing-key.pub.hex");
+        if !k.force && (seed_path.exists() || pubkey_path.exists()) {
+            return fail_json(
+                k.json,
+                "pack_key_invalid",
+                "key files already exist; use --force to overwrite",
+            );
+        }
+        std::fs::create_dir_all(&k.out_dir)
+            .map_err(|e| anyhow::anyhow!("cannot create out-dir {}: {e}", k.out_dir.display()))?;
+        let (seed, pubkey) = match light_fw_cli_core::pack::signature::generate_keypair() {
+            Ok(pair) => pair,
+            Err(e) => return map_err(k.json, &e),
+        };
+        let seed_hex = bytes_to_hex(&seed);
+        let pubkey_hex = bytes_to_hex(&pubkey);
+        std::fs::write(&seed_path, format!("{seed_hex}\n"))
+            .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", seed_path.display()))?;
+        std::fs::write(&pubkey_path, format!("{pubkey_hex}\n"))
+            .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", pubkey_path.display()))?;
+        if k.json {
+            let value = serde_json::json!({
+                "ok": true,
+                "seed_path": seed_path,
+                "pubkey_path": pubkey_path,
+                "pubkey": pubkey_hex,
+            });
+            println!("{}", serde_json::to_string(&value)?);
+        } else {
+            println!("seed: {}", seed_path.display());
+            println!("pubkey: {}", pubkey_path.display());
+            println!("pubkey hex: {pubkey_hex}");
+        }
+        Ok(EXIT_OK)
     }
 
     fn build(b: BuildArgs) -> anyhow::Result<i32> {
@@ -226,6 +296,9 @@ mod imp {
             let value = serde_json::json!({
                 "ok": true,
                 "manifest": result.manifest,
+                "signature_verified": result.signature_verified,
+                "checksums_verified": result.checksums_verified,
+                "compatible": result.compatible,
                 "verified": {
                     "signature": result.signature_verified,
                     "checksums": result.checksums_verified,

@@ -5,7 +5,7 @@ use crate::error::Error;
 #[cfg(feature = "signature")]
 use base64::Engine;
 #[cfg(feature = "signature")]
-use signature::{pubkey_from_seed, sign_bytes};
+use signature::{generate_keypair, pubkey_from_seed, sign_bytes};
 
 #[cfg(feature = "signature")]
 fn seed() -> Vec<u8> {
@@ -56,6 +56,54 @@ fn read_sig(path: &Path) -> Vec<u8> {
 #[cfg(feature = "signature")]
 fn pubkey() -> [u8; 32] {
     pubkey_from_seed(&seed()).unwrap()
+}
+
+#[test]
+#[cfg(feature = "signature")]
+fn workspace_version_crate_discovered() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace.package]\nversion = \"0.24.0\"\n",
+    )
+    .unwrap();
+    let src = root.path().join("demo");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion.workspace = true\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    let r = build_pack(
+        &src,
+        "demo",
+        semver::Version::parse("0.24.0").unwrap(),
+        compat(),
+        vec![],
+        vec![],
+        "2026-01-01",
+        &root.path().join("demo.lightpack"),
+        &seed(),
+    )
+    .unwrap();
+    assert_eq!(r.manifest.crates[0].name, "demo");
+    assert_eq!(r.manifest.crates[0].version.to_string(), "0.24.0");
+}
+
+#[test]
+#[cfg(feature = "signature")]
+fn generate_keypair_derives_verifiable_pubkey() {
+    let (seed, pubkey) = generate_keypair().unwrap();
+    assert_eq!(seed.len(), 32);
+    assert_eq!(pubkey, pubkey_from_seed(&seed).unwrap());
+    let sig = sign_bytes(&seed, b"hello").unwrap();
+    assert!(
+        Ed25519Verifier::from_pubkey_bytes(&pubkey)
+            .unwrap()
+            .verify(b"hello", &sig)
+            .is_ok()
+    );
 }
 
 #[test]
