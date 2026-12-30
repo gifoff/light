@@ -61,6 +61,12 @@ pub struct BuildArgs {
     /// остаются в stderr; итоговые строки о бинарнике сохраняются).
     #[arg(long, default_value_t = false)]
     pub quiet: bool,
+    /// Не обращаться к сети при автоустановке компонентов.
+    #[arg(long)]
+    pub offline: bool,
+    /// Обращаться к сети при автоустановке (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
     /// Дополнительные аргументы cargo (передаются как есть).
     #[arg(trailing_var_arg = true)]
     pub extra: Vec<String>,
@@ -118,6 +124,12 @@ fn finish_json_error(mut timings: BuildTimings, started: Instant, error: Diagnos
 
 /// Точка входа подкоманды `light build`.
 pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
+    let offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let release = args.release && !args.no_release;
     let cwd = PathBuf::from(&args.path);
     let started = Instant::now();
@@ -144,6 +156,7 @@ pub fn run(args: BuildArgs) -> anyhow::Result<i32> {
         // ТЗ 0.17.2: автоподгрузка явно уважает дефолтные фичи `light-fw`
         // (не отключает их); опция прописана в обоих вызовах.
         let opts = light_fw_cli_core::add::AddOptions {
+            offline,
             default_features: true,
             ..Default::default()
         };

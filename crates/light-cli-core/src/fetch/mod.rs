@@ -18,6 +18,10 @@ pub mod helpers;
 /// Сетевые запросы к crates.io (за фичей `network`).
 #[cfg(feature = "network")]
 pub mod http;
+/// Structured stderr logs for source/download/install stages.
+pub mod log;
+/// Source chain (workspace -> vendor -> pack -> store -> crates.io).
+pub mod sources;
 /// Типы данных и источник разрешения.
 pub mod types;
 
@@ -25,6 +29,8 @@ pub use catalog::*;
 pub use helpers::*;
 #[cfg(feature = "network")]
 pub use http::*;
+pub use log::*;
+pub use sources::*;
 pub use types::*;
 
 #[cfg(test)]

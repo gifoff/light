@@ -44,6 +44,14 @@ pub struct InitArgs {
     #[arg(long, default_value_t = false)]
     pub headless: bool,
 
+    /// Не обращаться к сети.
+    #[arg(long)]
+    pub offline: bool,
+
+    /// Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
+
     /// Обновить `AGENTS.md` в существующем проекте по текущим шаблонам CLI;
     /// проект определяется `--path`, иначе позиционным `ИМЯ` как каталог,
     /// иначе текущий каталог.
@@ -53,6 +61,15 @@ pub struct InitArgs {
 
 /// Создаёт скелет нового проекта Light.
 pub fn run(args: InitArgs) -> anyhow::Result<i32> {
+    let _offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    if _offline {
+        eprintln!("light: --offline: init uses local templates; chain applies via add/build/dev");
+    }
     if args.update_agents {
         if args.template.is_some() || !args.with.is_empty() || args.minimal || args.headless {
             eprintln!(

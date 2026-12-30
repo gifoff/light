@@ -27,6 +27,10 @@ pub struct InfoArgs {
     /// Не обращаться к сети: только данные встроенного реестра.
     #[arg(long)]
     pub offline: bool,
+
+    /// Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
 }
 
 /// Реестр без данных (офлайн-режим): все запросы возвращают «неизвестно».
@@ -59,7 +63,13 @@ pub fn run(args: InfoArgs) -> anyhow::Result<i32> {
     let registry = ComponentRegistry::builtin();
     let project_root = &args.path;
 
-    if args.offline {
+    let offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    if offline {
         let view = ComponentInfoView::from_registry(
             &registry,
             &args.name,

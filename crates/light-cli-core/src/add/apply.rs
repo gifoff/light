@@ -118,6 +118,14 @@ fn do_add(
     }
     lock.write(project_root)?;
 
+    #[cfg(feature = "archive")]
+    if matches!(
+        plan.component.source,
+        crate::fetch::SourceKind::Store | crate::fetch::SourceKind::Pack
+    ) && let Ok((store_root, _)) = crate::store::default_store_root()
+    {
+        let _ = crate::store::configure_project_store_source(project_root, &store_root);
+    }
     let verified = !opts.no_verify;
     if verified {
         cargo_cmd::run_check(runner, project_root, false)?;

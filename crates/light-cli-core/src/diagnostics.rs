@@ -162,6 +162,10 @@ impl Error {
                 "повторите без `--offline` на машине с сетью или скопируйте компонент в vendor/"
                     .to_string(),
             ),
+            Error::FlagConflict(_) => (
+                "флаги взаимоисключающие".to_string(),
+                "укажите только один из взаимоисключающих флагов".to_string(),
+            ),
             Error::Lockfile(_) => (
                 "light.lock отсутствует или повреждён".to_string(),
                 "пересоздайте его командой `light lock`".to_string(),

@@ -253,3 +253,36 @@ fn install_missing_sig_leaves_store_empty() {
     assert!(!store.root.exists());
     let _ = parse_signature("bad");
 }
+
+#[test]
+fn configure_store_source_preserves_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(project.join(".cargo")).unwrap();
+    std::fs::write(
+        project.join(".cargo").join("config.toml"),
+        "[alias]\nbuild = \"build --release\"\n",
+    )
+    .unwrap();
+    let store = root.path().join("store");
+    configure_project_store_source(&project, &store).unwrap();
+    let text = std::fs::read_to_string(project.join(".cargo").join("config.toml")).unwrap();
+    assert!(text.contains("[alias]"));
+    assert!(text.contains("replace-with = \"light-store\""));
+    assert!(text.contains("light-store"));
+    assert!(text.contains("directory"));
+}
+
+#[cfg(feature = "signature")]
+#[test]
+fn checksum_written_and_tamper_detected() {
+    let root = tempfile::tempdir().unwrap();
+    let pack = build_fixture(root.path());
+    let store = Store::open(root.path().join("store"));
+    store.install_pack(&pack.path, &pubkey()).unwrap();
+    let crate_dir = store.crate_path("demo", "0.1.0");
+    assert!(crate_dir.join(".cargo-checksum.json").is_file());
+    assert!(store.verify(None).unwrap().ok);
+    std::fs::write(crate_dir.join("src").join("lib.rs"), "tampered").unwrap();
+    assert!(!store.verify(None).unwrap().ok);
+}

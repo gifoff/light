@@ -228,6 +228,8 @@ fn sync_dir_best_effort(path: &Path) {
     }
 }
 
+/// Collect files excluding the top-level `.cargo-checksum.json` (so the
+/// canonical tree hash is stable when the checksum file is present).
 fn collect_dir_files(base: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     let mut stack = vec![base.to_owned()];
@@ -246,7 +248,10 @@ fn collect_dir_files(base: &Path) -> Result<Vec<(String, Vec<u8>)>> {
                 for c in rel.components() {
                     parts.push(c.as_os_str().to_string_lossy().into_owned());
                 }
-                files.push((parts.join("/"), std::fs::read(entry.path())?));
+                let rel_path = parts.join("/");
+                if rel_path != ".cargo-checksum.json" {
+                    files.push((rel_path, std::fs::read(entry.path())?));
+                }
             }
         }
     }
@@ -304,6 +309,16 @@ impl Store {
     }
     fn crate_path(&self, name: &str, version: &str) -> PathBuf {
         self.crates_dir().join(format!("{name}-{version}"))
+    }
+
+    /// Public crate directory path for sources/catalogs.
+    pub fn crate_path_pub(&self, name: &str, version: &str) -> PathBuf {
+        self.crate_path(name, version)
+    }
+
+    /// Directory containing installed crates (for `.cargo/config.toml`).
+    pub fn crates_root(&self) -> PathBuf {
+        self.crates_dir()
     }
     fn index_path(&self, component: &str, version: &str) -> PathBuf {
         self.index_dir().join(format!("{component}-{version}.json"))
@@ -471,6 +486,10 @@ impl Store {
             }
             std::fs::rename(&stage, &dest)?;
             moved.push(dest.clone());
+        }
+        // Write .cargo-checksum.json for each installed/reused crate dir.
+        for c in &manifest.crates {
+            write_cargo_checksum(&self.crate_path(&c.name, &c.version.to_string()))?;
         }
         // Move object/sig
         let obj_dest = self.object_path(pack_sha256);
@@ -685,6 +704,14 @@ impl Store {
                         message: format!("crate read failed: {e}"),
                     }),
                 }
+                if let Err(e) = validate_cargo_checksum(&dir) {
+                    issues.push(StoreIssue {
+                        code: "store_checksum_mismatch".to_owned(),
+                        entry: Some(label.clone()),
+                        path: Some(dir.display().to_string()),
+                        message: e.to_string(),
+                    });
+                }
             }
         }
         Ok(StoreVerifyReport {
@@ -777,6 +804,108 @@ impl Store {
             freed_bytes,
         })
     }
+}
+
+/// Writes a valid `.cargo-checksum.json` for a crate directory (directory
+/// source): `files` maps every file (except the checksum itself) to its
+/// sha256 hex; `package` is the sha256 of `Cargo.toml`.
+pub fn write_cargo_checksum(crate_dir: &Path) -> Result<()> {
+    let files = collect_dir_files(crate_dir)?;
+    let mut map = serde_json::Map::new();
+    for (path, bytes) in &files {
+        map.insert(path.clone(), serde_json::Value::String(sha256_hex(bytes)));
+    }
+    let package = match std::fs::read(crate_dir.join("Cargo.toml")) {
+        Ok(bytes) => sha256_hex(&bytes),
+        Err(_) => String::new(),
+    };
+    let doc = serde_json::json!({ "files": map, "package": package });
+    let mut text = serde_json::to_string_pretty(&doc)?;
+    text.push('\n');
+    write_fsynced(&crate_dir.join(".cargo-checksum.json"), text.as_bytes())?;
+    Ok(())
+}
+
+/// Validates `.cargo-checksum.json` against the files on disk.
+pub fn validate_cargo_checksum(crate_dir: &Path) -> Result<()> {
+    let path = crate_dir.join(".cargo-checksum.json");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| Error::StoreChecksumMismatch(format!("missing .cargo-checksum.json: {e}")))?;
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| Error::StoreChecksumMismatch(format!("invalid .cargo-checksum.json: {e}")))?;
+    let files_map = parsed
+        .get("files")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| Error::StoreChecksumMismatch("missing files map".to_string()))?;
+    let actual = collect_dir_files(crate_dir)?;
+    let mut actual_paths = std::collections::BTreeSet::new();
+    for (path, bytes) in &actual {
+        actual_paths.insert(path.clone());
+        match files_map.get(path) {
+            Some(serde_json::Value::String(expected)) if expected == &sha256_hex(bytes) => {}
+            _ => {
+                return Err(Error::StoreChecksumMismatch(format!(
+                    ".cargo-checksum.json mismatch for {path}"
+                )));
+            }
+        }
+    }
+    for key in files_map.keys() {
+        if !actual_paths.contains(key) {
+            return Err(Error::StoreChecksumMismatch(format!(
+                ".cargo-checksum.json lists missing file {key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Writes/updates project `.cargo/config.toml` preserving existing sections
+/// (e.g. `[alias]`) and adding a directory source for the store crates:
+/// `[source.crates-io] replace-with = "light-store"` and
+/// `[source.light-store] directory = "<absolute store crates dir>"`.
+/// Cargo directory sources are the mechanism (no `[patch]` needed).
+pub fn configure_project_store_source(project_root: &Path, store_root: &Path) -> Result<()> {
+    let config_path = project_root.join(".cargo").join("config.toml");
+    let mut doc = if config_path.is_file() {
+        let text = std::fs::read_to_string(&config_path)?;
+        text.parse::<toml_edit::DocumentMut>()
+            .map_err(|e| Error::StoreCorrupt(format!("invalid .cargo/config.toml: {e}")))?
+    } else {
+        toml_edit::DocumentMut::new()
+    };
+    let store_crates = if store_root.is_absolute() {
+        store_root.join("crates")
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(store_root).join("crates"))
+            .unwrap_or_else(|_| store_root.join("crates"))
+    };
+    // Preserve existing tables; only set/replace the two source tables.
+    let source = doc
+        .entry("source")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    if let toml_edit::Item::Table(table) = source {
+        let crates_io = table
+            .entry("crates-io")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        if let toml_edit::Item::Table(t) = crates_io {
+            t.insert("replace-with", toml_edit::value("light-store"));
+        }
+        let light_store = table
+            .entry("light-store")
+            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        if let toml_edit::Item::Table(t) = light_store {
+            t.insert(
+                "directory",
+                toml_edit::value(store_crates.display().to_string()),
+            );
+        }
+    }
+    std::fs::create_dir_all(project_root.join(".cargo"))?;
+    std::fs::write(&config_path, doc.to_string())?;
+    crate::fetch::log::log_stage("store", "-", None, false, "config", "none", 0);
+    Ok(())
 }
 
 #[cfg(test)]

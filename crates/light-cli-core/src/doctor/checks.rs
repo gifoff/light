@@ -9,7 +9,7 @@ use crate::registry::ComponentRegistry;
 use super::probe::{EnvironmentProbe, MIN_RUST_VERSION};
 use super::types::{
     ComponentStatus, DoctorIssue, DoctorReport, EnvironmentSection, ProjectSection, RegistryInfo,
-    Severity,
+    Severity, SourcesSection,
 };
 
 fn issue(severity: Severity, message: String) -> DoctorIssue {
@@ -38,14 +38,52 @@ pub fn doctor(
     let environment = check_environment(probe, &mut issues);
     let registry = check_registry(project_root, probe, &mut issues);
     let (project, components) = check_project(project_root, &mut issues)?;
+    let sources = check_sources(project_root);
 
     Ok(DoctorReport {
         environment,
+        sources,
         project,
         registry,
         components,
         issues,
     })
+}
+
+/// Аддитивный статус локальных источников (pack/store) для `doctor`.
+fn check_sources(project_root: &Path) -> SourcesSection {
+    let pack_dir = std::env::var("LIGHT_PACKS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let candidate = project_root.join("packs");
+            candidate.is_dir().then_some(candidate)
+        });
+    #[cfg(feature = "archive")]
+    let (store_root, store_entries) = match crate::store::default_store_root() {
+        Ok((root, _)) => {
+            let entries = crate::store::Store::open(&root).list().unwrap_or_default();
+            (Some(root), entries.len())
+        }
+        Err(_) => (None, 0),
+    };
+    #[cfg(not(feature = "archive"))]
+    let (store_root, store_entries): (Option<PathBuf>, usize) = (None, 0);
+    SourcesSection {
+        pack_dir: pack_dir.as_ref().map(|p| p.display().to_string()),
+        pack_available: pack_dir.is_some_and(|p| p.is_dir()),
+        store_root: store_root.as_ref().map(|p| p.display().to_string()),
+        store_entries,
+        store_available: store_root.is_some_and(|p| p.is_dir()),
+        order: vec![
+            "workspace".to_string(),
+            "vendor".to_string(),
+            "pack".to_string(),
+            "store".to_string(),
+            "crates.io".to_string(),
+        ],
+    }
 }
 
 fn check_environment(

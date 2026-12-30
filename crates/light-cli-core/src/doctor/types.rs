@@ -100,11 +100,30 @@ pub struct ComponentStatus {
     pub compatible: bool,
 }
 
+/// Доступность локальных источников (аддитивно, S3.4a).
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcesSection {
+    /// Каталог паков (`LIGHT_PACKS` или `<project>/packs`), если есть.
+    pub pack_dir: Option<String>,
+    /// Есть ли каталог паков.
+    pub pack_available: bool,
+    /// Корень store (`LIGHT_STORE` или default), если определён.
+    pub store_root: Option<String>,
+    /// Количество записей в store.
+    pub store_entries: usize,
+    /// Есть ли store.
+    pub store_available: bool,
+    /// Порядок источников разрешения.
+    pub order: Vec<String>,
+}
+
 /// Полный отчёт `light doctor`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
     /// Окружение.
     pub environment: EnvironmentSection,
+    /// Локальные источники (аддитивно).
+    pub sources: SourcesSection,
     /// Проект.
     pub project: ProjectSection,
     /// Реестр (аддитивно).
@@ -141,6 +160,13 @@ impl DoctorReport {
         }
         out.push_str(&format!("  · light {}\n", self.environment.cli));
 
+        out.push_str(&format!(
+            "\nИсточники: pack={} store={} entries={} order={}\n",
+            self.sources.pack_available,
+            self.sources.store_available,
+            self.sources.store_entries,
+            self.sources.order.join(" -> ")
+        ));
         out.push_str("\nПроект:\n");
         if self.project.cargo_toml {
             out.push_str("  ✓ Cargo.toml найден\n");

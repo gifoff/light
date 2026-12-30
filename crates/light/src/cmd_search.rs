@@ -34,6 +34,14 @@ pub struct SearchArgs {
     #[arg(long)]
     pub pre: bool,
 
+    /// Не обращаться к сети: только pack/store/builtin результаты.
+    #[arg(long)]
+    pub offline: bool,
+
+    /// Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
+
     /// Каталог проекта (содержит `Cargo.toml`), для проверки `already_installed`.
     #[arg(long, default_value = ".")]
     pub path: PathBuf,
@@ -103,6 +111,62 @@ struct SearchResultEnriched {
 
 /// Ищет компоненты Light в настраиваемом реестре.
 pub fn run(args: SearchArgs) -> anyhow::Result<i32> {
+    let offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    if offline {
+        let catalog = light_fw_cli_core::fetch::Catalog::discover(&args.path, true);
+        let candidates = catalog.local_search(&args.query, args.limit)?;
+        let registry = ComponentRegistry::builtin();
+        let results: Vec<SearchResultEnriched> = candidates
+            .into_iter()
+            .map(|c| {
+                let info = registry.by_name(&c.name);
+                SearchResultEnriched {
+                    result: SearchResult {
+                        name: c.name.clone(),
+                        version: c.version.to_string(),
+                        description: String::new(),
+                        official: info.is_some(),
+                        downloads: 0,
+                        link: match c.source {
+                            light_fw_cli_core::fetch::SourceKind::Pack
+                            | light_fw_cli_core::fetch::SourceKind::Store => String::new(),
+                            _ => format!("https://crates.io/crates/{}", c.name),
+                        },
+                        already_installed: is_already_installed(&c.name, &args.path),
+                    },
+                    compatible: None,
+                    required_core: info.map(|i| i.core_requirement.to_string()),
+                    light_features: info.map(|i| i.light_features.clone()).unwrap_or_default(),
+                    elements: info
+                        .map(|i| i.provides.elements.clone())
+                        .unwrap_or_default(),
+                    attributes: info
+                        .map(|i| i.provides.attributes.clone())
+                        .unwrap_or_default(),
+                    directives: info
+                        .map(|i| i.provides.directives.clone())
+                        .unwrap_or_default(),
+                    size_bytes: None,
+                }
+            })
+            .collect();
+        if args.json {
+            return print_json(&results, &args.query, "https://crates.io", args.pre);
+        }
+        if results.is_empty() {
+            println!("Ничего не найдено (offline: pack/store/builtin).");
+            return Ok(0);
+        }
+        for r in &results {
+            println!("{} {} (offline)", r.result.name, r.result.version);
+        }
+        return Ok(0);
+    }
     // Загружаем конфиг реестра из проекта.
     let (client, config_warning) = RegistryClient::from_project(&args.path);
     if let Some(w) = config_warning {

@@ -118,6 +118,10 @@ pub enum Error {
     )]
     Offline(String),
 
+    /// Взаимно исключающие флаги (например, `--offline` и `--online`).
+    #[error("{0}")]
+    FlagConflict(String),
+
     /// Ошибка работы с `light.lock`.
     #[error("ошибка light.lock: {0}")]
     Lockfile(String),
@@ -220,6 +224,7 @@ impl Error {
             Error::InUse(_) => "in_use",
             Error::Aborted => "aborted",
             Error::Offline(_) => "offline",
+            Error::FlagConflict(_) => "flag_conflict",
             Error::Lockfile(_) => "lockfile",
             Error::Backup(_) => "backup",
             Error::Publish(_) => "publish",
