@@ -11,6 +11,9 @@ pub mod project;
 mod tests;
 /// Типы данных и основные функции для работы с lock-файлом.
 pub mod types;
+/// Shared verification: `verify_project_lock` + typed `LockIssue`.
+pub mod verify;
 
 pub use project::*;
 pub use types::*;
+pub use verify::*;

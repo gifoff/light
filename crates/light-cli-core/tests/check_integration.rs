@@ -347,6 +347,7 @@ fn check_report_to_text_renders_all_categories() {
             tag: "shared".into(),
             owners: vec!["a".into(), "b".into()],
         }],
+        lock: light_fw_cli_core::lockfile::LockCheck::default(),
     };
     let text = report.to_text();
     for marker in [
@@ -384,6 +385,7 @@ fn check_report_to_json_has_all_fields() {
             tag: "s".into(),
             owners: vec!["o1".into(), "o2".into()],
         }],
+        lock: light_fw_cli_core::lockfile::LockCheck::default(),
     };
     let json = report.to_json();
     assert_eq!(json["installed"].as_array().map(Vec::len), Some(1));

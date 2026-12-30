@@ -45,12 +45,18 @@ pub struct CheckReport {
     pub unused: Vec<ComponentInfo>,
     /// Конфликты: один тег предоставляют два и более установленных компонента.
     pub conflicts: Vec<Conflict>,
+    /// Additive lock verification (`light.lock` vs Cargo.toml/Cargo.lock/store).
+    pub lock: crate::lockfile::LockCheck,
 }
 
 impl CheckReport {
-    /// Есть ли проблемы (для `--strict`): доступно, неизвестно или конфликт.
+    /// Есть ли проблемы (для `--strict`): доступно, неизвестно, конфликт
+    /// или проблемы `light.lock`.
     pub fn has_problems(&self) -> bool {
-        !self.available.is_empty() || !self.unknown.is_empty() || !self.conflicts.is_empty()
+        !self.available.is_empty()
+            || !self.unknown.is_empty()
+            || !self.conflicts.is_empty()
+            || !self.lock.issues.is_empty()
     }
 
     /// Человекочитаемый отчёт по спецификации ТЗ (русская терминология,
@@ -99,6 +105,13 @@ impl CheckReport {
             out.push_str("\n⚠️ Конфликты:\n");
             for c in &self.conflicts {
                 out.push_str(&format!("  - <{}>: {}\n", c.tag, c.owners.join(", ")));
+            }
+        }
+        if !self.lock.issues.is_empty() {
+            out.push_str("\n⚠️ light.lock:\n");
+            for i in &self.lock.issues {
+                out.push_str(&format!("  - [{}] {}\n", i.code, i.message));
+                out.push_str(&format!("      → {}\n", i.action));
             }
         }
         out
@@ -151,6 +164,12 @@ impl CheckReport {
                     "owners": c.owners,
                 }))
                 .collect::<Vec<_>>(),
+            "lock": {
+                "present": self.lock.present,
+                "version": self.lock.version,
+                "actual": self.lock.actual,
+                "issues": self.lock.issues,
+            },
         })
     }
 }

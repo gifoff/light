@@ -286,6 +286,7 @@ pub fn compare_tags_with_features(
         unknown,
         unused,
         conflicts,
+        lock: crate::lockfile::LockCheck::default(),
     }
 }
 
@@ -317,9 +318,17 @@ pub fn build_check_report(project_root: &Path) -> crate::Result<CheckReport> {
             dependency_features.insert(comp.crate_name.clone(), state);
         }
     }
-    Ok(compare_tags_with_features(
-        &used,
-        &installed,
-        &dependency_features,
-    ))
+    let mut report = compare_tags_with_features(&used, &installed, &dependency_features);
+    let store_root = crate::lockfile::default_store_root_opt();
+    let issues = crate::lockfile::verify_project_lock(project_root, store_root.as_deref());
+    let version = crate::lockfile::Lockfile::read(project_root)
+        .ok()
+        .map(|l| l.version);
+    report.lock = crate::lockfile::LockCheck {
+        present: crate::lockfile::Lockfile::path_in(project_root).is_file(),
+        version,
+        actual: issues.is_empty(),
+        issues,
+    };
+    Ok(report)
 }

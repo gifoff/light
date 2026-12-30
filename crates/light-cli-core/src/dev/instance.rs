@@ -1498,10 +1498,25 @@ mod tests {
     #[test]
     fn detach_child_removes_sidecar_on_ready() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        // Ephemeral port race: after dropping the probe listener, another
+        // process may claim the port before acquire's check. Retry with a
+        // fresh ephemeral port on ForeignPort only (production semantics
+        // unchanged); assertions below stay intact.
+        let mut instance = None;
+        for _ in 0..10 {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            match DevInstance::acquire(dir.path(), port, None) {
+                Ok(inst) => {
+                    instance = Some(inst);
+                    break;
+                }
+                Err(InstanceError::ForeignPort { .. }) => continue,
+                Err(e) => panic!("acquire: {e:?}"),
+            }
+        }
+        let mut instance = instance.expect("acquire after retries");
         instance.set_detach_child(true);
         // Starting → Building → (Succeeded) → StartingApp → Ready.
         instance
