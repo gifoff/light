@@ -210,6 +210,34 @@ impl Error {
                 "некорректный ключ pack".to_string(),
                 "укажите hex-ключ длиной 32 байта".to_string(),
             ),
+            Error::StoreCorrupt(_) => (
+                "локальный store повреждён".to_string(),
+                "проверьте `light store verify` и пересоберите/переустановите pack".to_string(),
+            ),
+            Error::StoreChecksumMismatch(_) => (
+                "контрольная сумма store не совпадает".to_string(),
+                "переустановите pack в store".to_string(),
+            ),
+            Error::StoreMissing(_) => (
+                "объект store отсутствует".to_string(),
+                "переустановите pack в store".to_string(),
+            ),
+            Error::StoreConflict(_) => (
+                "конфликт в store".to_string(),
+                "удалите конфликтующую запись store или используйте другой pack".to_string(),
+            ),
+            Error::StoreInvalidName(_) => (
+                "некорректное имя в store".to_string(),
+                "используйте безопасное имя без `/`, `\\` и `..`".to_string(),
+            ),
+            Error::StoreRootUnavailable(_) => (
+                "корень store недоступен".to_string(),
+                "задайте LIGHT_STORE или HOME/XDG_DATA_HOME/LOCALAPPDATA".to_string(),
+            ),
+            Error::StoreSignatureInvalid(_) => (
+                "подпись store недействительна".to_string(),
+                "проверьте ключ/подпись pack".to_string(),
+            ),
             #[cfg(feature = "network")]
             Error::Http(e) => (
                 format!("сетевой запрос не удался: {e}"),
