@@ -5207,8 +5207,14 @@ fn online_offline_conflict_all_commands() {
         let out = light().args(&args).output().expect("run");
         assert!(!out.status.success(), "expected conflict for {args:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("взаимоисключающие"), "conflict message for {args:?}: {stderr}");
-        assert!(!stderr.contains("не найден в vendor"), "no component wrapping for {args:?}: {stderr}");
+        assert!(
+            stderr.contains("взаимоисключающие"),
+            "conflict message for {args:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("не найден в vendor"),
+            "no component wrapping for {args:?}: {stderr}"
+        );
     }
 }
 

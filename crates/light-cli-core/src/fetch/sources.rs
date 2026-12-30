@@ -518,7 +518,10 @@ mod tests {
         let err = resolve_offline(true, true, false).expect_err("conflict");
         assert_eq!(err.code(), "flag_conflict");
         assert!(err.to_string().contains("взаимоисключающие"), "got: {err}");
-        assert!(!err.to_string().contains("не найден в vendor"), "got: {err}");
+        assert!(
+            !err.to_string().contains("не найден в vendor"),
+            "got: {err}"
+        );
         assert!(!resolve_offline(false, true, true).unwrap());
         assert!(resolve_offline(false, false, true).unwrap());
         assert!(resolve_offline(true, false, false).unwrap());
