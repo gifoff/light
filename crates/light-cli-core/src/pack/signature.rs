@@ -67,6 +67,17 @@ mod ed25519 {
         Ok(key_pair.sign(message).as_ref().to_vec())
     }
 
+    /// Generate a random 32-byte seed and its derived public key.
+    pub fn generate_keypair() -> Result<([u8; 32], [u8; 32])> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut seed = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut seed)
+            .map_err(|e| Error::PackKeyInvalid(e.to_string()))?;
+        let pubkey = pubkey_from_seed(&seed)?;
+        Ok((seed, pubkey))
+    }
+
     /// Derive the public key from a 32-byte seed.
     pub fn pubkey_from_seed(seed: &[u8]) -> Result<[u8; 32]> {
         if seed.len() != 32 {
@@ -85,7 +96,7 @@ mod ed25519 {
 }
 
 #[cfg(feature = "signature")]
-pub use ed25519::{Ed25519Verifier, pubkey_from_seed, sign_bytes};
+pub use ed25519::{Ed25519Verifier, generate_keypair, pubkey_from_seed, sign_bytes};
 
 #[cfg(not(feature = "signature"))]
 mod disabled {
@@ -125,6 +136,13 @@ mod disabled {
         ))
     }
 
+    /// Key generation requires the `signature` feature.
+    pub fn generate_keypair() -> Result<([u8; 32], [u8; 32])> {
+        Err(Error::PackSignatureInvalid(
+            "signature feature not enabled".to_owned(),
+        ))
+    }
+
     /// Public-key derivation requires the `signature` feature.
     pub fn pubkey_from_seed(_seed: &[u8]) -> Result<[u8; 32]> {
         Err(Error::PackSignatureInvalid(
@@ -134,4 +152,4 @@ mod disabled {
 }
 
 #[cfg(not(feature = "signature"))]
-pub use disabled::{Ed25519Verifier, pubkey_from_seed, sign_bytes};
+pub use disabled::{Ed25519Verifier, generate_keypair, pubkey_from_seed, sign_bytes};

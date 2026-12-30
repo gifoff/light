@@ -4991,7 +4991,99 @@ fn pack_help_lists_subcommands() {
         .assert()
         .success()
         .stdout(predicate::str::contains("build"))
-        .stdout(predicate::str::contains("inspect"));
+        .stdout(predicate::str::contains("inspect"))
+        .stdout(predicate::str::contains("keygen"));
+}
+
+#[test]
+fn pack_keygen_then_build_inspect_and_no_overwrite() {
+    let dir = scratch_dir("pack-keygen");
+    let keys = dir.path().join("keys");
+    let out = light()
+        .arg("pack")
+        .arg("keygen")
+        .arg("--out-dir")
+        .arg(&keys)
+        .arg("--json")
+        .output()
+        .expect("keygen");
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["pubkey"].as_str().unwrap().len(), 64);
+    let seed_file = keys.join("pack-signing-key.hex");
+    let pub_file = keys.join("pack-signing-key.pub.hex");
+    assert!(seed_file.exists() && pub_file.exists());
+    // Existing files fail without --force.
+    let again = light()
+        .arg("pack")
+        .arg("keygen")
+        .arg("--out-dir")
+        .arg(&keys)
+        .arg("--json")
+        .output()
+        .expect("keygen again");
+    assert!(!again.status.success());
+    let v2: serde_json::Value = serde_json::from_slice(&again.stdout).expect("json");
+    assert_eq!(v2["ok"], false);
+    // Build a pack with the generated seed, inspect with the generated pubkey.
+    let src = dir.path().join("demo");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    let pack = dir.path().join("demo.lightpack");
+    let minor = light_minor_version();
+    let built = light()
+        .arg("pack")
+        .arg("build")
+        .arg("demo")
+        .arg("--source-dir")
+        .arg(&src)
+        .arg("--version")
+        .arg("0.1.0")
+        .arg("--light-compat")
+        .arg(format!("^{minor}"))
+        .arg("--out")
+        .arg(&pack)
+        .arg("--signing-key")
+        .arg(&seed_file)
+        .arg("--json")
+        .output()
+        .expect("build");
+    assert!(
+        built.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let inspected = light()
+        .arg("pack")
+        .arg("inspect")
+        .arg(&pack)
+        .arg("--pubkey")
+        .arg(&pub_file)
+        .arg("--json")
+        .output()
+        .expect("inspect");
+    assert!(
+        inspected.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&inspected.stdout),
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let iv: serde_json::Value = serde_json::from_slice(&inspected.stdout).expect("json");
+    assert_eq!(iv["signature_verified"], true);
+    assert_eq!(iv["checksums_verified"], true);
+    assert_eq!(iv["compatible"], true);
 }
 
 #[test]

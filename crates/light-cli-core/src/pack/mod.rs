@@ -205,8 +205,28 @@ struct DiscoveredCrate {
     dir: PathBuf,
 }
 
+fn workspace_version(parent: &Path) -> Option<semver::Version> {
+    let text = std::fs::read_to_string(parent.join("Cargo.toml")).ok()?;
+    let mut in_ws = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_ws = t == "[workspace.package]";
+            continue;
+        }
+        if in_ws
+            && let Some(rest) = t.strip_prefix("version")
+            && let Some(v) = rest.trim_start().strip_prefix('=')
+        {
+            return semver::Version::parse(v.trim().trim_matches('"')).ok();
+        }
+    }
+    None
+}
+
 fn read_crate_toml(dir: &Path) -> Option<(String, semver::Version)> {
     let text = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let mut workspace = false;
     let mut in_package = false;
     let mut name = None;
     let mut version = None;
@@ -227,9 +247,18 @@ fn read_crate_toml(dir: &Path) -> Option<(String, semver::Version)> {
             && let Some(v) = rest.trim_start().strip_prefix('=')
         {
             version = semver::Version::parse(v.trim().trim_matches('"')).ok();
+        } else if t.starts_with("version.workspace") {
+            workspace = true;
         }
     }
-    Some((name?, version?))
+    let version = version.or_else(|| {
+        if workspace {
+            dir.ancestors().find_map(workspace_version)
+        } else {
+            None
+        }
+    })?;
+    Some((name?, version))
 }
 
 fn discover_crates(source_dir: &Path) -> crate::error::Result<Vec<DiscoveredCrate>> {

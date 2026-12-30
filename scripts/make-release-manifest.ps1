@@ -8,6 +8,8 @@ param(
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+$Version = $Version.Trim()
+$Commit = $Commit.Trim()
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     Write-Error "Invalid -Version '$Version': expected x.y.z"
@@ -75,6 +77,17 @@ foreach ($e in $entries) {
     $sumLines += "$($e.Sha256)  $($e.Archive)"
 }
 $sumLines += "$manifestHash  light-release.json"
+# Additive (S3.6): include component packs, signatures and the index when present.
+$extraNames = @()
+foreach ($file in Get-ChildItem -LiteralPath $DistDir -File) {
+    if ($file.Name -like '*.lightpack' -or $file.Name -like '*.lightpack.sig' -or $file.Name -eq ('components-' + $Version + '.json')) {
+        $extraNames += $file.Name
+    }
+}
+foreach ($name in @($extraNames | Sort-Object)) {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $DistDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumLines += "$hash  $name"
+}
 $sumLines = @($sumLines | Sort-Object { ($_ -split '\s+')[1] })
 $sumsText = ($sumLines -join "`n") + "`n"
 $sumsPath = Join-Path $OutDir 'SHA256SUMS'
