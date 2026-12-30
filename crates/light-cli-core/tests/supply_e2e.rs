@@ -221,21 +221,41 @@ fn download_timeout_is_bounded() {
 }
 
 #[test]
-fn corrupted_bytes_checksum_rejected_no_mutation() {
+fn corrupted_bytes_checksum_rejected_populated_dirs_unchanged() {
     let good = b"good-crate-bytes".to_vec();
     let mut bad = good.clone();
     bad[0] ^= 0xff;
     let count = Arc::new(AtomicUsize::new(0));
     let base = start_server(sha256_hex(&good), bad, false, Duration::ZERO, 2, count);
+    // Real populated dirs: a project manifest/sentinel and a store sentinel.
+    // The rejected download must leave both byte-for-byte unchanged.
     let root = tempfile::tempdir().expect("tempdir");
-    let before = snapshot_dir(root.path());
+    let project = root.path().join("project");
+    let store = root.path().join("store");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::create_dir_all(&store).expect("store dir");
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("project manifest");
+    std::fs::write(project.join("sentinel.txt"), "project-sentinel").expect("project sentinel");
+    std::fs::write(store.join("sentinel.txt"), "store-sentinel").expect("store sentinel");
+    let before_project = snapshot_dir(&project);
+    let before_store = snapshot_dir(&store);
+    assert!(!before_project.is_empty() && !before_store.is_empty());
     let err = light_fw_cli_core::fetch::fetch_crate_archive("demo", "0.1.0", &config_for(&base))
         .expect_err("corrupted bytes must fail checksum");
     assert!(err.to_string().contains("sha256"), "got: {err}");
     assert_eq!(
-        snapshot_dir(root.path()),
-        before,
-        "download must not mutate dirs"
+        snapshot_dir(&project),
+        before_project,
+        "rejected download must not mutate the project dir"
+    );
+    assert_eq!(
+        snapshot_dir(&store),
+        before_store,
+        "rejected download must not mutate the store dir"
     );
 }
 

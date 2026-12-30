@@ -4,6 +4,12 @@
 use light_fw_cli_core::init::{LIGHT_DEPENDENCY_VERSION, render_agents_md};
 use light_fw_cli_core::registry::ComponentRegistry;
 
+fn normalize(text: &str) -> String {
+    // EOL-robust: Windows checkout with core.autocrlf=true gives CRLF
+    // goldens; generated output is LF. Normalize both sides, content unchanged.
+    text.replace("\r\n", "\n")
+}
+
 fn first_diff(expected: &str, actual: &str) -> String {
     for (i, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
         if e != a {
@@ -21,6 +27,8 @@ fn first_diff(expected: &str, actual: &str) -> String {
 }
 
 fn assert_snapshot(expected: &str, actual: &str, label: &str) {
+    let expected = normalize(expected);
+    let actual = normalize(actual);
     assert!(actual.len() > 1000, "{label}: snapshot too trivial");
     for bad in ["C:\\", "/Users/", "/home/"] {
         assert!(!actual.contains(bad), "{label}: contains local path {bad}");
@@ -29,7 +37,7 @@ fn assert_snapshot(expected: &str, actual: &str, label: &str) {
         actual,
         expected,
         "{label}: {}",
-        first_diff(expected, actual)
+        first_diff(&expected, &actual)
     );
 }
 
@@ -87,6 +95,7 @@ fn registry_matches_snapshot() {
             actual.push_str(&format!("  feature {key}: {}\n", sorted.join(" ")));
         }
     }
-    let expected = include_str!("snapshots/registry.txt");
-    assert_eq!(actual, expected, "{}", first_diff(expected, &actual));
+    let expected = normalize(include_str!("snapshots/registry.txt"));
+    let actual = normalize(&actual);
+    assert_eq!(actual, expected, "{}", first_diff(&expected, &actual));
 }
