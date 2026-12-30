@@ -93,9 +93,15 @@ try {
     $proc.StartInfo.UseShellExecute = $false
     $proc.Start()
     $bytes = [System.IO.File]::ReadAllBytes($sumsPath)
-    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-    $proc.StandardInput.BaseStream.Flush()
-    $proc.StandardInput.Close()
+    try {
+        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+    } catch {
+        # ssh-keygen may exit early (e.g. invalid signature) and close the pipe
+        # before stdin is fully written; the exit code and stderr below decide.
+    } finally {
+        try { $proc.StandardInput.Close() } catch { }
+    }
     $stderr = $proc.StandardError.ReadToEnd()
     $proc.WaitForExit()
     if ($proc.ExitCode -ne 0) {
