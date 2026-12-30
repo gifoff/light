@@ -566,6 +566,142 @@ fn lock_creates_then_reports_actual() {
 }
 
 #[test]
+fn lock_check_help_and_v2_and_json() {
+    let help = light()
+        .arg("lock")
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let out = String::from_utf8_lossy(&help.stdout).to_string();
+    assert!(out.contains("--check"), "{out}");
+    assert!(out.contains("--json"), "{out}");
+    let workspace = temp_copy("complete-project");
+    let project = workspace.path().to_path_buf();
+    light().arg("lock").arg(&project).assert().success();
+    let lock_text = std::fs::read_to_string(project.join("light.lock")).expect("read lock");
+    assert!(lock_text.contains("version = 2"), "{lock_text}");
+    let out = light()
+        .arg("lock")
+        .arg(&project)
+        .arg("--check")
+        .arg("--json")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json");
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["version"], 2);
+    // --check never writes: remove lock, check fails, still absent.
+    std::fs::remove_file(project.join("light.lock")).expect("remove");
+    let out = light()
+        .arg("lock")
+        .arg(&project)
+        .arg("--check")
+        .arg("--json")
+        .assert()
+        .failure()
+        .get_output()
+        .to_owned();
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("json fail");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"]["code"], "lock_missing");
+    assert!(!project.join("light.lock").exists());
+    // Conflict --check --dry-run
+    light()
+        .arg("lock")
+        .arg(&project)
+        .arg("--check")
+        .arg("--dry-run")
+        .assert()
+        .failure();
+}
+
+#[test]
+fn lock_check_text_v1_outdated() {
+    let workspace = temp_copy("complete-project");
+    let project = workspace.path().to_path_buf();
+    light().arg("lock").arg(&project).assert().success();
+    let text = std::fs::read_to_string(project.join("light.lock")).expect("read");
+    std::fs::write(
+        project.join("light.lock"),
+        text.replace("version = 2", "version = 1"),
+    )
+    .expect("write v1");
+    let out = light()
+        .arg("lock")
+        .arg(&project)
+        .arg("--check")
+        .assert()
+        .failure()
+        .get_output()
+        .to_owned();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("lock_outdated"),
+        "{:?}",
+        out.stdout
+    );
+}
+
+#[test]
+fn check_and_doctor_report_lock_issues() {
+    let workspace = temp_copy("complete-project");
+    let project = workspace.path().to_path_buf();
+    light()
+        .arg("check")
+        .arg(&project)
+        .arg("--format")
+        .arg("json")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    // Without lock: check json has lock section, doctor json has lock_issues.
+    let out = light()
+        .arg("check")
+        .arg(&project)
+        .arg("--format")
+        .arg("json")
+        .assert()
+        .success()
+        .get_output()
+        .to_owned();
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("check json");
+    assert_eq!(v["lock"]["present"], false);
+    assert!(
+        v["lock"]["issues"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false),
+        "{v}"
+    );
+    let out = light()
+        .arg("doctor")
+        .arg(&project)
+        .arg("--offline")
+        .arg("--format")
+        .arg("json")
+        .assert()
+        .get_output()
+        .to_owned();
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("doctor json");
+    assert!(
+        v["project"]["lock_issues"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false),
+        "{v}"
+    );
+    assert_eq!(v["project"]["lockfile_present"], false);
+}
+
+#[test]
 fn lock_dry_run_does_not_write() {
     let workspace = temp_copy("complete-project");
     let project = workspace.path().to_path_buf();
