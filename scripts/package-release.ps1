@@ -24,9 +24,9 @@ if (-not (Test-Path -LiteralPath $OutDir)) {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 }
 
-$isWindows = $Target.Contains('-windows-')
-$binaryName = if ($isWindows) { 'light.exe' } else { 'light' }
-$ext = if ($isWindows) { 'zip' } else { 'tar.gz' }
+$targetIsWindows = $Target.Contains('-windows-')
+$binaryName = if ($targetIsWindows) { 'light.exe' } else { 'light' }
+$ext = if ($targetIsWindows) { 'zip' } else { 'tar.gz' }
 $archiveName = "light-$Version-$Target.$ext"
 $archivePath = Join-Path $OutDir $archiveName
 
@@ -35,7 +35,7 @@ New-Item -ItemType Directory -Force -Path $staging | Out-Null
 try {
     Copy-Item -LiteralPath $Binary -Destination (Join-Path $staging $binaryName) -Force
 
-    if ($isWindows) {
+    if ($targetIsWindows) {
         Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
         $dest = [System.IO.Path]::GetFullPath($archivePath)
         $stream = [System.IO.File]::Create($dest)

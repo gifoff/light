@@ -58,7 +58,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
       - name: Install cross toolchain (Linux non-native)
@@ -85,8 +85,8 @@ jobs:
           target="${{ matrix.target }}"
           if [[ "$target" == *windows* ]]; then binary="target/$target/release/light.exe"; else binary="target/$target/release/light"; fi
           mkdir -p dist
-          # package-release.ps1 runs under PowerShell on all runners.
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version "$version" -Target "$target" -Binary "$binary" -OutDir dist
+          # package-release.ps1 runs under pwsh (available on all GitHub runners).
+          pwsh -NoProfile -File scripts/package-release.ps1 -Version "$version" -Target "$target" -Binary "$binary" -OutDir dist
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
@@ -123,7 +123,7 @@ jobs:
           trap 'rm -f "$key_file"' EXIT
           version="${{ needs.check-version.outputs.version }}"
           commit="${{ github.sha }}"
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-release-manifest.ps1 -DistDir dist-flat -Version "$version" -Commit "$commit" -SigningKey "$key_file" -OutDir dist-flat
+          pwsh -NoProfile -File scripts/make-release-manifest.ps1 -DistDir dist-flat -Version "$version" -Commit "$commit" -SigningKey "$key_file" -OutDir dist-flat
           rm -f "$key_file"
         env:
           LIGHT_RELEASE_SSH_KEY: ${{ secrets.LIGHT_RELEASE_SSH_KEY }}
