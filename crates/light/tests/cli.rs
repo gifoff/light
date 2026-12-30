@@ -657,9 +657,7 @@ fn check_and_doctor_report_lock_issues() {
         .arg("--format")
         .arg("json")
         .assert()
-        .success()
-        .get_output()
-        .to_owned();
+        .success();
     // Without lock: check json has lock section, doctor json has lock_issues.
     let out = light()
         .arg("check")
