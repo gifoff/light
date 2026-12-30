@@ -10,7 +10,7 @@ use crate::manifest::Provides;
 #[cfg(feature = "network")]
 use crate::registry_config::RegistryConfig;
 /// Источник, из которого разрешён компонент.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SourceKind {
     /// Локальный член workspace.
     Workspace,
@@ -18,6 +18,10 @@ pub enum SourceKind {
     Vendor,
     /// Опубликованный крейт на crates.io.
     CratesIo,
+    /// Подписанный локальный пак (`.lightpack`).
+    Pack,
+    /// Установленный в локальный store крейт.
+    Store,
 }
 
 impl SourceKind {
@@ -27,6 +31,8 @@ impl SourceKind {
             SourceKind::Workspace => "workspace",
             SourceKind::Vendor => "vendor",
             SourceKind::CratesIo => "crates.io",
+            SourceKind::Pack => "pack",
+            SourceKind::Store => "store",
         }
     }
 }

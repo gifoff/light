@@ -105,6 +105,12 @@ pub struct DevArgs {
     /// `--stop` сохраняется).
     #[arg(long, default_value_t = false)]
     pub quiet: bool,
+    /// Не обращаться к сети при автоустановке компонентов.
+    #[arg(long)]
+    pub offline: bool,
+    /// Обращаться к сети при автоустановке (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
     /// Дополнительные флаги cargo (включая `--`, если нужно передать аргументы
     /// самому приложению). Пример: `--release`.
     #[arg(trailing_var_arg = true)]
@@ -113,6 +119,12 @@ pub struct DevArgs {
 
 /// Точка входа подкоманды `light dev`.
 pub fn run(args: DevArgs) -> anyhow::Result<i32> {
+    let offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let project_root = Path::new(".").to_path_buf();
     // ТЗ PHASE3-04: `--stop` — останавливаем запущенный экземпляр `light dev`
     // в текущем проекте и выходим. Проверяем ДО auto-check, чтобы не ставить
@@ -137,6 +149,7 @@ pub fn run(args: DevArgs) -> anyhow::Result<i32> {
             // добавленной зависимости тут же проверяет сама последующая сборка
             // приложения — `run_dev` сразу делает `cargo run --features dev-mode`.
             let opts = light_fw_cli_core::add::AddOptions {
+                offline,
                 default_features: true,
                 no_verify: true,
                 ..Default::default()
@@ -1323,6 +1336,8 @@ mod tests {
             wait_ready: false,
             no_session: false,
             quiet: false,
+            offline: false,
+            online: false,
             extra_cargo_args: vec![],
         }
     }

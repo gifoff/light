@@ -33,6 +33,10 @@ pub struct AddArgs {
     #[arg(long)]
     pub offline: bool,
 
+    /// Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
+
     /// Фича, к которой привязать зависимость (по умолчанию — имя без `light-`).
     #[arg(long)]
     pub feature: Option<String>,
@@ -85,7 +89,12 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
         version: args.version.clone(),
         yes: args.yes,
         dry_run: args.dry_run,
-        offline: args.offline,
+        offline: light_fw_cli_core::fetch::resolve_offline(
+            args.offline,
+            args.online,
+            light_fw_cli_core::fetch::env_offline(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?,
         feature: args.feature.clone(),
         features: args.features.clone(),
         no_verify: args.no_verify,

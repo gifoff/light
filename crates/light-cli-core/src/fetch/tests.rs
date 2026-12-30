@@ -323,4 +323,153 @@ mod tests {
         assert_eq!(results[0].name, "light-fw-bar");
         assert_eq!(results[0].version, "0.24.0");
     }
+
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    fn seed_bytes() -> Vec<u8> {
+        (0u8..32).collect()
+    }
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    fn pubkey_bytes() -> Vec<u8> {
+        crate::pack::signature::pubkey_from_seed(&seed_bytes())
+            .unwrap()
+            .to_vec()
+    }
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    fn build_demo_pack(root: &Path) -> PathBuf {
+        let dir = root.join("demo-src");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        let v = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let compat = semver::VersionReq::parse(&format!("^{}.{}", v.major, v.minor)).unwrap();
+        let built = crate::pack::build_pack(
+            &dir,
+            "demo",
+            semver::Version::parse("0.1.0").unwrap(),
+            compat,
+            vec!["a".into()],
+            vec![],
+            "2026-01-01",
+            &root.join("demo.lightpack"),
+            &seed_bytes(),
+        )
+        .unwrap();
+        built.path
+    }
+
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    #[test]
+    fn store_source_resolves_installed() {
+        let root = temp_dir("store-source");
+        let pack = build_demo_pack(&root);
+        let store_root = root.join("store");
+        crate::store::Store::open(&store_root)
+            .install_pack(&pack, &pubkey_bytes())
+            .unwrap();
+        let catalog = Catalog::with_local_sources(
+            &root,
+            true,
+            Box::new(NoRemote),
+            false,
+            None,
+            None,
+            Some(store_root.clone()),
+        );
+        let resolved = catalog.resolve("demo").unwrap();
+        assert_eq!(resolved.source, SourceKind::Store);
+        assert!(resolved.path.as_ref().map(|p| p.is_dir()).unwrap_or(false));
+        assert_eq!(
+            catalog.dependency_entry(&resolved).unwrap(),
+            DependencyEntry::Path(PathBuf::from("store").join("crates").join("demo-0.1.0"))
+        );
+    }
+
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    #[test]
+    fn pack_source_materializes_into_store() {
+        let root = temp_dir("pack-materialize");
+        let pack = build_demo_pack(&root);
+        let packs = root.join("packs");
+        fs::create_dir_all(&packs).unwrap();
+        fs::copy(&pack, packs.join("demo.lightpack")).unwrap();
+        fs::copy(
+            format!("{}.sig", pack.display()),
+            format!("{}.sig", packs.join("demo.lightpack").display()),
+        )
+        .unwrap();
+        let store_root = root.join("store");
+        let catalog = Catalog::with_local_sources(
+            &root,
+            true,
+            Box::new(NoRemote),
+            false,
+            Some(packs),
+            Some(pubkey_bytes()),
+            Some(store_root.clone()),
+        );
+        let resolved = catalog.resolve("demo").unwrap();
+        assert_eq!(resolved.source, SourceKind::Store);
+        assert_eq!(
+            crate::store::Store::open(&store_root).list().unwrap().len(),
+            1
+        );
+    }
+
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    #[test]
+    fn pack_invalid_is_skipped() {
+        let root = temp_dir("pack-invalid");
+        let pack = build_demo_pack(&root);
+        let packs = root.join("packs");
+        fs::create_dir_all(&packs).unwrap();
+        let bad = packs.join("demo.lightpack");
+        fs::copy(&pack, &bad).unwrap();
+        let mut bytes = fs::read(&bad).unwrap();
+        bytes[10] ^= 0xff;
+        fs::write(&bad, bytes).unwrap();
+        fs::copy(
+            format!("{}.sig", pack.display()),
+            format!("{}.sig", bad.display()),
+        )
+        .unwrap();
+        let catalog = Catalog::with_local_sources(
+            &root,
+            true,
+            Box::new(NoRemote),
+            false,
+            Some(packs),
+            Some(pubkey_bytes()),
+            Some(root.join("store")),
+        );
+        let err = catalog
+            .resolve("light-fw-unknown")
+            .expect_err("invalid pack must not resolve");
+        assert_eq!(err.code(), "offline", "got: {err:?}");
+    }
+
+    #[cfg(all(feature = "archive", feature = "signature"))]
+    #[test]
+    fn local_search_finds_store_entries() {
+        let root = temp_dir("local-search");
+        let pack = build_demo_pack(&root);
+        let store_root = root.join("store");
+        crate::store::Store::open(&store_root)
+            .install_pack(&pack, &pubkey_bytes())
+            .unwrap();
+        let catalog = Catalog::with_local_sources(
+            &root,
+            true,
+            Box::new(NoRemote),
+            false,
+            None,
+            None,
+            Some(store_root),
+        );
+        let found = catalog.local_search("demo", 10).unwrap();
+        assert!(found.iter().any(|c| c.name == "demo"));
+    }
 }

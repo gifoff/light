@@ -17,11 +17,21 @@ pub struct DoctorArgs {
     /// Не проверять доступность сети.
     #[arg(long)]
     pub offline: bool,
+
+    /// Проверять сеть (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
 }
 
 /// Диагностирует окружение и проект. Возвращает код 1 при ошибках.
 pub fn run(args: DoctorArgs) -> anyhow::Result<i32> {
-    let probe = if args.offline {
+    let offline = light_fw_cli_core::fetch::resolve_offline(
+        args.offline,
+        args.online,
+        light_fw_cli_core::fetch::env_offline(),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let probe = if offline {
         SystemProbe::offline()
     } else {
         SystemProbe::new()

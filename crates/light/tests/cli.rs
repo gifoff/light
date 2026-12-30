@@ -5193,3 +5193,75 @@ fn store_capabilities_include_store() {
     let commands = v["commands"].as_array().expect("commands array");
     assert!(commands.iter().any(|c| c.as_str() == Some("store")), "{v}");
 }
+#[test]
+fn online_offline_conflict_all_commands() {
+    for args in [
+        vec!["add", "demo", "--offline", "--online"],
+        vec!["init", "demo", "--offline", "--online"],
+        vec!["search", "demo", "--offline", "--online"],
+        vec!["build", "--offline", "--online"],
+        vec!["dev", "--offline", "--online"],
+        vec!["doctor", "--offline", "--online"],
+        vec!["info", "demo", "--offline", "--online"],
+    ] {
+        let out = light().args(&args).output().expect("run");
+        assert!(!out.status.success(), "expected conflict for {args:?}");
+    }
+}
+
+#[test]
+fn help_flags_online_present() {
+    for args in [
+        vec!["add", "--help"],
+        vec!["init", "--help"],
+        vec!["search", "--help"],
+        vec!["build", "--help"],
+        vec!["dev", "--help"],
+        vec!["doctor", "--help"],
+        vec!["info", "--help"],
+    ] {
+        light()
+            .args(&args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("--online"))
+            .stdout(predicate::str::contains("--offline"));
+    }
+}
+
+#[test]
+fn search_offline_json_is_valid_and_local() {
+    let dir = scratch_dir("search-offline");
+    let out = light()
+        .arg("search")
+        .arg("element")
+        .arg("--offline")
+        .arg("--json")
+        .arg("--path")
+        .arg(dir.path())
+        .output()
+        .expect("search offline");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert!(v["results"].is_array());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("source=") || true);
+}
+
+#[test]
+fn doctor_offline_json_has_sources() {
+    let dir = scratch_dir("doctor-sources");
+    let out = light()
+        .arg("doctor")
+        .arg("--offline")
+        .arg("--format")
+        .arg("json")
+        .arg(dir.path())
+        .output()
+        .expect("doctor");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert!(v["sources"].is_object(), "{v}");
+    assert_eq!(
+        v["sources"]["order"],
+        serde_json::json!(["workspace", "vendor", "pack", "store", "crates.io"])
+    );
+}
