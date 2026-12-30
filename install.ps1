@@ -126,9 +126,9 @@ try {
     }
     $archivePath = Join-Path $tmpRoot $entry.archive
     try {
-        Invoke-WebRequest -Uri "$base/$entry.archive" -OutFile $archivePath -ErrorAction Stop
+        Invoke-WebRequest -Uri "$base/$($entry.archive)" -OutFile $archivePath -ErrorAction Stop
     } catch {
-        Fail "Archive download failed: $base/$entry.archive" "HTTP error: $($_.Exception.Message)" "Check RepoUrl and network, then retry"
+        Fail "Archive download failed: $base/$($entry.archive)" "HTTP error: $($_.Exception.Message)" "Check RepoUrl and network, then retry"
     }
     $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $entry.sha256.ToLowerInvariant()) {

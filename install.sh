@@ -48,7 +48,7 @@ if [ "$VERSION" != "latest" ]; then
     case "$VERSION" in *.*.*) ;; *) fail "Invalid version '$VERSION'" "Expected x.y.z or latest" "Set LIGHT_VERSION to x.y.z or latest" ;; esac
 fi
 command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen not found" "Signature verification requires ssh-keygen" "Install OpenSSH and retry (no unsigned fallback)"
-command -v python3 >/dev/null 2>&1 || fail "python3 not found" "Manifest parsing and zip extraction need python3" "Install python3 and retry"
+if command -v python3 >/dev/null 2>&1; then PY=python3; elif command -v python >/dev/null 2>&1; then PY=python; else fail "python3/python not found" "Manifest parsing and zip extraction need python" "Install python and retry"; fi
 
 if [ "$VERSION" = "latest" ]; then
     BASE="$REPO_URL/releases/latest/download"
@@ -105,7 +105,7 @@ done < "$TMP_ROOT/SHA256SUMS"
 [ "$FOUND" = "$MANIFEST_HASH" ] || fail "Manifest checksum mismatch" "light-release.json hash does not match SHA256SUMS" "Re-download the release"
 
 # Parse manifest with python3: prints version/archive/format/sha256/size (one per line).
-MANIFEST_OUT=$(python3 - "$TMP_ROOT/light-release.json" "$TARGET" "$VERSION" <<'PY'
+MANIFEST_OUT=$("$PY" - "$TMP_ROOT/light-release.json" "$TARGET" "$VERSION" <<'PY'
 import json, sys
 with open(sys.argv[1]) as fh:
     m = json.load(fh)
@@ -144,7 +144,7 @@ case "$FORMAT" in
         if command -v unzip >/dev/null 2>&1; then
             unzip -q -o "$TMP_ROOT/$ARCHIVE" -d "$EXTRACT_DIR" || fail "Archive extraction failed" "unzip failed" "Re-download the archive"
         else
-            python3 -m zipfile -e "$TMP_ROOT/$ARCHIVE" "$EXTRACT_DIR" || fail "Archive extraction failed" "python3 zipfile failed" "Re-download the archive"
+            "$PY" -m zipfile -e "$TMP_ROOT/$ARCHIVE" "$EXTRACT_DIR" || fail "Archive extraction failed" "python zipfile failed" "Re-download the archive"
         fi ;;
     *) fail "Unknown archive format '$FORMAT'" "Only zip and tar.gz are supported" "Re-download the release" ;;
 esac

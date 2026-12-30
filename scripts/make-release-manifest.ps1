@@ -29,8 +29,9 @@ if ($SigningKey -ne "" -and -not (Test-Path -LiteralPath $SigningKey -PathType L
     Write-Error "SigningKey not found: $SigningKey"
     exit 1
 }
+if ($SigningKey -ne "") { $SigningKey = (Resolve-Path -LiteralPath $SigningKey).Path }
 
-$pattern = "^light-$([regex]::Escape($Version))-([a-z0-9][a-z0-9_-]*)\.(zip|tar\.gz)$"
+$pattern = '^light-' + [regex]::Escape($Version) + '-([a-z0-9][a-z0-9_-]*)\.(zip|tar\.gz)$'
 $entries = @()
 foreach ($file in Get-ChildItem -LiteralPath $DistDir -File) {
     if ($file.Name -match $pattern) {
@@ -47,7 +48,7 @@ if ($entries.Count -eq 0) {
     Write-Error "No archives matching light-$Version-<target>.(zip|tar.gz) in $DistDir"
     exit 1
 }
-$entries = $entries | Sort-Object Target
+$entries = @($entries | Sort-Object Target)
 
 $lines = @()
 $lines += '{'
@@ -74,7 +75,7 @@ foreach ($e in $entries) {
     $sumLines += "$($e.Sha256)  $($e.Archive)"
 }
 $sumLines += "$manifestHash  light-release.json"
-$sumLines = $sumLines | Sort-Object { ($_ -split '\s+')[1] }
+$sumLines = @($sumLines | Sort-Object { ($_ -split '\s+')[1] })
 $sumsText = ($sumLines -join "`n") + "`n"
 $sumsPath = Join-Path $OutDir 'SHA256SUMS'
 [System.IO.File]::WriteAllText($sumsPath, $sumsText, [System.Text.UTF8Encoding]::new($false))
@@ -84,6 +85,8 @@ if ($SigningKey -ne "") {
         Write-Error "ssh-keygen not found: required to sign SHA256SUMS"
         exit 1
     }
+    $sigPath = Join-Path $OutDir 'SHA256SUMS.sig'
+    if (Test-Path -LiteralPath $sigPath) { Remove-Item -LiteralPath $sigPath -Force }
     Push-Location $OutDir
     try {
         # Signature contract: ssh-keygen -Y sign -f <key> -n light-release SHA256SUMS -> SHA256SUMS.sig

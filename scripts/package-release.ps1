@@ -56,8 +56,15 @@ try {
             Write-Error "tar not found: required to create .tar.gz archives"
             exit 1
         }
-        # Deterministic: fixed mtime, sorted, numeric owner.
-        tar --gzip -czf $archivePath --mtime='1980-01-01 00:00:00' --sort=name --owner=0 --group=0 --numeric-owner -C $staging $binaryName
+        # Deterministic where practical: GNU tar supports --mtime/--sort/--owner;
+        # Windows bsdtar does not, so fall back to a fixed file mtime.
+        $tarVersion = & tar --version 2>$null | Select-Object -First 1
+        if ($tarVersion -like 'GNU tar*') {
+            tar -czf $archivePath --mtime='1980-01-01 00:00:00' --sort=name --owner=0 --group=0 --numeric-owner -C $staging $binaryName
+        } else {
+            (Get-Item -LiteralPath (Join-Path $staging $binaryName)).LastWriteTime = [datetime]::new(1980, 1, 1, 0, 0, 0)
+            tar -czf $archivePath -C $staging $binaryName
+        }
         if ($LASTEXITCODE -ne 0) {
             Write-Error "tar failed with exit code $LASTEXITCODE"
             exit 1
