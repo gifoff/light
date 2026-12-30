@@ -1,12 +1,18 @@
+#[cfg(feature = "signature")]
 use super::*;
+#[cfg(feature = "signature")]
 use crate::error::Error;
+#[cfg(feature = "signature")]
 use base64::Engine;
+#[cfg(feature = "signature")]
 use signature::{pubkey_from_seed, sign_bytes};
 
+#[cfg(feature = "signature")]
 fn seed() -> Vec<u8> {
     (0u8..32).collect()
 }
 
+#[cfg(feature = "signature")]
 fn make_crate_dir(root: &Path, name: &str, version: &str) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -19,11 +25,13 @@ fn make_crate_dir(root: &Path, name: &str, version: &str) -> PathBuf {
     dir
 }
 
+#[cfg(feature = "signature")]
 fn compat() -> semver::VersionReq {
     let v = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     semver::VersionReq::parse(&format!("^{}.{}", v.major, v.minor)).unwrap()
 }
 
+#[cfg(feature = "signature")]
 fn build_fixture(root: &Path) -> PackBuildResult {
     let src = make_crate_dir(root, "demo", "0.1.0");
     build_pack(
@@ -40,15 +48,18 @@ fn build_fixture(root: &Path) -> PackBuildResult {
     .unwrap()
 }
 
+#[cfg(feature = "signature")]
 fn read_sig(path: &Path) -> Vec<u8> {
     parse_signature(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+#[cfg(feature = "signature")]
 fn pubkey() -> [u8; 32] {
     pubkey_from_seed(&seed()).unwrap()
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn manifest_roundtrip_and_sorted() {
     let root = tempfile::tempdir().unwrap();
     let r = build_fixture(root.path());
@@ -62,6 +73,7 @@ fn manifest_roundtrip_and_sorted() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn deterministic_build_twice() {
     let root = tempfile::tempdir().unwrap();
     let src = make_crate_dir(root.path(), "demo", "0.1.0");
@@ -94,6 +106,7 @@ fn deterministic_build_twice() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn different_date_changes_archive() {
     let root = tempfile::tempdir().unwrap();
     let src = make_crate_dir(root.path(), "demo", "0.1.0");
@@ -120,6 +133,7 @@ fn different_date_changes_archive() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn tamper_archive_byte_fails() {
     let root = tempfile::tempdir().unwrap();
     let r = build_fixture(root.path());
@@ -136,6 +150,7 @@ fn tamper_archive_byte_fails() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn missing_and_wrong_signature() {
     let root = tempfile::tempdir().unwrap();
     let r = build_fixture(root.path());
@@ -159,6 +174,7 @@ fn missing_and_wrong_signature() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn key_and_sig_parsing() {
     assert_eq!(parse_hex_key("00").unwrap_err().code(), "pack_key_invalid");
     assert_eq!(parse_hex_key(&hex::encode(seed())).unwrap(), {
@@ -173,6 +189,7 @@ fn key_and_sig_parsing() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn empty_and_bad_inputs() {
     let root = tempfile::tempdir().unwrap();
     let empty = root.path().join("empty");
@@ -242,6 +259,7 @@ fn empty_and_bad_inputs() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn verifier_strategy_fake() {
     struct Fake;
     impl SignatureVerifier for Fake {
@@ -260,6 +278,7 @@ fn verifier_strategy_fake() {
     ));
 }
 
+#[cfg(feature = "signature")]
 fn read_pack_entries(path: &Path) -> (PackManifest, Vec<(String, Vec<u8>)>) {
     let mut dec = flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap());
     let mut tar_bytes = Vec::new();
@@ -284,6 +303,7 @@ fn read_pack_entries(path: &Path) -> (PackManifest, Vec<(String, Vec<u8>)>) {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn tamper_manifest_hash_and_format_resign() {
     let root = tempfile::tempdir().unwrap();
     let r = build_fixture(root.path());
@@ -329,6 +349,7 @@ fn tamper_manifest_hash_and_format_resign() {
 }
 
 #[test]
+#[cfg(feature = "signature")]
 fn traversal_entry_rejected() {
     let root = tempfile::tempdir().unwrap();
     let mut tar_bytes = Vec::new();
@@ -380,6 +401,7 @@ fn traversal_entry_rejected() {
 
 #[cfg(feature = "signature")]
 #[test]
+#[cfg(feature = "signature")]
 fn resign_tamper_cases() {
     // Rebuild helper that rebuilds archive from a modified manifest is not
     // exposed; instead tamper via direct build with different compat/format

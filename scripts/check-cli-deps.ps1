@@ -96,7 +96,8 @@ try {
     if ($budgetOk) {
         Add-Log "PASS: budget $count <= $MaxCrates"
     } else {
-        Add-Log "FAIL: budget $count > $MaxCrates (top contributors: $($names | Select-Object -First 20 | Join-String ', '))"
+        $top = if ($names) { $names | Select-Object -First 20 | Join-String ', ' } else { 'none' }
+        Add-Log "FAIL: budget $count > $MaxCrates (top contributors: $top)"
     }
 
     $logLines | Set-Content -Path $LogFile -Encoding UTF8
