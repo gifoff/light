@@ -53,7 +53,10 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, cross: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, cross: false }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, cross: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, cross: true }
+          # macOS x86_64 on an ARM64 runner: plain `cargo build --target`
+          # (rustup target added by the pinned toolchain; Xcode clang via rustc).
+          # `cross` marks Linux-only cross builds; macOS targets use native cargo.
+          - { target: x86_64-apple-darwin, os: macos-latest, cross: false }
           - { target: aarch64-apple-darwin, os: macos-latest, cross: false }
     runs-on: ${{ matrix.os }}
     steps:
