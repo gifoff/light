@@ -445,7 +445,7 @@ impl ComponentSource for CratesIoSource {
 /// Resolves offline/online mode. `online` overrides `LIGHT_OFFLINE`.
 pub fn resolve_offline(offline: bool, online: bool, env_offline: bool) -> Result<bool> {
     if offline && online {
-        return Err(Error::Offline(
+        return Err(Error::FlagConflict(
             "--offline и --online взаимоисключающие; укажите только один".to_string(),
         ));
     }
@@ -515,7 +515,10 @@ mod tests {
 
     #[test]
     fn offline_online_conflict() {
-        assert!(resolve_offline(true, true, false).is_err());
+        let err = resolve_offline(true, true, false).expect_err("conflict");
+        assert_eq!(err.code(), "flag_conflict");
+        assert!(err.to_string().contains("взаимоисключающие"), "got: {err}");
+        assert!(!err.to_string().contains("не найден в vendor"), "got: {err}");
         assert!(!resolve_offline(false, true, true).unwrap());
         assert!(resolve_offline(false, false, true).unwrap());
         assert!(resolve_offline(true, false, false).unwrap());

@@ -132,7 +132,11 @@ pub fn run(args: SearchArgs) -> anyhow::Result<i32> {
                         description: String::new(),
                         official: info.is_some(),
                         downloads: 0,
-                        link: format!("https://crates.io/crates/{}", c.name),
+                        link: match c.source {
+                            light_fw_cli_core::fetch::SourceKind::Pack
+                            | light_fw_cli_core::fetch::SourceKind::Store => String::new(),
+                            _ => format!("https://crates.io/crates/{}", c.name),
+                        },
                         already_installed: is_already_installed(&c.name, &args.path),
                     },
                     compatible: None,
