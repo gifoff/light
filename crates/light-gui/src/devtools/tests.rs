@@ -271,6 +271,29 @@ mod tests {
         assert_eq!(combo["key"], "0.0.0");
     }
 
+    /// `FIND` с `tag`+`text` — AND: текст другого узла не подходит
+    /// для кнопки, хотя текст сам по себе найден.
+    #[test]
+    fn find_element_tag_and_text_are_and() {
+        let tree = sample_tree();
+        assert!(
+            find_element(&tree, None, r#"{"tag":"button","text":"Count"}"#).is_none(),
+            "tag button + text Count must not match (AND, not replace)"
+        );
+        assert!(
+            find_element(&tree, None, r#"{"tag":"div","text":"+1"}"#).is_none(),
+            "tag div + text +1 must not match"
+        );
+        assert_eq!(
+            find_element(&tree, None, r#"{"text":"+1"}"#).map(|v| v["key"].clone()),
+            Some(serde_json::json!("0.0.0"))
+        );
+        assert_eq!(
+            find_element(&tree, None, r#"{"tag":"button"}"#).map(|v| v["key"].clone()),
+            Some(serde_json::json!("0.0.0"))
+        );
+    }
+
     /// `FIND` без совпадения → `None`; невалидный JSON → `None`.
     #[test]
     fn find_element_no_match_and_bad_json() {

@@ -541,6 +541,10 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
         "focus" => return Ok(finish_focus(&raw, json)),
         "select" => return Ok(finish_select(&raw, json)),
         "set_state" | "set-state" => return Ok(finish_set_state(&raw, json)),
+        "click" | "dblclick" | "mouse-down" | "mouse-up" | "move" | "move-leave" | "mouse-move"
+        | "key" | "type" | "wheel" => {
+            return Ok(finish_action_result(&raw, json));
+        }
         _ => {}
     }
     print_result(&raw, json);
@@ -648,6 +652,29 @@ fn finish_set_state(raw: &str, json: bool) -> i32 {
     let is_error =
         trimmed == "timeout" || trimmed.starts_with("error") || trimmed.contains("unknown window");
     if is_error {
+        return emit_error(json, BAD_RESPONSE_CODE, trimmed);
+    }
+    print_result(raw, json);
+    0
+}
+
+/// Действия по ключу (`click`, `type`, …): `ok:true`/`ok` — exit 0;
+/// `ok:false`, `timeout`, `error: …`, `missing …`, `invalid …` — exit 1
+/// с кодом `devtools_bad_response` (в `--json` — только машиночитаемая
+/// ошибка, без человеческого текста).
+fn finish_action_result(raw: &str, json: bool) -> i32 {
+    let trimmed = raw.trim();
+    if trimmed == "ok:true" || trimmed == "ok" {
+        print_result(raw, json);
+        return 0;
+    }
+    let is_failure = trimmed == "ok:false"
+        || trimmed == "timeout"
+        || trimmed.starts_with("error")
+        || trimmed.starts_with("missing")
+        || trimmed.starts_with("invalid")
+        || trimmed.starts_with("unknown");
+    if is_failure {
         return emit_error(json, BAD_RESPONSE_CODE, trimmed);
     }
     print_result(raw, json);
@@ -1250,6 +1277,21 @@ mod tests {
             }
             _ => panic!("не Devtools"),
         }
+    }
+
+    /// Действия по ключу: `ok:false`/timeout/error → exit 1, `ok:true` → 0.
+    #[test]
+    fn action_results_exit_one_on_failure() {
+        assert_eq!(finish_action_result("ok:true", false), 0);
+        assert_eq!(finish_action_result("ok:false", false), 1);
+        assert_eq!(finish_action_result("ok:false", true), 1);
+        assert_eq!(finish_action_result("timeout", true), 1);
+        assert_eq!(
+            finish_action_result("error: key not found or not a text field", true),
+            1
+        );
+        assert_eq!(finish_action_result("missing key", false), 1);
+        assert_eq!(finish_action_result("ok", false), 0);
     }
 
     /// ТЗ 0.25.0 S2.3: `find` собирает JSON только из заданных полей,
