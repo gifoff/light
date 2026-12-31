@@ -45,7 +45,9 @@ case "$TARGET" in
     *) fail "Unknown target '$TARGET'" "Not a supported target" "Use one of: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-apple-darwin, aarch64-apple-darwin" ;;
 esac
 if [ "$VERSION" != "latest" ]; then
-    case "$VERSION" in *.*.*) ;; *) fail "Invalid version '$VERSION'" "Expected x.y.z or latest" "Set LIGHT_VERSION to x.y.z or latest" ;; esac
+    if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+        fail "Invalid version '$VERSION'" "Expected x.y.z, x.y.z-<prerelease> or latest" "Set LIGHT_VERSION to x.y.z, x.y.z-<prerelease> or latest"
+    fi
 fi
 command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen not found" "Signature verification requires ssh-keygen" "Install OpenSSH and retry (no unsigned fallback)"
 if command -v python3 >/dev/null 2>&1; then PY=python3; elif command -v python >/dev/null 2>&1; then PY=python; else fail "python3/python not found" "Manifest parsing and zip extraction need python" "Install python and retry"; fi

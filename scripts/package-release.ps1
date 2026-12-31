@@ -8,8 +8,8 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
-if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    Write-Error "Invalid -Version '$Version': expected x.y.z"
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') {
+    Write-Error "Invalid -Version '$Version': expected x.y.z or x.y.z-<prerelease>"
     exit 1
 }
 if ([string]::IsNullOrWhiteSpace($Target)) {
