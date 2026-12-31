@@ -1,8 +1,23 @@
 use std::path::{Path, PathBuf};
 
-/// Имя внешнего компонента Light: `light-fw-*`, кроме ядра.
+/// Внутренние крейты фреймворка: не компоненты (не записываются в
+/// `light.lock`, не флагируются как недостающие компоненты в `Cargo.lock`).
+pub fn is_internal_framework_crate(name: &str) -> bool {
+    matches!(
+        name,
+        "light-fw"
+            | "light-fw-core"
+            | "light-fw-css"
+            | "light-fw-html"
+            | "light-fw-macros"
+            | "light-fw-cli-core"
+            | "light-fw-devtools-web"
+    )
+}
+
+/// Имя внешнего компонента Light: `light-fw-*`, кроме внутренних крейтов.
 pub fn is_component_crate_name(name: &str) -> bool {
-    name.starts_with("light-fw-") && name != "light-fw-core"
+    name.starts_with("light-fw-") && !is_internal_framework_crate(name)
 }
 
 /// Вычисляет путь `target` относительно каталога `base`.
