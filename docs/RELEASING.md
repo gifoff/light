@@ -145,6 +145,15 @@ Job `aggregate` (ubuntu) собирает все артефакты, затем 
    `SHA256SUMS` (архивы, `.lightpack`, `.sig`, индекс) и `SHA256SUMS.sig`
    (подпись `ssh-keygen -Y sign -n light-release`).
 
+**Пререлизные стадии (alpha → beta → rc):** версия `X.Y.Z-alpha.N` /
+`-beta.N` / `-rc.N`, коммит и тег, GitHub prerelease; crates.io-публикация
+пререлиза — только по решению пользователя на каждой стадии. Установка
+пререлиза: `install.ps1 -Version X.Y.Z-beta.N` (или `LIGHT_VERSION=… sh
+install.sh`); проверка тега/версии — `check-version` в `release.yml`.
+Release assets — архивы 8 таргетов, `.lightpack`, `.sig`,
+`light-release.json`, `SHA256SUMS`/`SHA256SUMS.sig`,
+`components-<version>.json`, без сырого `light`.
+
 Публикация — `gh release create/upload` (только при push тега); шаги —
 `pwsh` (не `powershell`). Пререлизные стадии: `alpha` → `beta` → `rc`
 (`X.Y.Z-alpha.N` / `-beta.N` / `-rc.N`), независимое тестирование, затем финальный

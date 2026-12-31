@@ -1,14 +1,24 @@
 # Быстрый старт
 
-Самый простой способ создать проект — установить CLI и выбрать шаблон:
+Самый простой способ создать проект — установить CLI и выбрать шаблон.
+Основной путь — single-file установщики из GitHub Release (подпись
+fail-closed): `install.ps1` (Windows, `ssh-keygen` — OpenSSH) или
+`install.sh` (POSIX, `curl`/`wget`, `sha256sum`/`shasum`, `python3`,
+`tar`/`unzip`, `ssh-keygen`); версии — `X.Y.Z`, `X.Y.Z-alpha.N`/
+`-beta.N`/`-rc.N` или `latest`. Фолбэк — `cargo install light` (stable).
 
 ```bash
 cargo install light
 light init my-app --template counter
 cd my-app
-light dev            # разработка с hot-reload (DevTools на 127.0.0.1:9229)
-light build          # release-сборка + путь к .exe
+light check --strict --format json   # проверка шаблонов и lock
+light dev --agent --detach --no-web  # фоновый запуск + DevTools JSON
+light devtools state                 # снимок (schema_version, windows, a11y, widgets)
+light build                         # release-сборка + путь к .exe
 ```
+
+`light init` не имеет флага `--yes`; `--yes` — только для `light build`/
+`light dev`/`light add`/`light search`.
 
 Для пустого проекта без шаблона: `light init my-app`. Компоненты подключаются
 флагом `--with`: `light init my-app --with form --with validation`.

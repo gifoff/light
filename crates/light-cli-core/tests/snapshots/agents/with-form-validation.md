@@ -1,4 +1,4 @@
-<!-- light:agents format=1 mode=gui template=50d755ad39457a77 -->
+<!-- light:agents format=1 mode=gui template=58b21e7c6cd2e0a7 -->
 # AGENTS.md — инструкции для AI-агента в этом проекте
 
 Проект: **demo** · Light Framework **0.25.0-beta.1** · Компоненты: form, validation
@@ -137,6 +137,26 @@ UI/CLI — правило доказательств).
   `REPORT-*.md`, дампы и скрипты в корне, `crates/`, `docs/`, `examples/`
   запрещены.
 
+## Золотой путь (CLI)
+
+- Установка: `install.ps1` (Windows, `ssh-keygen` — OpenSSH) / `install.sh`
+  (POSIX: `curl`/`wget`, `sha256sum`/`shasum`, `python3`, `tar`/`unzip`,
+  `ssh-keygen`); версии `X.Y.Z`/`-alpha.N`/`-beta.N`/`-rc.N`/`latest`;
+  фолбэк — `cargo install light`.
+- `light init` — флаги `--minimal`/`--headless`/`--template`/`--with`/
+  `--offline`/`--online`/`--update-agents`; `--yes` для `init` НЕ существует.
+- Золотой путь: `light check --strict --format json` → `light doctor --format json`
+  → `light lock --check --json` → `light build --yes` → `light dev --agent
+  --detach` → `light devtools`. `light search` сливает встроенный реестр
+  (фолбэк при сетевой ошибке); `light add --pre` / автоматический
+  pre-release для pre-release ядра; `light lock` — точные версии из
+  `Cargo.lock`, внутренние крейты — не компоненты.
+- Плагин: потребительский крейт обязан перечислить теги в
+  `[package.metadata.light.provides].elements` (статика); `light check`
+  разрешает `path`-плагин по его метаданным. Указатели: `show_toast` +
+  `<toast-container>`, `TableHandle`/`ListHandle` (`thread_local!`), `spawn` +
+  `post_update`, multi-window, `light pack`/`store` — в `docs/guide.md`.
+
 ## Сборка, линт, тесты
 
 Перед отчётом (локальный минимум):
@@ -186,15 +206,25 @@ cargo test --all-features --release -j 2 --no-fail-fast
 
 # Быстрый старт
 
-Самый простой способ создать проект — установить CLI и выбрать шаблон:
+Самый простой способ создать проект — установить CLI и выбрать шаблон.
+Основной путь — single-file установщики из GitHub Release (подпись
+fail-closed): `install.ps1` (Windows, `ssh-keygen` — OpenSSH) или
+`install.sh` (POSIX, `curl`/`wget`, `sha256sum`/`shasum`, `python3`,
+`tar`/`unzip`, `ssh-keygen`); версии — `X.Y.Z`, `X.Y.Z-alpha.N`/
+`-beta.N`/`-rc.N` или `latest`. Фолбэк — `cargo install light` (stable).
 
 ```bash
 cargo install light
 light init my-app --template counter
 cd my-app
-light dev            # разработка с hot-reload (DevTools на 127.0.0.1:9229)
-light build          # release-сборка + путь к .exe
+light check --strict --format json   # проверка шаблонов и lock
+light dev --agent --detach --no-web  # фоновый запуск + DevTools JSON
+light devtools state                 # снимок (schema_version, windows, a11y, widgets)
+light build                         # release-сборка + путь к .exe
 ```
+
+`light init` не имеет флага `--yes`; `--yes` — только для `light build`/
+`light dev`/`light add`/`light search`.
 
 Для пустого проекта без шаблона: `light init my-app`. Компоненты подключаются
 флагом `--with`: `light init my-app --with form --with validation`.
@@ -414,7 +444,14 @@ light dev --stop                        # supervisor + приложение + з
   `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` →
   `@mousemove` → `@keydown` → `@keyup` → `@scroll` (литеральный `key="…"`
   выигрывает). Позиционные `.0.1` для `click`/`move`/`type` не работают —
-  брать ключ из `find`/`tree`.
+  брать ключ из `find`/`tree` (ошибка `type` подсказывает имя обработчика /
+  литеральный `key="..."`).
+- **Коды возврата:** `ok:false`, неизвестный ключ, нет обработчика, таймаут —
+  exit 1 (JSON `error.code`); успех — exit 0. `find` — AND всех фильтров
+  (`--tag`/`--text`/`--role`/`--attr`/`--key`/`--within`). `dev --detach
+  --timeout` — жёсткая верхняя граница ожидания готовности.
+- **Снимок:** `state`/`tree` — `schema_version`, `windows`, `a11y`, `widgets`,
+  `layout`, `select` options (`label`/`value`/`selected`).
 - **Сложный обработчик** (`save('x')`, `Dom::…`) без `key="..."` откатывает
   шаблон на static-дерево (hot-reload разметки не работает).
 - **`click` — настоящий клик:** невалидная форма поглощает `@click`; сначала
@@ -456,9 +493,29 @@ light dev --stop                        # supervisor + приложение + з
 
 ## Установка
 
-```bash
-cargo install light
+Основной путь — single-file установщики из GitHub Release (подпись
+fail-closed, unsigned fallback нет):
+
+```powershell
+# Windows: install.ps1 (PowerShell 5.1 / pwsh 7; ssh-keygen — OpenSSH,
+# fallback %SystemRoot%\System32\OpenSSH)
+.\install.ps1 -Version 0.25.0-rc.1 -InstallDir "$env:LOCALAPPDATA\light\bin"
 ```
+
+```bash
+# POSIX: install.sh (curl/wget, sha256sum/shasum, python3/python, tar/unzip, ssh-keygen)
+LIGHT_VERSION=0.25.0-rc.1 sh install.sh
+```
+
+Флаги/env: `-Version`/`LIGHT_VERSION` (`X.Y.Z`, `-alpha.N`/`-beta.N`/`-rc.N`,
+`latest`), `-InstallDir`/`LIGHT_INSTALL_DIR`, `-RepoUrl`/`LIGHT_REPO_URL`,
+`-Target`/`LIGHT_TARGET`, `-AllowedSigners`/`LIGHT_ALLOWED_SIGNERS`.
+Скрипты — из release тега (`.../releases/download/vX.Y.Z/install.ps1|install.sh`).
+После установки: `light --version`. Фолбэк — `cargo install light` (stable)
+или ручной `cargo add`; подробности — в `docs/guide.md` («Установка CLI»).
+
+> **Не путать:** `light init` не имеет флага `--yes` (exit 2 при передаче);
+> `--yes` — только для `light build`/`light dev`/`light add`/`light search`.
 
 ## Команды
 
@@ -622,7 +679,12 @@ light build --no-release # debug-сборка
   и продолжение сборки).
 - `--detach` пробрасывает `--yes`/`--no` дочернему процессу `light dev`.
 
-### `light add КОМПОНЕНТ [версия] [--force] [--pre]`
+### `light add КОМПОНЕНТ [версия] [--force] [--pre] [--features <F1,F2>] [--feature <имя>] [--version <VER>] [--dry-run] [--no-verify] [--offline]`
+
+Для проекта с pre-release ядром pre-release версии разрешаются автоматически
+(без `--pre`); явный `--version` имеет приоритет. Фича проекта по умолчанию
+выводится из имени компонента (`light-fw-ui` → `ui`); `--features` — фичи
+самого крейта, `--feature` — фича проекта.
 
 Устанавливает компонент (например, `light-fw-element-form`) в проект:
 добавляет зависимость в `Cargo.toml` и включается через мета-фичи.
@@ -663,7 +725,9 @@ light add light-fw-ui --features widget-list  # фича крейта-компо
 
 Проверяет проект через `cargo metadata`: читает установленные Light-компоненты
 из `Cargo.toml`, сканирует `templates/**/*.html` и классифицирует использованные
-теги на 5 категорий:
+теги на 5 категорий. Метаданные плагина из `path`-зависимости разрешаются по
+его `[package.metadata.light]`; использование валидации (`required`,
+`:validator`, `@validate`) учитывается (компонент не «не используется»).
 
 - 🟢 **Установлено** — компоненты в `Cargo.toml`;
 - 🟡 **Доступно (установить)** — тег из bundled-реестра, но компонент не подключён;
@@ -766,6 +830,9 @@ light publish --no-verify           # не запускать cargo verify (по
 
 Поиск Light-компонентов в настраиваемом реестре (по умолчанию crates.io).
 Результаты ранжируются: официальный → совпадение имени с запросом → загрузки.
+В онлайне совпадений встроенного реестра сливаются с результатами crates.io;
+при сетевой ошибке встроенный реестр — фолбэк. Встроенные pre-release записи
+показываются только с `--pre` или если ядро проекта pre-release.
 
 - `--limit N` — максимум результатов (по умолчанию 30);
 - `--yes` — неинтерактивный режим: автоматически выбрать первый официальный
@@ -806,9 +873,11 @@ light search light-fw --json       # JSON для скриптов
 ### `light lock [ПУТЬ] [--dry-run] [--check] [--json]`
 
 Создаёт или обновляет файл `light.lock` (формат v2) с версиями компонентов.
-`--dry-run` — показать изменения без записи. `--check` — проверить `light.lock`
-без записи (сверка с `Cargo.toml`/`Cargo.lock` и store); `--json` — JSON-вывод
-для `--check` (аддитивно).
+Точные версии берутся из `Cargo.lock`; внутренние крейты фреймворка не
+компоненты и не попадают в lock. `--dry-run` — показать изменения без записи.
+`--check` — проверить `light.lock` без записи (сверка с `Cargo.toml`/`Cargo.lock`
+и store); `--json` — JSON-вывод для `--check` (`ok`, `version`, `components`,
+аддитивно).
 
 ### `light pack`
 
@@ -880,7 +949,13 @@ JSON-поля: `ok` (`true`), `version`, `platform` (`{os, arch, family}`),
 
 Все подкоманды принимают `--port` (по умолчанию 9229) и `--json` (машино-читаемый вывод). Флаг `--window <id>` (до или после подкоманды; для `session`/`help` игнорируется) задаёт окно-цель: на проводе — префикс `@<id> <COMMAND>` (например, `@2 TREE`, `@2 SELECT city msk`).
 
-`find` фильтруется флагами: `--tag`, `--text` (точный текст), `--attr k=v` (повторяемо), `--role <role>` (роль a11y, например `button`/`textbox`/`combobox`), `--key <key>` (точный ключ), `--within <key>` (поддерево узла с ключом, включая сам узел). JSON-запрос `find` включает поля `tag`/`text`/`attr`/`role`/`key`/`within`; для опций `<select>` — запрос `{"tag":"option","text":"<label>"}` (или `attr`: `label`/`value`/`selected`) возвращает `{key, tag:"option", value, selected, rect}`.
+`find` фильтруется флагами: `--tag`, `--text` (точный текст), `--attr k=v` (повторяемо), `--role <role>` (роль a11y, например `button`/`textbox`/`combobox`), `--key <key>` (точный ключ), `--within <key>` (поддерево узла с ключом, включая сам узел). Все заданные фильтры — AND. JSON-запрос `find` включает поля `tag`/`text`/`attr`/`role`/`key`/`within`; для опций `<select>` — запрос `{"tag":"option","text":"<label>"}` (или `attr`: `label`/`value`/`selected`) возвращает `{key, tag:"option", value, selected, rect}`. `type`/`click` по позиционному ключу `.0.1` не работают — используйте имя обработчика или литеральный `key="..."`.
+
+**Коды возврата DevTools (0.25.0):** `ok:false`, неизвестный ключ, нет
+обработчика, таймаут или неизвестная команда — exit 1 с JSON-ошибкой
+(`error.code` в `snake_case`); успех — exit 0. `set-state` с `ok:false` — также
+exit 1 (ранее exit 0). `dev --detach --timeout` — жёсткая верхняя граница
+ожидания готовности.
 
 #### Поля снимка `state`/`tree`
 
@@ -909,8 +984,8 @@ JSON-поля: `ok` (`true`), `version`, `platform` (`{os, arch, family}`),
 | Код | Значение |
 |---|---|
 | 0 | Успех (для `light dev --stop` — также «нет запущенного экземпляра`) |
-| 1 | Ошибка (напр., отказ от установки компонентов, занятый порт 9228/9229, DevTools-ошибка) |
-| 2 | `light dev`: приложение не смогло занять порт DevTools 9229; ошибки аргументов (clap) |
+| 1 | Ошибка (напр., отказ от установки компонентов, занятый порт 9228/9229, DevTools-ошибка: `ok:false`/неизвестный ключ/нет обработчика/таймаут) |
+| 2 | `light dev`: приложение не смогло занять порт DevTools 9229; ошибки аргументов (clap), включая `light init --yes` |
 
 При `--json` ошибка — JSON-объект `{"ok":false,"error":{"code":"…","message":"…"}}` с кодом ошибки в `snake_case` (например, `devtools_not_running`, `devtools_unknown_window`, `devtools_bad_args`, `devtools_bad_response`, `devtools_wait_timeout`, `devtools_io`, `devtools_foreign_peer`, `devtools_protocol_unsupported`, `component_not_found`, `not_installed`, `incompatible`, `conflict`, `offline`, `io`, `json`, `toml_parse`, `semver`).
 

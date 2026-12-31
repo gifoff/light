@@ -1,5 +1,23 @@
 # Известные проблемы с тестами
 
+## 0.25.0 (2026-12-31): alpha 3-run / beta retest — исходы (docs-rc)
+
+- **Alpha run-1/2/3** (`verify/0.25.0/tester-alpha/run-{1,2,3}/REPORT.md`):
+  install.ps1 PASS (OpenSSH fallback — friction, закрыто PR #64), lock/
+  search/add/DevTools exit/option-label — баги, закрыты PR #64/#65.
+  Top-level text `h=0`, `TableHandle`/`ListHandle` не `#[proxy]` (PartialEq),
+  plugin `provides` — задокументированы; file-dialog интерактивно не
+  тестировался (нативный диалог блокирует UI).
+- **Beta retest** (`verify/0.25.0/tester-beta/REPORT.md`): PASS —
+  install.ps1 beta + OpenSSH fallback, lock/check/doctor (позиционный
+  `[ПУТЬ]`, не `--path`), GUI smoke. `lock/build/doctor --path` не
+  существует (positional only) — уточнено в доки.
+- **Pre-existing:** `cargo test -p light --no-default-features` — feature-gated
+  CLI failures (см. ниже); `CARGO_TARGET_DIR` — локальная caveat (target
+  26 GB перемещён на `Z:\light-target-backup` в run-3, не framework-баг).
+- **Осталось:** wishlist — `light init --yes` (не существует), pack local
+  plugin recipe (задокументирован), file-dialog интерактивный тест.
+
 ## 0.25.0 (2026-12-26): pre-existing cwd race в light-vdom image-тестах
 
 - **Симптом:** CI `Tests (ubuntu-latest)` красный (run `51932448190`, job

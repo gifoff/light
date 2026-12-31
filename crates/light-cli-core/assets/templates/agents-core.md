@@ -129,6 +129,26 @@ UI/CLI — правило доказательств).
   `REPORT-*.md`, дампы и скрипты в корне, `crates/`, `docs/`, `examples/`
   запрещены.
 
+## Золотой путь (CLI)
+
+- Установка: `install.ps1` (Windows, `ssh-keygen` — OpenSSH) / `install.sh`
+  (POSIX: `curl`/`wget`, `sha256sum`/`shasum`, `python3`, `tar`/`unzip`,
+  `ssh-keygen`); версии `X.Y.Z`/`-alpha.N`/`-beta.N`/`-rc.N`/`latest`;
+  фолбэк — `cargo install light`.
+- `light init` — флаги `--minimal`/`--headless`/`--template`/`--with`/
+  `--offline`/`--online`/`--update-agents`; `--yes` для `init` НЕ существует.
+- Золотой путь: `light check --strict --format json` → `light doctor --format json`
+  → `light lock --check --json` → `light build --yes` → `light dev --agent
+  --detach` → `light devtools`. `light search` сливает встроенный реестр
+  (фолбэк при сетевой ошибке); `light add --pre` / автоматический
+  pre-release для pre-release ядра; `light lock` — точные версии из
+  `Cargo.lock`, внутренние крейты — не компоненты.
+- Плагин: потребительский крейт обязан перечислить теги в
+  `[package.metadata.light.provides].elements` (статика); `light check`
+  разрешает `path`-плагин по его метаданным. Указатели: `show_toast` +
+  `<toast-container>`, `TableHandle`/`ListHandle` (`thread_local!`), `spawn` +
+  `post_update`, multi-window, `light pack`/`store` — в `docs/guide.md`.
+
 ## Сборка, линт, тесты
 
 Перед отчётом (локальный минимум):

@@ -26,7 +26,14 @@ light dev --stop                        # supervisor + приложение + з
   `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` →
   `@mousemove` → `@keydown` → `@keyup` → `@scroll` (литеральный `key="…"`
   выигрывает). Позиционные `.0.1` для `click`/`move`/`type` не работают —
-  брать ключ из `find`/`tree`.
+  брать ключ из `find`/`tree` (ошибка `type` подсказывает имя обработчика /
+  литеральный `key="..."`).
+- **Коды возврата:** `ok:false`, неизвестный ключ, нет обработчика, таймаут —
+  exit 1 (JSON `error.code`); успех — exit 0. `find` — AND всех фильтров
+  (`--tag`/`--text`/`--role`/`--attr`/`--key`/`--within`). `dev --detach
+  --timeout` — жёсткая верхняя граница ожидания готовности.
+- **Снимок:** `state`/`tree` — `schema_version`, `windows`, `a11y`, `widgets`,
+  `layout`, `select` options (`label`/`value`/`selected`).
 - **Сложный обработчик** (`save('x')`, `Dom::…`) без `key="..."` откатывает
   шаблон на static-дерево (hot-reload разметки не работает).
 - **`click` — настоящий клик:** невалидная форма поглощает `@click`; сначала
