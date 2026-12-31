@@ -1,7 +1,7 @@
 <!-- light:agents format=1 mode=gui template=50d755ad39457a77 -->
 # AGENTS.md — инструкции для AI-агента в этом проекте
 
-Проект: **demo** · Light Framework **0.25.0-alpha.1** · Компоненты: form, validation
+Проект: **demo** · Light Framework **0.25.0-beta.1** · Компоненты: form, validation
 
 
 ---

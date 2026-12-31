@@ -324,7 +324,7 @@ mod tests {
         let remote = MockRemote::new(None, None, None).with_error();
         let dir = scratch_dir("neterr");
         let view = view_for_known(&remote, &dir).expect("known component");
-        assert_eq!(view.version.as_deref(), Some("0.25.0-alpha.1"));
+        assert_eq!(view.version.as_deref(), Some("0.25.0-beta.1"));
         assert_eq!(view.size_bytes, None, "размер неизвестен без сети");
         assert!(view.official, "встроенный реестр — first-party");
         assert_eq!(view.required_core.as_deref(), Some("^0.25"));
