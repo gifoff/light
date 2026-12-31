@@ -81,6 +81,7 @@ impl App {
                     .copied()
                     .is_some_and(|id| self.windows.contains_key(&id));
                 if found {
+                    self.devtools_active = Some(token);
                     light_vdom::window_backend::set_active_window(token);
                 }
                 let _ = response_tx.send(found);

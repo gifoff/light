@@ -166,6 +166,32 @@ pub(super) struct App {
     /// Замыкание обёрнуто в `Arc` и пересоздаётся для каждого дочернего окна
     /// (`create_window`), поэтому оно `Send + Sync`.
     pub(super) backend_factory: BackendFactory,
+    /// Persistent DevTools active window token (F-1): set by `FOCUS` and by
+    /// OS `Focused(true)`, unlike the volatile thread-local
+    /// [`light_vdom::window_backend::active_window`].
+    pub(super) devtools_active: Option<WindowToken>,
+}
+
+/// Resolves the DevTools active token: an explicit persistent token wins,
+/// otherwise the volatile event token is the fallback.
+pub(super) fn resolve_devtools_active(
+    explicit: Option<WindowToken>,
+    event_token: WindowToken,
+) -> WindowToken {
+    explicit.unwrap_or(event_token)
+}
+
+/// Drops the persistent DevTools active token only when it equals `closed`;
+/// other tokens persist unchanged.
+pub(super) fn clear_devtools_active_on_close(
+    current: Option<WindowToken>,
+    closed: WindowToken,
+) -> Option<WindowToken> {
+    if current == Some(closed) {
+        None
+    } else {
+        current
+    }
 }
 
 impl App {
@@ -215,6 +241,7 @@ impl App {
             #[cfg(feature = "a11y-winit")]
             proxy: None,
             backend_factory: Arc::new(backend_factory),
+            devtools_active: None,
         }
     }
 
@@ -313,5 +340,28 @@ impl App {
             state.window.set_visible(visible);
             state.invalidate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clear_devtools_active_on_close, resolve_devtools_active};
+
+    #[test]
+    fn devtools_active_explicit_persists_over_event_token() {
+        assert_eq!(resolve_devtools_active(Some(2), 1), 2);
+    }
+
+    #[test]
+    fn devtools_active_none_falls_back_to_event_token() {
+        assert_eq!(resolve_devtools_active(None, 1), 1);
+        assert_eq!(resolve_devtools_active(None, 0), 0);
+    }
+
+    #[test]
+    fn clear_on_close_drops_only_matching_token() {
+        assert_eq!(clear_devtools_active_on_close(Some(2), 2), None);
+        assert_eq!(clear_devtools_active_on_close(Some(2), 1), Some(2));
+        assert_eq!(clear_devtools_active_on_close(None, 2), None);
     }
 }

@@ -49,9 +49,20 @@ impl WindowState {
 }
 
 impl App {
+    /// Persistent DevTools active token when it still maps to an existing
+    /// window; otherwise falls back to the volatile event token.
+    fn resolved_devtools_active(&self) -> WindowToken {
+        let explicit = self.devtools_active.filter(|token| {
+            self.tokens
+                .get(token)
+                .is_some_and(|id| self.windows.contains_key(id))
+        });
+        super::app::resolve_devtools_active(explicit, active_window())
+    }
+
     /// Окно, к которому адресуются команды DevTools: активное, иначе корневое.
     pub(super) fn devtools_window_id(&self) -> Option<WindowId> {
-        let active = active_window();
+        let active = self.resolved_devtools_active();
         self.tokens
             .get(&active)
             .copied()
@@ -83,7 +94,7 @@ impl App {
     /// Список окон приложения для команды `WINDOWS` (тот же формат и
     /// сортировка по `id`, что `windows` в снимке S2.2).
     pub(super) fn windows_info(&self) -> Vec<WindowInfo> {
-        let active = active_window();
+        let active = self.resolved_devtools_active();
         let mut windows: Vec<WindowInfo> = self
             .windows
             .values()
