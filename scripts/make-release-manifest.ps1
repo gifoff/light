@@ -100,6 +100,17 @@ if ($SigningKey -ne "") {
     }
     $sigPath = Join-Path $OutDir 'SHA256SUMS.sig'
     if (Test-Path -LiteralPath $sigPath) { Remove-Item -LiteralPath $sigPath -Force }
+    $pubPath = $SigningKey + '.pub'
+    $derivedPub = $false
+    if (-not (Test-Path -LiteralPath $pubPath -PathType Leaf)) {
+        $derivedPubText = & ssh-keygen -y -f $SigningKey 2>$null
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($derivedPubText)) {
+            Write-Error "Failed to derive public key from signing key"
+            exit 1
+        }
+        [System.IO.File]::WriteAllText($pubPath, ($derivedPubText.Trim() + "`n"), [System.Text.UTF8Encoding]::new($false))
+        $derivedPub = $true
+    }
     Push-Location $OutDir
     try {
         # Signature contract: ssh-keygen -Y sign -f <key> -n light-release SHA256SUMS -> SHA256SUMS.sig
@@ -108,7 +119,12 @@ if ($SigningKey -ne "") {
             Write-Error "ssh-keygen signing failed with exit code $LASTEXITCODE"
             exit 1
         }
-    } finally { Pop-Location }
+    } finally {
+        Pop-Location
+        if ($derivedPub -and (Test-Path -LiteralPath $pubPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $pubPath -Force
+        }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $OutDir 'SHA256SUMS.sig') -PathType Leaf)) {
         Write-Error "SHA256SUMS.sig was not created"
         exit 1
