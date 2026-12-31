@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use super::helpers::{attr_used, extract_tag_names, is_interactive, is_standard_tag, meta_to_info};
+use super::helpers::{
+    attr_used, extract_attr_names, extract_tag_names, is_interactive, is_standard_tag, meta_to_info,
+};
 use super::types::{AvailableComponent, CheckReport, ComponentInfo, Conflict};
 use crate::manifest::DependencyFeatures;
 use crate::metadata::load_installed;
@@ -169,8 +171,35 @@ pub fn compare_tags(used: &BTreeMap<String, usize>, installed: &[ComponentInfo])
     compare_tags_with_features(used, installed, &BTreeMap::new())
 }
 
+/// Сканирует имена атрибутов в шаблонах (для unused-проверки).
+pub fn scan_used_attrs(project_root: &Path) -> crate::Result<BTreeMap<String, usize>> {
+    let templates_dir = project_root.join("templates");
+    let mut attrs: BTreeMap<String, usize> = BTreeMap::new();
+    if !templates_dir.exists() {
+        return Ok(attrs);
+    }
+    let walker = ignore::WalkBuilder::new(&templates_dir)
+        .hidden(true)
+        .filter_entry(|e| e.file_name() != "target")
+        .build();
+    for entry in walker {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("html") {
+            continue;
+        }
+        let text = std::fs::read_to_string(path)?;
+        extract_attr_names(&text, &mut attrs);
+    }
+    Ok(attrs)
+}
+
 /// Чистое сопоставление использованных тегов с установленными компонентами,
-/// с учётом фич зависимостей (`dependency_features`).
+/// с учётом фич зависимостей (`dependency_features`) и использованных
+/// атрибутов (`used_attrs`) для unused-проверки.
 ///
 /// Тег считается «установленным», только если компонент, предоставляющий его,
 /// включает этот элемент фичами зависимости (см.
@@ -182,6 +211,17 @@ pub fn compare_tags_with_features(
     used: &BTreeMap<String, usize>,
     installed: &[ComponentInfo],
     dependency_features: &BTreeMap<String, DependencyFeatures>,
+) -> CheckReport {
+    compare_tags_with_features_and_attrs(used, installed, dependency_features, &BTreeMap::new())
+}
+
+/// Как [`compare_tags_with_features`], дополнительно учитывает атрибуты
+/// шаблонов (`used_attrs`) при определении неиспользуемых компонентов.
+pub fn compare_tags_with_features_and_attrs(
+    used: &BTreeMap<String, usize>,
+    installed: &[ComponentInfo],
+    dependency_features: &BTreeMap<String, DependencyFeatures>,
+    used_attrs: &BTreeMap<String, usize>,
 ) -> CheckReport {
     let registry = ComponentRegistry::builtin();
 
@@ -261,8 +301,16 @@ pub fn compare_tags_with_features(
         .iter()
         .filter(|c| {
             !c.provides.elements.iter().any(|t| used.contains_key(t))
-                && !c.provides.attributes.iter().any(|a| attr_used(used, a))
-                && !c.provides.directives.iter().any(|d| attr_used(used, d))
+                && !c
+                    .provides
+                    .attributes
+                    .iter()
+                    .any(|a| attr_used(used, a) || attr_used(used_attrs, a))
+                && !c
+                    .provides
+                    .directives
+                    .iter()
+                    .any(|d| attr_used(used, d) || attr_used(used_attrs, d))
         })
         .cloned()
         .collect();
@@ -318,7 +366,9 @@ pub fn build_check_report(project_root: &Path) -> crate::Result<CheckReport> {
             dependency_features.insert(comp.crate_name.clone(), state);
         }
     }
-    let mut report = compare_tags_with_features(&used, &installed, &dependency_features);
+    let used_attrs = scan_used_attrs(project_root)?;
+    let mut report =
+        compare_tags_with_features_and_attrs(&used, &installed, &dependency_features, &used_attrs);
     let store_root = crate::lockfile::default_store_root_opt();
     let issues = crate::lockfile::verify_project_lock(project_root, store_root.as_deref());
     let version = crate::lockfile::Lockfile::read(project_root)

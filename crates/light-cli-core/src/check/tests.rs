@@ -11,6 +11,39 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    #[test]
+    fn scan_attrs_required_marks_validation_used() {
+        use crate::check::helpers::extract_attr_names;
+        use crate::check::run::compare_tags_with_features_and_attrs;
+        let mut attrs = BTreeMap::new();
+        extract_attr_names(
+            "<input required :validator=\"x\" @validate=\"y\" />",
+            &mut attrs,
+        );
+        assert!(attrs.contains_key("required"), "{attrs:?}");
+        assert!(attrs.contains_key(":validator"), "{attrs:?}");
+        assert!(attrs.contains_key("@validate"), "{attrs:?}");
+        let used = BTreeMap::from([("div".to_string(), 1)]);
+        let installed = vec![crate::check::types::ComponentInfo {
+            crate_name: "light-fw-behavior-validation".to_string(),
+            version: "0.25.0".to_string(),
+            provides: Provides {
+                elements: vec![],
+                attributes: vec!["required".to_string(), ":validator".to_string()],
+                directives: vec!["@validate".to_string()],
+            },
+        }];
+        let report =
+            compare_tags_with_features_and_attrs(&used, &installed, &BTreeMap::new(), &attrs);
+        assert!(
+            report.unused.is_empty(),
+            "required/@validate must mark used: {report:?}"
+        );
+        // Without attrs, same installed is unused.
+        let report2 = crate::check::run::compare_tags(&used, &installed);
+        assert_eq!(report2.unused.len(), 1);
+    }
+
     fn test_report() -> ProjectReport {
         let mut scan = ScanResult::default();
         scan.tags.insert("select".to_string(), 1);

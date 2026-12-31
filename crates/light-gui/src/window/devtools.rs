@@ -297,8 +297,12 @@ impl App {
                         )
                     });
                 if !is_textfield {
-                    let _ = response_tx
-                        .send(Some("error: key not found or not a text field".to_owned()));
+                    let _ = response_tx.send(Some(
+                        "error: key not found or not a text field; use a handler or \
+                         literal key=\"...\" from `light devtools find`/`tree` \
+                         (positional .0.1 keys are not supported)"
+                            .to_owned(),
+                    ));
                     return;
                 }
                 // Фокусируем поле, заменяем содержимое, применяем через

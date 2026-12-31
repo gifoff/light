@@ -147,6 +147,30 @@ pub(crate) fn installed_components_from_manifest(project_root: &Path) -> Vec<Com
     let registry = ComponentRegistry::builtin();
     deps.into_iter()
         .filter_map(|dep| {
+            // Path/workspace dependency with [package.metadata.light]:
+            // read its own Cargo.toml instead of the builtin registry.
+            if let Some(path) = &dep.path {
+                let cargo = path.join("Cargo.toml");
+                if let Ok(text) = read_cargo_toml(&cargo)
+                    && let Ok(Some(manifest)) = parse_manifest_from_text(&text)
+                {
+                    let version = dep
+                        .version
+                        .clone()
+                        .or_else(|| manifest_version_from_text(&text))
+                        .unwrap_or_else(|| manifest.core.clone());
+                    return Some(ComponentMetadata {
+                        crate_name: dep.name,
+                        version,
+                        kind: Some(manifest_kind_str(manifest.kind)),
+                        core_version_req: Some(manifest.core.clone()),
+                        provides_elements: manifest.provides.elements.clone(),
+                        provides_attributes: manifest.provides.attributes.clone(),
+                        provides_directives: manifest.provides.directives.clone(),
+                        requires_components: manifest.requires.components.clone(),
+                    });
+                }
+            }
             let info = registry.by_name(&dep.name)?;
             let version = match dep.version {
                 Some(v) => v,

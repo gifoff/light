@@ -65,6 +65,45 @@ version = "0.1.0"
 edition = "2021"
 "#;
 
+    #[test]
+    fn installed_from_manifest_resolves_path_plugin_metadata() {
+        let root = std::env::temp_dir().join(format!(
+            "light-path-plugin-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let plugin = root.join("plugins/foo");
+        std::fs::create_dir_all(&plugin).expect("mkdir plugin");
+        std::fs::write(
+            plugin.join("Cargo.toml"),
+            "[package]\nname = \"stock-badge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [package.metadata.light]\nkind = \"widget\"\ndisplay-name = \"Stock badge\"\ncore = \"^0.25\"\n\n\
+             [package.metadata.light.provides]\nelements = [\"stock-badge\"]\n",
+        )
+        .expect("write plugin manifest");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nstock-badge = { path = \"plugins/foo\" }\n",
+        )
+        .expect("write app manifest");
+        let installed = crate::metadata::installed::installed_components_from_manifest(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            installed.len(),
+            1,
+            "path plugin must be installed: {installed:?}"
+        );
+        assert_eq!(installed[0].crate_name, "stock-badge");
+        assert_eq!(
+            installed[0].provides_elements,
+            vec!["stock-badge".to_string()]
+        );
+    }
+
     /// Фикстура `cargo metadata --no-deps`: path-зависимость (path-dependency),
     /// опубликованный компонент и обычный крейт без метаданных.
     #[test]

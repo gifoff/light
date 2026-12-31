@@ -6,8 +6,8 @@ use light_fw_cli_core::compatibility::{core_matches, project_core_or_cli};
 use light_fw_cli_core::fetch::{RegistryClient, RemoteRegistry};
 use light_fw_cli_core::registry::ComponentRegistry;
 use light_fw_cli_core::search::{
-    FeatureHint, feature_hints_for, filter_by_prefix, is_already_installed, rank,
-    render_feature_hints, truncate_description,
+    FeatureHint, feature_hints_for, filter_by_prefix, is_already_installed, merge_builtin_matches,
+    rank, render_feature_hints, truncate_description,
 };
 use light_fw_cli_core::search::{SearchOptions, SearchResult};
 use serde::Serialize;
@@ -208,7 +208,24 @@ fn execute_search(
     options: &SearchOptions,
     project_root: &std::path::Path,
 ) -> anyhow::Result<Vec<SearchResult>> {
-    let raw = client.search_with_pre(&options.query, options.limit, options.include_pre)?;
+    let project_core_prerelease = project_core_or_cli(project_root)
+        .map(|v| !v.pre.is_empty())
+        .unwrap_or(false);
+    let raw = match client.search_with_pre(&options.query, options.limit, options.include_pre) {
+        Ok(raw) => merge_builtin_matches(
+            &options.query,
+            raw,
+            options.include_pre,
+            project_core_prerelease,
+        ),
+        // Network failure: fall back to builtin registry matches.
+        Err(_) => merge_builtin_matches(
+            &options.query,
+            Vec::new(),
+            options.include_pre,
+            project_core_prerelease,
+        ),
+    };
     let filtered = filter_by_prefix(&raw);
 
     // Параллельная проверка owners (2s timeout, failure → official=false).
