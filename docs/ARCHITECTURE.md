@@ -73,6 +73,34 @@ Component::render() → VElement (новое дерево)
 
 События приходят из `winit`, преобразуются в `vdom::Event` и передаются компоненту. В `runtime-templates` ключ узла с обработчиком — имя первого обработчика (`@click` → `@dblclick` → `@mousedown` → `@mouseup` → `@mouseenter` → `@mouseleave` → `@mousemove` → `@keydown` → `@keyup` → `@scroll`); имя каждого не-click обработчика хранится в `data-event-<event>`, доставка идёт через `Component::invoke_handler` (у `@click` — через `dispatch_by_name`). Сложные обработчики (`save('x')`, `Dom::…`) без литерального `key` откатывают шаблон на статическое дерево. Событие `Event::Scroll(ScrollInfo)` доставляется прокручиваемому контейнеру и его предкам; плагин получает его через `on_event` (`EventCtx::target` — ключ прокручиваемого узла), но не перехватывает пользовательский `@scroll`.
 
+## DevTools: SnapshotBuilder (0.25.0)
+
+Единая сборка снимка — `SnapshotBuilder` (`light-gui/src/window/snapshot.rs` +
+`light-gui/src/devtools/snapshot/builder.rs`): `with_validation`/`with_overrides`
+применяют общий пропатченный путь дерева (`window/tree_patch.rs`: overrides +
+validation) — тот же, что и в `redraw`. `SNAPSHOT`/`TREE`/`FIND`/`LAYOUT` и
+`state` идут через `App::active_snapshot_builder()`. Снимок: `schema_version`,
+`windows` (`id`/`active`/`rect`, физические пиксели), `a11y` (`focused`,
+журналы `announcements`/`focus_log` — кольцевые thread-local буферы до 32,
+не заменяют очередь AccessKit), `widgets` (эффективные `progress`/`tooltips`/
+`toasts`). `serialize_tree` отдаёт `attrs` объектом и `select` (`value`/
+`disabled`/`options`). Окна адресуются `WindowTarget` (persistent DevTools
+active token); именованные клавиши — таблица `window/keys.rs::named_key_from_str`.
+
+Runtime-парсер (`light-vdom/src/runtime`) поддерживает цепочки
+`v-if`/`v-else-if`/`v-else` (ключи веток — позиционные, как в macro codegen)
+и не поддерживает `v-for` (откат на static). Неподдерживаемые директивы и
+ошибки разбора диагностируются однократно через once-реестр `runtime::diag`.
+`WindowState::redraw` перед `component.render()` загружает прошлые экземпляры
+CustomElement (`install_custom_instances`), а после рендера забирает новые
+вместе с тегами (`drain_custom_instances_with_tags`): состояние плагинов
+(`self`) сохраняется между кадрами и изолировано по окнам.
+
+**Pack/store/lock:** `light pack` — подписанные детерминированные `.lightpack`
+(Ed25519, `keygen`/`build`/`inspect`); `light store` — content-addressed
+store (`path`/`list`/`verify`/`clean`); `light lock --check` — проверка
+`light.lock` v2 против `Cargo.toml`/`Cargo.lock`/`store`.
+
 ## CLI и Hot Reload
 
 `light` (bin) — тонкий слой `clap` над `light-fw-cli-core`. 

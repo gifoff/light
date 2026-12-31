@@ -20,6 +20,11 @@
 - BUG-13: `light dev --stop` работает по sidecar + lock, а не по порту; чужой листенер на 9229
   больше не возвращает `ForeignPort` (exit 1) — теперь `NoInstance` (exit 0), чужой процесс не
   убивается; защита от PID-reuse.
+- BUG-01: `v-model` без фич форм (гейт `NodeKind::Radio`/`Select` в макрос).
+- BUG-09: `<list>` в реестре (сверка с метаданными компонентов); регрессионные
+  тесты `light-fw/tests/vmodel_no_form_features.rs`,
+  `light-cli-core/tests/templates_build.rs`, e2e `light dev` с `<list>`.
+- S4.2: фикс фокуса DevTools (`light devtools focus` + persistent active token).
 
 ### Added
 
@@ -31,6 +36,38 @@
   приложения (диапазон 1..=3600, дефолт 120 с); не передаётся в cargo.
 - Расширены JSON `light dev --detach` (успех и провал): `log`/`log_path` (project-relative, `/`),
   `app_pid`, `supervisor_pid`, `phase`, `build_status`, `app_ready`, `session_dir`.
+- `light dev --status`/`--wait-ready`/`--no-session`/`--json`/`--quiet`; `light build
+  --json`/`--quiet` (`BuildReport`); `light init --update-agents`, `--offline`/`--online`;
+  `light update --all`/`-y`/`--dry-run`/`--no-verify`; `light lock --check`/`--json` (v2);
+  `light capabilities [--json]`.
+- DevTools: `windows`/`focus`/`select`/`set-state`/`wait`/`help`, `--window <id>`,
+  `find --role`/`--key`/`--within`, `key --named` (12 именованных клавиш);
+  снимок: `schema_version`, `windows`, `a11y`-журналы, `widgets`, `layout`;
+  `tree` — `attrs` объектом и `select` (`value`/`disabled`/`options`).
+- Runtime: цепочки `v-if`/`v-else-if`/`v-else`; однократные диагностики
+  неподдерживаемых директив (`v-for` — откат на static); кэш `CustomElement`
+  между кадрами по `окно + ключ + тег`.
+- `light pack keygen`/`build`/`inspect` (Ed25519, детерминированные `.lightpack`),
+  `light store` (`path`/`list`/`verify`/`clean`); `pack inspect` — верхнеуровневые
+  `signature_verified`/`checksums_verified`/`compatible`; обнаружение крейтов с
+  `version.workspace = true`; компонентные пакеты и индекс `components-<version>.json`
+  в `release.yml` (8 таргетов, `package-components.ps1` перед `make-release-manifest.ps1`).
+- Загрузчик `.crate`: URL `{download_url}/crates/<name>/<name>-<version>.crate`,
+  sha256 по API, повторные попытки (до 3, 500 мс), таймаут 30 с; Range-resume
+  не реализован.
+
+### Breaking
+
+- Non-TTY без `--yes`: раньше компоненты устанавливались автоматически, теперь —
+  exit 1 со списком и инструкцией `light add`.
+  **Миграция:** добавьте `--yes` в CI/агентские скрипты для сохранения прежнего
+  поведения.
+- `light dev --detach` JSON/lifecycle: ждёт warm-up build и готовности; при
+  провале — `{"ok":false,…}` (exit 1) с фактическим `build_status`/`phase`;
+  `--stop` при чужом процессе на 9229 — exit 0 (`NoInstance`).
+- SNAPSHOT: `layout` теперь заполняется (было `null` при отсутствии раскладки);
+  добавлены `schema_version`/`windows`/`a11y`/`widgets` — старые снимки
+  разбираются как `schema_version: 0`.
 
 ### Changed
 

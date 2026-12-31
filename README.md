@@ -44,7 +44,12 @@ light init my-app --template counter
 
 ## Статус
 
-Текущая версия — **0.24.0**. Проект в стадии **пре-1.0**: публичный API ещё не стабилен и может меняться между минорными версиями. Мы следуем семверу.
+Текущая версия — **0.24.0**; **0.25.0** готовится (Unreleased): DevTools
+`windows`/`focus`/`select`/`set-state`/`wait`, снимок `schema_version`/`windows`/
+`a11y`/`widgets`, runtime-цепочки `v-if`/`v-else-if`/`v-else`, `light pack`/
+`light store`, явная политика автоустановки (`--yes`/`--no`). Проект в стадии
+**пре-1.0**: публичный API ещё не стабилен и может меняться между минорными
+версиями. Мы следуем семверу.
 
 **Модульность (новое в 0.20.0):** `light-fw-core` декомпозирован на 5 слоёв
 (`light-reactivity`, `light-vdom`, `light-gui`, `light-render-cpu`,
