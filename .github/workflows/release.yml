@@ -162,6 +162,13 @@ jobs:
           LIGHT_RELEASE_SSH_KEY: ${{ secrets.LIGHT_RELEASE_SSH_KEY }}
           LIGHT_PACK_SIGNING_KEY: ${{ secrets.LIGHT_PACK_SIGNING_KEY }}
           LIGHT_PACK_PUBKEY: ${{ secrets.LIGHT_PACK_PUBKEY }}
+      - name: Remove raw Linux binary from release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # dist-flat/light was extracted only for package-components; it is
+          # not in the manifest/SHA256SUMS and must not be published.
+          rm -f dist-flat/light
       - name: Publish GitHub Release (tag push only)
         if: github.ref_type == 'tag'
         shell: bash

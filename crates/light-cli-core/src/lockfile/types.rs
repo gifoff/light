@@ -54,6 +54,81 @@ fn enrich_from_store(components: &mut [LockComponent]) {
     }
 }
 
+/// Exact resolved package versions from project `Cargo.lock` (empty when
+/// absent/unparseable).
+fn cargo_lock_versions(project_root: &Path) -> BTreeMap<String, String> {
+    let path = project_root.join("Cargo.lock");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    if let Some(pkgs) = doc.get("package").and_then(|i| i.as_array_of_tables()) {
+        for table in pkgs {
+            if let (Some(name), Some(version)) = (
+                table
+                    .get("name")
+                    .and_then(|i| i.as_str())
+                    .map(str::to_string),
+                table
+                    .get("version")
+                    .and_then(|i| i.as_str())
+                    .map(str::to_string),
+            ) {
+                out.insert(name, version);
+            }
+        }
+    }
+    out
+}
+
+/// Does a version requirement target the current CLI/core major.minor
+/// (`0.25` or `0.25.0-alpha` on `0.25.0-alpha.1`)? Used when there is no
+/// `Cargo.lock` to record the exact current version instead of `min_version`.
+fn req_matches_current(req: &str) -> bool {
+    let Ok(current) = semver::Version::parse(crate::metadata::types::LIGHT_CORE_VERSION) else {
+        return false;
+    };
+    let Ok(parsed) = semver::VersionReq::parse(req) else {
+        return false;
+    };
+    let Some(first) = parsed.comparators.first() else {
+        return false;
+    };
+    first.major == current.major && first.minor.unwrap_or(0) == current.minor
+}
+
+/// Core version: exact `Cargo.lock` entry (`light-fw-core`, else `light-fw`)
+/// when present; otherwise exact current version when the core requirement
+/// matches it, else the previous `min_version` resolution.
+fn resolve_core_with_cargo_lock(
+    project_root: &Path,
+    cargo_lock: &BTreeMap<String, String>,
+) -> Result<String> {
+    if let Some(v) = cargo_lock
+        .get("light-fw-core")
+        .or_else(|| cargo_lock.get("light-fw"))
+    {
+        return Ok(v.clone());
+    }
+    let cargo = project_root.join("Cargo.toml");
+    if let Ok(text) = std::fs::read_to_string(&cargo)
+        && let Ok(details) = crate::manifest::collect_dependency_details(&text, project_root)
+    {
+        for name in ["light-fw-core", "light-fw", "light"] {
+            if let Some(dep) = details.iter().find(|d| d.name == name)
+                && let Some(req) = &dep.version
+                && req_matches_current(req)
+            {
+                return Ok(crate::metadata::types::LIGHT_CORE_VERSION.to_string());
+            }
+        }
+    }
+    resolve_core_version(project_root)
+}
+
 /// Имя lock-файла в корне проекта.
 pub const LOCKFILE_NAME: &str = "light.lock";
 
@@ -171,7 +246,8 @@ impl Lockfile {
     /// Если `light.lock` ещё не существует — приоритетов нет (пустой набор).
     pub fn from_project(project_root: &Path) -> Result<Lockfile> {
         let registry = ComponentRegistry::builtin();
-        let core = resolve_core_version(project_root)?;
+        let cargo_lock = cargo_lock_versions(project_root);
+        let core = resolve_core_with_cargo_lock(project_root, &cargo_lock)?;
         let details = collect_project_components(project_root)?;
         let existing_plugins = Self::read(project_root)
             .map(|lf| lf.plugins)
@@ -180,9 +256,19 @@ impl Lockfile {
         let mut components = Vec::new();
         for dep in details {
             let info = registry.by_name(&dep.name);
-            let version = resolve_dependency_version(project_root, &dep.name)?
+            let fallback = resolve_dependency_version(project_root, &dep.name)?
                 .or_else(|| info.map(|i| i.latest_version.clone()))
-                .map(|v| v.to_string())
+                .map(|v| v.to_string());
+            let version = cargo_lock
+                .get(&dep.name)
+                .cloned()
+                .or_else(|| {
+                    dep.version
+                        .as_ref()
+                        .filter(|req| req_matches_current(req))
+                        .map(|_| crate::metadata::types::LIGHT_CORE_VERSION.to_string())
+                })
+                .or(fallback)
                 .unwrap_or_else(|| "0.0.0".to_string());
             let source = if dep.workspace || dep.path.is_some() {
                 "workspace"

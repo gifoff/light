@@ -388,6 +388,112 @@ mod tests {
         }
     }
 
+    /// Требование без последнего сегмента pre-release (`0.25.0-alpha.1` ->
+    /// `0.25.0-alpha`), как в alpha journey.
+    fn pre_req() -> String {
+        crate::metadata::types::LIGHT_CORE_VERSION
+            .rsplit_once('.')
+            .map(|(prefix, _)| prefix.to_string())
+            .unwrap_or_else(|| crate::metadata::types::LIGHT_CORE_VERSION.to_string())
+    }
+
+    fn major_minor() -> String {
+        let parts: Vec<&str> = crate::metadata::types::LIGHT_CORE_VERSION
+            .split('.')
+            .collect();
+        parts[..2.min(parts.len())].join(".")
+    }
+
+    #[test]
+    fn from_project_prefers_cargo_lock_exact_versions() {
+        let current = crate::metadata::types::LIGHT_CORE_VERSION;
+        let dir = temp_dir("cargo-lock-exact");
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname=\"p\"\nversion=\"0.1.0\"\n\n[dependencies]\nlight-fw = \"{req}\"\nlight-fw-element-form = \"{req}\"\n",
+                req = pre_req()
+            ),
+        )
+        .expect("write");
+        let mut cargo_lock = String::new();
+        for name in [
+            "light-fw",
+            "light-fw-core",
+            "light-fw-element-form",
+            "light-fw-css",
+            "light-fw-html",
+            "light-fw-macros",
+        ] {
+            cargo_lock.push_str(&format!(
+                "[[package]]\nname = \"{name}\"\nversion = \"{current}\"\n\n"
+            ));
+        }
+        fs::write(dir.join("Cargo.lock"), &cargo_lock).expect("Cargo.lock");
+        let lock = Lockfile::from_project(&dir).expect("from_project");
+        assert_eq!(lock.core, current, "core из Cargo.lock");
+        assert_eq!(lock.components.len(), 1);
+        assert_eq!(lock.components[0].name, "light-fw-element-form");
+        assert_eq!(
+            lock.components[0].version, current,
+            "компонент из Cargo.lock"
+        );
+        lock.write(&dir).expect("write lock");
+        assert!(
+            verify_project_lock(&dir, None).is_empty(),
+            "internal crates must not be flagged: {:?}",
+            verify_project_lock(&dir, None)
+        );
+        assert!(is_actual(&dir).expect("is_actual"));
+        // Unknown extra component in Cargo.lock still flagged.
+        fs::write(
+            dir.join("Cargo.lock"),
+            format!(
+                "{cargo_lock}[[package]]\nname = \"light-fw-unknown-extra\"\nversion = \"1.0.0\"\n"
+            ),
+        )
+        .expect("Cargo.lock with extra");
+        let issues = verify_project_lock(&dir, None);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.component.as_deref() == Some("light-fw-unknown-extra")),
+            "unknown extra component must be flagged: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn from_project_without_cargo_lock_uses_current_version() {
+        let current = crate::metadata::types::LIGHT_CORE_VERSION;
+        let dir = temp_dir("no-cargo-lock-current");
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname=\"p\"\nversion=\"0.1.0\"\n\n[dependencies]\nlight-fw = \"{mm}\"\nlight-fw-element-form = \"{mm}\"\n",
+                mm = major_minor()
+            ),
+        )
+        .expect("write");
+        let lock = Lockfile::from_project(&dir).expect("from_project");
+        assert_eq!(lock.core, current, "init minor req -> exact current");
+        assert_eq!(
+            lock.components[0].version, current,
+            "component -> exact current"
+        );
+        // Stable project on another minor keeps min_version behavior.
+        let dir2 = temp_dir("no-cargo-lock-stable");
+        fs::write(
+            dir2.join("Cargo.toml"),
+            "[package]\nname=\"p\"\nversion=\"0.1.0\"\n\n[dependencies]\nlight-fw = \"0.24\"\nlight-fw-element-form = \"0.24\"\n",
+        )
+        .expect("write stable");
+        if major_minor() != "0.24" {
+            let lock2 = Lockfile::from_project(&dir2).expect("from_project stable");
+            assert_eq!(lock2.core, "0.24.0");
+            assert_eq!(lock2.components[0].version, "0.24.0");
+        }
+    }
+
     #[cfg(feature = "archive")]
     #[test]
     fn verify_store_tamper_and_signature() {

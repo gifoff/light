@@ -57,7 +57,13 @@ if ($Version -ne 'latest' -and $Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z-]+
 }
 
 if (-not (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
-    Fail "ssh-keygen not found" "Signature verification requires ssh-keygen" "Install OpenSSH and retry (no unsigned fallback)"
+    # Windows OpenSSH default install location may not be on PATH.
+    $fallbackKeygen = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe' } else { $null }
+    if ($fallbackKeygen -and (Test-Path -LiteralPath $fallbackKeygen -PathType Leaf)) {
+        $env:PATH = (Split-Path -Parent $fallbackKeygen) + ';' + $env:PATH
+    } else {
+        Fail "ssh-keygen not found" "Signature verification requires ssh-keygen" "Install OpenSSH and retry (no unsigned fallback)"
+    }
 }
 
 $base = if ($Version -eq 'latest') { "$RepoUrl/releases/latest/download" } else { "$RepoUrl/releases/download/v$Version" }
