@@ -801,6 +801,28 @@ fn find_kind<'a>(
         .find_map(|child| find_kind(child, predicate))
 }
 
+/// `label` attribute on `<option>` (no text content) must be used as label;
+/// text content remains the fallback.
+#[template("tests/templates/option-label.html")]
+#[proxy]
+struct OptionLabelApp {
+    city: String,
+}
+
+#[test]
+fn option_label_attribute_used_when_no_text() {
+    let app = OptionLabelApp::new();
+    let tree = app.render();
+    let select =
+        find_kind(&tree, &|kind| matches!(kind, NodeKind::Select { .. })).expect("select rendered");
+    let NodeKind::Select { options, .. } = &select.kind else {
+        unreachable!()
+    };
+    assert_eq!(options[0].label, "Moscow", "label attribute must win");
+    assert_eq!(options[0].value, "msk");
+    assert_eq!(options[1].label, "Питер", "text content fallback");
+}
+
 /// Компонент из `templates/forms.html`: флажок, переключатели, список и пароль.
 #[template("tests/templates/forms.html")]
 #[proxy]

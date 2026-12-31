@@ -206,10 +206,13 @@ fn collect_options(children: &[light_fw_html::Node]) -> Option<Vec<SelectOption>
         if option.name != "option" {
             continue;
         }
-        let label = text_content(&option.children)?;
+        let label = attr_value(&option.attrs, "label")
+            .map(str::to_string)
+            .or_else(|| text_content(&option.children))
+            .unwrap_or_default();
         let value = attr_value(&option.attrs, "value")
             .map(str::to_string)
-            .unwrap_or(label.clone());
+            .unwrap_or_else(|| label.clone());
         options.push(SelectOption { label, value });
     }
     Some(options)

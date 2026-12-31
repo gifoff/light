@@ -148,7 +148,10 @@ impl Generator {
                     ),
                 ));
             }
-            let label = self.content_expr(&text_segments(&option.children, "option")?)?;
+            let label = match attr_value(&option.attrs, "label") {
+                Some(label_attr) => quote!(::std::string::String::from(#label_attr)),
+                None => self.content_expr(&text_segments(&option.children, "option")?)?,
+            };
             let value = match dynamic_value(self, option, "value")? {
                 Some(value) => value,
                 None => match attr_value(&option.attrs, "value") {
