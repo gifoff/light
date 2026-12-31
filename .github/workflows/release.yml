@@ -166,10 +166,12 @@ jobs:
         run: |
           set -euo pipefail
           tag="${{ needs.check-version.outputs.tag }}"
+          prerelease_args=()
+          case "$tag" in *-* ) prerelease_args+=(--prerelease) ;; esac
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist-flat/* --clobber
           else
-            gh release create "$tag" dist-flat/* --title "$tag" --generate-notes
+            gh release create "$tag" dist-flat/* --title "$tag" --generate-notes "${prerelease_args[@]}"
           fi
         env:
           GH_TOKEN: ${{ github.token }}

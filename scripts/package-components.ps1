@@ -15,8 +15,8 @@ $Commit = $Commit.Trim()
 $Date = $Date.Trim()
 $Pubkey = $Pubkey.Trim()
 
-if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    Write-Error "Invalid -Version '$Version': expected x.y.z"
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') {
+    Write-Error "Invalid -Version '$Version': expected x.y.z or x.y.z-<prerelease>"
     exit 1
 }
 if (-not (Test-Path -LiteralPath $Light -PathType Leaf)) {

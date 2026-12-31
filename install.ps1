@@ -52,8 +52,8 @@ if ($Target -eq "") {
 if ($SupportedTargets -notcontains $Target) {
     Fail "Unknown target '$Target'" "Not a supported target" "Use one of: $($SupportedTargets -join ', ')"
 }
-if ($Version -ne 'latest' -and $Version -notmatch '^\d+\.\d+\.\d+$') {
-    Fail "Invalid version '$Version'" "Expected x.y.z or latest" "Pass -Version x.y.z or latest"
+if ($Version -ne 'latest' -and $Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') {
+    Fail "Invalid version '$Version'" "Expected x.y.z, x.y.z-<prerelease> or latest" "Pass -Version x.y.z, x.y.z-<prerelease> or latest"
 }
 
 if (-not (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
