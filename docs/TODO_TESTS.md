@@ -30,6 +30,21 @@
     `verify/0.25.0/tester-s1.7/nofix_bug09_search_test.log` (скрипт запуска —
     `verify/0.25.0/s1.7/run_nofix_proof.ps1`; registry без `list` → тесты FAILED).
 
+## 0.25.0 (2026-12-30): S1.7/S4.1/S4.2 — исходы
+
+- **S1.7:** BUG-01/BUG-09 закрыты регрессионными тестами (см. раздел выше).
+- **S4.1/S4.2:** e2e DevTools (30/30, включая `select` через
+  `light devtools select`) и фикс фокуса (`focus` + persistent active token);
+  пререлизные стадии alpha/beta/rc — по плану версии, реальные tag-прогоны
+  `release.yml` отложены до alpha.
+- **`detach_child` flake:** фикс `b2f2636` (Windows: дочерний процесс не
+  наследует пайпы stdout/stderr) — закрыто.
+- **Pre-existing (не фиксировано):** `cargo test -p light --no-default-features
+  --release` — 33 failed (см. `docs/TODO_TESTS.md` ниже / отчёты S4.1);
+  PS 5.1 manifest-warning (`unused workspace dependency light`); scratch-каталоги
+  `crates/light-cli-core` init-тестов могут утекать. Все три — pre-existing,
+  не регрессии 0.25.0; чинятся отдельными задачами.
+
 ## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
 
 - **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает

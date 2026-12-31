@@ -452,7 +452,12 @@ light devtools mouse-down/ups --key <key> [--button left|right|middle]
 light devtools move/move-leave/mouse-move --key <key>
 light devtools wheel    --key <key> [--dx N] [--dy N]  # @scroll; +dy = вниз
 light devtools type --key <key> "Hello"
-light devtools key  --key <key> Enter   # регистр не важен
+light devtools key  --key <key> Enter   # регистр не важен; --named <name> (Space, ArrowUp, …)
+light devtools windows / focus <id>     # список окон / активация окна
+light devtools select --key <key> --value <v>  # <select>
+light devtools set-state <field> <json>
+light devtools wait --node <key> / --state <field>=<json>
+light devtools find --role <role> --within <key>  # фильтры
 light devtools state / tree
 light devtools shot --path shots        # shots/<YYYYMMDD_HHMMSS>.png
 light devtools session stop             # summary.md
@@ -484,10 +489,11 @@ light dev --stop                        # supervisor + приложение + з
 - **Данные (`<table>`/`<list>`, v1):** только текст (`Vec<String>`); `source`
   уникален в пределах UI-потока; при смене фильтра скролл клампится; `widget-
   table`/`widget-list` не входят в default-фичи `light-fw-ui`.
-- **UI/CLI:** `select` нельзя переключить через DevTools; `aria-label` на
-  кастомных элементах теряется; `<tooltip>`/`<dialog>`/`<progress>`/
-  `<toast-container>` игнорируют `pointer-events`; `<progress>` игнорирует
-  `width`; невалидные `size`/`color` у `<icon>` молча игнорируются.
+- **UI/CLI:** `aria-label` на кастомных элементах теряется;
+  `<tooltip>`/`<dialog>`/`<progress>`/`<toast-container>` игнорируют
+  `pointer-events`; `<progress>` игнорирует `width`; невалидные `size`/`color`
+  у `<icon>` молча игнорируются. (`select` переключается через
+  `light devtools select` — ограничение снято в 0.25.0.)
 
 Это ограничения, а не образец для новых фич: фиксировать в отчёте, не «чинить
 молча» вне ТЗ.
