@@ -8,12 +8,40 @@ mod tests {
     use crate::init::types::*;
     use crate::lockfile::{LOCKFILE_NAME, Lockfile};
     use crate::process::{CommandOutput, CommandRunner};
+    use std::ops::Deref;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn scratch(name: &str) -> PathBuf {
+    /// RAII guard for a scratch directory: `Drop` removes the directory (and
+    /// its contents) even when the test panics, so no `light-fw-cli-init-*`
+    /// leftovers accumulate. Deref/AsRef keep `root.join(...)`, `&root` and
+    /// `root.display()` call sites compiling unchanged.
+    struct ScratchDir {
+        path: PathBuf,
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    impl Deref for ScratchDir {
+        type Target = Path;
+        fn deref(&self) -> &Self::Target {
+            &self.path
+        }
+    }
+
+    impl AsRef<Path> for ScratchDir {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    fn scratch(name: &str) -> ScratchDir {
         // CWD-относительный каталог: `temp_dir()` может быть недоступен в
         // sandboxed окружении (PermissionDenied при записи), а текущий каталог —
         // всегда. Ключ из pid + нано-времени + счётчика уникален на хосте.
@@ -28,7 +56,7 @@ mod tests {
             .join(format!("light-fw-cli-init-{name}-{pid}-{nanos}-{unique}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        ScratchDir { path: dir }
     }
 
     struct StubRunner {
@@ -523,6 +551,20 @@ mod tests {
         assert!(
             with_components.contains("\"validation\""),
             "missing validation feature"
+        );
+    }
+
+    #[test]
+    fn scratch_dir_is_removed_on_drop() {
+        let guard = scratch("drop-cleanup");
+        let path = guard.as_ref().to_path_buf();
+        assert!(path.is_dir());
+        std::fs::write(guard.join("marker.txt"), "x").expect("marker file");
+        assert!(path.join("marker.txt").is_file());
+        drop(guard);
+        assert!(
+            !path.exists(),
+            "scratch dir must be removed on drop: {path:?}"
         );
     }
 }
