@@ -149,7 +149,9 @@ jobs:
           ssh_key_file="$(mktemp)"
           seed_file="$(mktemp)"
           chmod 600 "$ssh_key_file" "$seed_file"
-          printf '%s' "$LIGHT_RELEASE_SSH_KEY" > "$ssh_key_file"
+          # GitHub secrets may arrive without a trailing newline and/or with
+          # CRLF; OpenSSH private key parser requires a final newline.
+          printf '%s\n' "$LIGHT_RELEASE_SSH_KEY" | tr -d '\r' > "$ssh_key_file"
           printf '%s\n' "$LIGHT_PACK_SIGNING_KEY" > "$seed_file"
           trap 'rm -f "$ssh_key_file" "$seed_file"' EXIT
           version="${{ needs.check-version.outputs.version }}"
