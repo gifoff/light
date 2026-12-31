@@ -173,7 +173,7 @@ mod tests {
         write_project(
             &dir,
             "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n\
-             [dependencies]\nlight = \"^0.24\"\nlight-fw-ui = \"0.24.0\"\n",
+             [dependencies]\nlight = \"^0.25\"\nlight-fw-ui = \"0.25.0-alpha.1\"\n",
             &[("app.html", "<dialog></dialog>")],
         );
         let report = doctor(&dir, &ok_probe()).expect("doctor");
@@ -185,10 +185,10 @@ mod tests {
         );
         let ui = &report.components[0];
         assert_eq!(ui.name, "light-fw-ui");
-        // Совместимо: registry core ^0.24, ядро ^0.24 → compatible=true.
+        // Совместимо: registry core ^0.25, ядро ^0.25 → compatible=true.
         assert!(
             ui.compatible,
-            "light-fw-ui должен быть совместим с core ^0.24"
+            "light-fw-ui должен быть совместим с core ^0.25"
         );
         assert!(
             !report.has_errors(),
@@ -217,23 +217,23 @@ mod tests {
         );
     }
 
-    /// FIX8b: проект с `light-fw-ui` (core = `^0.24`) на ядре
-    /// `0.24.0-alpha.1` обязан показывать компонент БЕЗ флага «несовместим».
+    /// FIX8b: проект с `light-fw-ui` (core = `^0.25`) на ядре
+    /// `0.25.0-alpha.1` обязан показывать компонент БЕЗ флага «несовместим».
     /// До фикса `checks.rs` матчил requirement против сырой pre-release версии,
-    /// и формальный semver 2.0 исключал её из release-требования `^0.24`.
+    /// и формальный semver 2.0 исключал её из release-требования `^0.25`.
     #[test]
     fn doctor_accepts_prerelease_core_with_release_requirement() {
         let dir = temp_dir("prerelease-core");
         write_project(
             &dir,
             "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n\
-             [dependencies]\nlight = \"0.24.0-alpha.1\"\nlight-fw-ui = \"0.24.0-alpha.1\"\n",
+             [dependencies]\nlight = \"0.25.0-alpha.1\"\nlight-fw-ui = \"0.25.0-alpha.1\"\n",
             &[("app.html", "<dialog></dialog>")],
         );
         let report = doctor(&dir, &ok_probe()).expect("doctor");
         assert_eq!(
             report.project.core_version.as_deref(),
-            Some("0.24.0-alpha.1"),
+            Some("0.25.0-alpha.1"),
             "ядро должно распознаться как pre-release"
         );
         let ui = report
@@ -243,7 +243,7 @@ mod tests {
             .unwrap_or_else(|| panic!("ожидался light-fw-ui: {:?}", report.components));
         assert!(
             ui.compatible,
-            "light-fw-ui обязан быть совместим с core 0.24.0-alpha.1 (единое правило pre-release)"
+            "light-fw-ui обязан быть совместим с core 0.25.0-alpha.1 (единое правило pre-release)"
         );
         assert!(!report.has_errors(), "все в порядке: {:?}", report.issues);
     }

@@ -14,7 +14,7 @@ light-fw = { path = "../../../../light-fw" }
 light-fw-ui = { path = "../../../../light-fw-ui", default-features = false, features = ["widget-list"] }
 
 [package.metadata.light]
-core = "^0.24"
+core = "^0.25"
 
 [package.metadata.light.provides]
 elements = ["list"]

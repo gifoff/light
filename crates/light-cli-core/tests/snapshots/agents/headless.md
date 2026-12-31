@@ -1,7 +1,7 @@
 <!-- light:agents format=1 mode=headless template=50d755ad39457a77 -->
 # AGENTS.md — инструкции для AI-агента в этом проекте
 
-Проект: **demo** · Light Framework **0.24.0** · Компоненты: по умолчанию
+Проект: **demo** · Light Framework **0.25.0-alpha.1** · Компоненты: по умолчанию
 
 
 ---

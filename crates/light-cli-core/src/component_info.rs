@@ -278,7 +278,7 @@ mod tests {
             view.link.as_deref(),
             Some("https://crates.io/crates/light-fw-element-form")
         );
-        assert_eq!(view.required_core.as_deref(), Some("^0.24"));
+        assert_eq!(view.required_core.as_deref(), Some("^0.25"));
         assert_eq!(view.size_bytes, Some(12345));
         assert_eq!(view.elements, vec!["select", "checkbox", "radio", "option"]);
         assert!(!view.light_features.is_empty());
@@ -324,15 +324,15 @@ mod tests {
         let remote = MockRemote::new(None, None, None).with_error();
         let dir = scratch_dir("neterr");
         let view = view_for_known(&remote, &dir).expect("known component");
-        assert_eq!(view.version.as_deref(), Some("0.24.0"));
+        assert_eq!(view.version.as_deref(), Some("0.25.0-alpha.1"));
         assert_eq!(view.size_bytes, None, "размер неизвестен без сети");
         assert!(view.official, "встроенный реестр — first-party");
-        assert_eq!(view.required_core.as_deref(), Some("^0.24"));
+        assert_eq!(view.required_core.as_deref(), Some("^0.25"));
     }
 
     #[test]
     fn builder_incompatible_with_old_project_core() {
-        // Проект с ядром 0.23.0 против требования ^0.24 → несовместимо.
+        // Проект с ядром 0.23.0 против требования ^0.25 → несовместимо.
         let dir = scratch_dir("old-core");
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -344,7 +344,7 @@ mod tests {
         let view = view_for_known(&remote, &dir).expect("known component");
         assert_eq!(view.compatible, Some(false));
         assert_eq!(view.project_core.as_deref(), Some("0.23.0"));
-        assert_eq!(view.required_core.as_deref(), Some("^0.24"));
+        assert_eq!(view.required_core.as_deref(), Some("^0.25"));
     }
 
     #[test]

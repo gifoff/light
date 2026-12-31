@@ -322,12 +322,12 @@ mod tests {
         std::fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw = { version = \"0.24\", default-features = false }\n",
+             [dependencies]\nlight-fw = { version = \"0.25\", default-features = false }\n",
         )
         .expect("write");
         let reg = ComponentRegistry::builtin();
         let info = reg.by_name("light-fw-element-form").unwrap();
-        let core = semver::Version::new(0, 24, 0);
+        let core = semver::Version::new(0, 25, 0);
         let err = precheck_registry_component(&dir, info.name.as_str(), info, Some(&core), false)
             .expect_err("missing features");
         assert_eq!(err.code, "incompatible_features");

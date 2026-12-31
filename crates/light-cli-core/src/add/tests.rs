@@ -768,7 +768,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.24\"\n",
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");
@@ -1205,7 +1205,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.24\"\n",
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");
