@@ -15,9 +15,22 @@ use crate::manifest::{
 use crate::metadata::load_installed;
 use crate::registry::ComponentInfo;
 
+/// Эффективный `include_pre`: явный `--pre` либо pre-release ядро проекта.
+/// Stable-проекты сохраняют stable-only поведение.
+pub(crate) fn effective_include_pre(opts: &AddOptions, core: Option<&semver::Version>) -> bool {
+    opts.include_pre || core.is_some_and(|v| !v.pre.is_empty())
+}
+
 /// Строит план добавления компонента `name` в проект `project_root`.
 pub fn plan_add(project_root: &Path, name: &str, opts: &AddOptions) -> Result<AddPlan> {
-    let catalog = Catalog::discover_with_pre(project_root, opts.offline, opts.include_pre);
+    let core = crate::manifest::resolve_core_version(project_root)
+        .ok()
+        .flatten();
+    let catalog = Catalog::discover_with_pre(
+        project_root,
+        opts.offline,
+        effective_include_pre(opts, core.as_ref()),
+    );
     plan_add_with_catalog(project_root, name, opts, &catalog)
 }
 

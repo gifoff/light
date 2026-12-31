@@ -42,10 +42,15 @@ pub fn incompatible_reason(
     } else {
         format!(" Требуемые фичи light-fw: {}.", light_features.join(", "))
     };
+    let pre_hint = if !current.pre.is_empty() {
+        format!(" (ядро pre-release: попробуйте `light add {name} --pre` для pre-release версий)")
+    } else {
+        String::new()
+    };
     format!(
         "Компонент {name} требует ядро {required}, но в проекте {current}.{features} \
          Обновите проект до версии ядра, совместимой с {required}, \
-         или установите компонент вручную: light add {name}@{version}"
+         или установите компонент вручную: light add {name}@{version}{pre_hint}"
     )
 }
 

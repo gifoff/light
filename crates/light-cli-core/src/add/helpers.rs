@@ -24,19 +24,18 @@ pub fn default_feature_name(name: &str) -> String {
 
 /// Выбирает фичу, к которой привязать компонент.
 ///
-/// Порядок: фича `<component>` из манифеста → существующая агрегирующая фича
-/// (`dep:light-*`, предпочитая `full`) → новая фича [`default_feature_name`].
+/// Порядок: фича `<component>` из манифеста → только агрегирующая фича
+/// `full` → новая фича [`default_feature_name`]. Прочие существующие фичи
+/// (например, `icons` для другого компонента) не переиспользуются:
+/// `light-fw-ui` всегда получает свою фичу `ui`.
 pub(crate) fn choose_feature(text: &str, name: &str) -> Result<String> {
     let default = default_feature_name(name);
     if edit::has_feature(text, &default)? {
         return Ok(default);
     }
     let aggregators = edit::features_with_light_component_dep(text)?;
-    if let Some(full) = aggregators.iter().find(|f| f.as_str() == "full") {
-        return Ok(full.clone());
-    }
-    if let Some(first) = aggregators.first() {
-        return Ok(first.clone());
+    if aggregators.iter().any(|f| f.as_str() == "full") {
+        return Ok("full".to_owned());
     }
     Ok(default)
 }

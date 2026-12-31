@@ -1200,6 +1200,128 @@ mod tests {
     }
 
     #[test]
+    fn choose_feature_ui_not_reused_from_icons_aggregator() {
+        let text = "[features]\nicons = [\"dep:light-fw-icons\"]\n";
+        assert_eq!(choose_feature(text, "light-fw-ui").unwrap(), "ui");
+    }
+
+    #[test]
+    fn effective_include_pre_from_core_prerelease() {
+        use crate::add::plan::effective_include_pre;
+        let stable = semver::Version::new(0, 25, 0);
+        let pre = semver::Version::parse("0.25.0-alpha.1").unwrap();
+        assert!(!effective_include_pre(
+            &AddOptions::default(),
+            Some(&stable)
+        ));
+        assert!(effective_include_pre(&AddOptions::default(), Some(&pre)));
+        assert!(effective_include_pre(
+            &AddOptions {
+                include_pre: true,
+                ..Default::default()
+            },
+            Some(&stable)
+        ));
+    }
+
+    struct PreAwareRemote {
+        versions: Vec<semver::Version>,
+    }
+    impl RemoteRegistry for PreAwareRemote {
+        fn latest_version_with(
+            &self,
+            name: &str,
+            include_pre: bool,
+        ) -> Result<Option<semver::Version>, Error> {
+            if name != "light-fw-element-form" {
+                return Ok(None);
+            }
+            let mut v = self.versions.clone();
+            v.sort();
+            let pick = if include_pre {
+                v.last().cloned()
+            } else {
+                v.iter().rfind(|x| x.pre.is_empty()).cloned()
+            };
+            Ok(pick)
+        }
+        fn versions(
+            &self,
+            name: &str,
+            _include_pre: bool,
+        ) -> Result<Vec<crate::fetch::RegistryVersion>, Error> {
+            if name != "light-fw-element-form" {
+                return Ok(Vec::new());
+            }
+            Ok(self
+                .versions
+                .iter()
+                .map(|v| crate::fetch::RegistryVersion {
+                    version: v.clone(),
+                    yanked: false,
+                    crate_size: None,
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn add_prerelease_core_picks_compatible_prerelease_not_stable() {
+        let dir = temp_dir("pre-core-pick");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.25.0-alpha.1\"\n",
+        )
+        .expect("app manifest");
+        let versions = vec![
+            semver::Version::new(0, 24, 0),
+            semver::Version::parse("0.25.0-beta.1").unwrap(),
+        ];
+        let catalog =
+            Catalog::with_remote_pre(&dir, false, Box::new(PreAwareRemote { versions }), true);
+        let plan = plan_add_with_catalog(
+            &dir,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan picks prerelease");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("0.25.0-beta.1").unwrap(),
+            "prerelease core must not fall back to stable 0.24.0"
+        );
+    }
+
+    #[test]
+    fn add_stable_core_still_picks_stable() {
+        let dir = temp_dir("stable-core-pick");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.24.0\"\n",
+        )
+        .expect("app manifest");
+        let versions = vec![
+            semver::Version::new(0, 23, 0),
+            semver::Version::new(0, 24, 0),
+            semver::Version::parse("0.25.0-beta.1").unwrap(),
+        ];
+        let catalog = Catalog::with_remote(&dir, false, Box::new(PreAwareRemote { versions }));
+        let plan = plan_add_with_catalog(
+            &dir,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan picks stable");
+        // Stable core 0.24: prerelease 0.25-beta is not picked; max
+        // compatible stable version wins.
+        assert_eq!(plan.component.version, semver::Version::new(0, 24, 0));
+    }
+
+    #[test]
     fn plan_add_with_catalog_progress_default_does_not_require_feature() {
         let root = temp_dir("progress-default");
         std::fs::write(
