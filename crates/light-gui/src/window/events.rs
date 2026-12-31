@@ -201,6 +201,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.close_window(event_loop, id);
             return;
         }
+        // OS focus updates the persistent DevTools default target.
+        if let WindowEvent::Focused(true) = event {
+            self.devtools_active = Some(token);
+        }
         // Любое событие окна фиксирует его токен как активный/текущий. До
         // этого обновления происходили только на вводе (после проверки
         // блокировки), из-за чего между событиями другого окна (например,
@@ -279,6 +283,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.flush_geometry(id);
             }
+            WindowEvent::Focused(true) => {}
             WindowEvent::Focused(false) => window.on_unfocus(),
             WindowEvent::ModifiersChanged(modifiers) => window.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {

@@ -447,6 +447,10 @@ impl App {
         }
         let mut closing = self.descendants(token);
         closing.push(token);
+        for closed_token in &closing {
+            self.devtools_active =
+                super::app::clear_devtools_active_on_close(self.devtools_active, *closed_token);
+        }
         for token in closing {
             let Some(child_id) = self.tokens.remove(&token) else {
                 continue;
