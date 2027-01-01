@@ -28,6 +28,9 @@ pub const HELLO_PREFIX: &str = "LIGHT-DEVTOOLS";
 /// handshake, т.е. это ответ Light, но не base64-PNG).
 pub const BAD_RESPONSE_CODE: &str = "devtools_bad_response";
 
+/// Error code when `devtools find` matches no element (`null`/`not found`).
+pub const NOT_FOUND_CODE: &str = "devtools_not_found";
+
 /// Список команд протокола DevTools (отсортирован, уникален) — для
 /// `capabilities`. Все команды провода, реально обрабатываемые сервером.
 pub const PROTOCOL_COMMANDS: &[&str] = &[

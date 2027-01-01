@@ -593,8 +593,6 @@ fn human_size(bytes: u64) -> String {
 
 mod cmd_search_internal {
     use super::{ChoiceResult, SearchResult};
-    #[cfg(feature = "tui")]
-    use dialoguer::Confirm;
     use light_fw_cli_core::fetch::RemoteRegistry;
     use light_fw_cli_core::metadata::ComponentMetadata;
 
@@ -645,11 +643,12 @@ mod cmd_search_internal {
                         .to_owned(),
                 ));
                 #[cfg(feature = "tui")]
-                let confirmed = Confirm::new()
-                    .with_prompt("Установить несмотря на предупреждение?")
-                    .default(false)
-                    .interact()
-                    .map_err(|e| ChoiceResult::Fatal(format!("Ошибка ввода: {e}")))?;
+                let confirmed = crate::prompt::confirm(
+                    "Установить несмотря на предупреждение?",
+                    false,
+                    "--yes",
+                )
+                .map_err(|e| ChoiceResult::Fatal(format!("Ошибка ввода: {e}")))?;
                 #[cfg(not(feature = "tui"))]
                 let confirmed = false;
                 if confirmed {

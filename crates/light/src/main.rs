@@ -20,6 +20,8 @@ mod cmd_suggest;
 mod cmd_update;
 mod cmd_vendor;
 mod interaction;
+#[cfg(feature = "tui")]
+mod prompt;
 
 #[derive(Parser)]
 #[command(name = "light", version, about = "Менеджер компонентов Light")]

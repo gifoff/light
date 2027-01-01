@@ -1,8 +1,6 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-#[cfg(feature = "tui")]
-use dialoguer::Confirm;
 use light_fw_cli_core::add::{AddOptions, apply_add, plan_add};
 use light_fw_cli_core::error::Error;
 use light_fw_cli_core::process::SystemRunner;
@@ -145,10 +143,7 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
             )
         };
         #[cfg(feature = "tui")]
-        let confirmed = Confirm::new()
-            .with_prompt(prompt)
-            .default(true)
-            .interact()?;
+        let confirmed = crate::prompt::confirm(prompt, true, "--yes или --force")?;
         #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");

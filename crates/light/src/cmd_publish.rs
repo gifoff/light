@@ -2,8 +2,6 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
 use anyhow::anyhow;
-#[cfg(feature = "tui")]
-use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::publish::{
     self, CratesIoProbe, PublishInvocation, RetryConfig, SystemSleeper, Workspace,
@@ -100,13 +98,14 @@ pub fn run(args: PublishArgs) -> anyhow::Result<i32> {
             .collect::<Vec<_>>()
             .join(", ");
         #[cfg(feature = "tui")]
-        let confirmed = Confirm::new()
-            .with_prompt(format!(
+        let confirmed = crate::prompt::confirm(
+            format!(
                 "Publish {} crates to crates.io: {list}. Continue?",
                 plan.order.len()
-            ))
-            .default(false)
-            .interact()?;
+            ),
+            false,
+            "--yes",
+        )?;
         #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
