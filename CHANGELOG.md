@@ -6,6 +6,19 @@
 
 ### Fixed
 
+- PR #64 (beta): `light lock` резолвит точные версии из `Cargo.lock` и
+  игнорирует внутренние крейты фреймворка (не компоненты); `install.ps1`
+  находит Windows OpenSSH `ssh-keygen` в `System32\OpenSSH` (без unsigned
+  fallback); release assets — без сырого `light`.
+- PR #65 (rc): online `light search` сливает совпадений встроенного реестра
+  (фолбэк при сетевой ошибке; pre-release встроенных — только с `--pre` или
+  для pre-release ядра); `light add` автоматически разрешает pre-release для
+  pre-release ядра и выбирает фичу `ui`-типа; DevTools `ok:false`/
+  неизвестный ключ/нет обработчика/таймаут — exit 1 (JSON `error.code`),
+  `type` — подсказка handler/literal keys, `find` — AND фильтров;
+  `light check` разрешает метаданные `path`-плагина, `required`/
+  `:validator`/`@validate` учитывают валидацию, `<option label="...">`
+  поддерживается; `--timeout` — жёсткая верхняя граница `dev --detach`.
 - BUG-10: optional-зависимости компонентов теперь видны `light check`/`dev`/`light add`
   (используется `cargo metadata --all-features` + синтез из манифеста/реестра).
 - `light add` теперь гарантирует, что добавленная feature достижима из `[features].default`;
@@ -71,9 +84,10 @@
 
 ### Changed
 
-- Non-TTY без `--yes`: раньше компоненты устанавливались автоматически, теперь — exit 1
-  со списком и инструкцией `light add`.
-  **Миграция:** добавьте `--yes` в CI/агентские скрипты для сохранения прежнего поведения.
+- Пререлизный поток 0.25.0: `alpha` → `beta` → `rc` (`X.Y.Z-alpha.N`/
+  `-beta.N`/`-rc.N`) через `install.ps1 -Version …` и crates.io-публикацию
+  на каждой стадии (по решению мейнтейнеров); release assets — без
+  сырого `light`.
 - `light dev --stop` больше не возвращает ошибку при чужом процессе на 9229 (exit 0 / `NoInstance`);
   финализирует активную agent-сессию (`summary.md`).
 - `light dev --detach` при провале сборки/готовности теперь печатает `{"ok":false,…}` (exit 1)

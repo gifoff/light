@@ -166,6 +166,61 @@ Web UI 9228), без фолбэка; остановить — `light dev --stop`
 [Быстрый старт → Сборка и запуск](quickstart.md#сборка-и-запуск) (включая рецепт
 `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` и `winres`/`build.rs`).
 
+### Установка CLI (single-file)
+
+Основной путь — однофайловые установщики из GitHub Release (подпись
+проверяется fail-closed, unsigned fallback нет):
+
+- **Windows:** `install.ps1` (PowerShell 5.1 / pwsh 7). Предпосылки:
+  PowerShell и `ssh-keygen` (OpenSSH); если `ssh-keygen` не в `PATH`, скрипт
+  ищет `%SystemRoot%\System32\OpenSSH\ssh-keygen.exe`. Флаги: `-Version`
+  (`X.Y.Z`, `X.Y.Z-alpha.N`/`-beta.N`/`-rc.N` или `latest`), `-InstallDir`,
+  `-RepoUrl`, `-Target`, `-AllowedSigners`; env-аналоги `LIGHT_VERSION`,
+  `LIGHT_INSTALL_DIR`, `LIGHT_REPO_URL`, `LIGHT_TARGET`, `LIGHT_ALLOWED_SIGNERS`.
+  Повторный запуск идемпотентен (`Already up-to-date`).
+- **POSIX (Linux/macOS/Git Bash):** `install.sh` (`sh`). Предпосылки: `curl`
+  или `wget`, `sha256sum`/`shasum`, `python3`/`python`, `tar`/`unzip`,
+  `ssh-keygen`; env: `LIGHT_*` (как выше). `tar`/`unzip` нужны для извлечения
+  архива.
+
+Скрипты берутся из release тега, например
+`https://github.com/gifoff/light/releases/download/vX.Y.Z/install.ps1`
+(или `install.sh`). После установки проверьте `light --version`. Подпись
+проверяется командой `ssh-keygen -Y verify -f <allowed_signers> -I
+light-release -n light-release -s SHA256SUMS.sig < SHA256SUMS`; при
+невалидной подписи установка завершается с ошибкой — не доверяйте такой
+сборке. Пререлизные версии (`-alpha.N`/`-beta.N`/`-rc.N`) поддерживаются
+тем же способом; crates.io-публикация пререлизов — только по решению
+мейнтейнеров на каждой стадии.
+
+Фолбэк — crates.io: `cargo install light` (stable) или ручной `cargo add`
+зависимости. Применяется, когда single-file установка недоступна или
+нужна только библиотека без CLI.
+
+### Золотой путь для агента / нового пользователя
+
+```bash
+light init my-app --with form --with validation   # точные флаги: --minimal, --headless, --template, --with, --offline/--online, --update-agents; --yes для init НЕ существует
+light check --strict --format json                # шаблоны, фичи, lock
+light doctor --format json                       # окружение и lock
+light lock --check --json                       # точная сверка light.lock (см. ниже)
+light build --yes                              # release-сборка (non-TTY без --yes: список + light add, код 1)
+light dev --agent --detach --no-web            # JSON: ok, phase, build_status, app_ready, session_dir
+light devtools state                           # снимок: schema_version, windows, a11y, widgets, layout
+light devtools find --tag button --text "+1"  # фильтры AND (см. DevTools)
+light build --release                         # финальная release-сборка
+```
+
+`light info <имя> --pre`, `light search <запрос> --pre` и
+`light capabilities --json` — разведка перед `light add`. `light search`
+в онлайне сливает совпадений встроенного реестра с результатами crates.io;
+при сетевой ошибке встроенный реестр — фолбэк. `light add` для проекта с
+pre-release ядром автоматически разрешает pre-release версии (без `--pre`),
+явный `--version` имеет приоритет; фича проекта выводится из имени
+компонента (например, `light-fw-ui` → `ui`), `--features` — фичи самого
+крейта. `light lock` резолвит точные версии из `Cargo.lock` и игнорирует
+внутренние крейты фреймворка (они не компоненты).
+
 ## Установка и Cargo-фичи
 
 Light собран по принципу «платите только за то, что используете» (см. [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md)): каждая подсистема вынесена в Cargo-фичу, и её отсутствие вырезает соответствующий код из бинарника.
@@ -482,7 +537,10 @@ Light doctor
 Ищет компоненты на crates.io через API. Показываются только крейты с префиксом
 `light-fw-` и крейты, в описании которых упоминается `light`. По умолчанию
 выбираются только стабильные версии; флаг `--pre` включает pre-release (в
-`--json`-выводе добавляется поле `"pre": bool`). Колонка `FEATURES` показывает
+`--json`-выводе добавляется поле `"pre": bool`). В онлайне совпадений
+встроенного реестра сливаются с результатами crates.io (при сетевой ошибке
+встроенный реестр — фолбэк); встроенные pre-release записи показываются
+только с `--pre` или если ядро проекта pre-release. Колонка `FEATURES` показывает
 подсказки фич из встроенного реестра (у внешних крейтов она пустая); в
 `--json` то же доступно в аддитивном поле `results[].feature_hints`:
 
@@ -509,8 +567,8 @@ feature из `default` очищаются.
 | Флаг                | Значение                                                        |
 | ------------------- | ---------------------------------------------------------------- |
 | `--version <ver>`   | Зафиксировать конкретную версию (по умолчанию — из реестра).     |
-| `--pre`             | Разрешить автоматический выбор pre-release версии (по умолчанию только stable); явный `--version` имеет приоритет. |
-| `--feature <имя>`   | Какую фичу включить (по умолчанию — выведенную из имени).        |
+| `--pre`             | Разрешить автоматический выбор pre-release версии (по умолчанию только stable); явный `--version` имеет приоритет. Для проекта с pre-release ядром pre-release разрешаются автоматически. |
+| `--feature <имя>`   | Какую фичу включить (по умолчанию — выведенную из имени компонента, например `light-fw-ui` → `ui`).        |
 | `--features <список>` | Фичи самого добавляемого крейта (через запятую).               |
 | `--no-verify`       | Не запускать `cargo check` после изменения.                       |
 | `--dry-run`         | Показать план и не менять проект.                                 |
@@ -579,12 +637,17 @@ light add light-fw-ui --features widget-list
 ### `light lock [путь]`
 
 Создаёт или обновляет `light.lock` — точный список установленных компонентов с
-версиями, источником и версией ядра. Если файл актуален, ничего не меняется;
-иначе печатается список изменений.
+версиями, источником и версией ядра. Версии берутся точно из `Cargo.lock`;
+внутренние крейты фреймворка (`light-fw-css`, `light-fw-html`, …) не
+компоненты и в lock не попадают. Если файл актуален, ничего не меняется;
+иначе печатается список изменений. `--check` — проверка без записи;
+`--check --json` — JSON-вывод (`ok`, `version`, `components`).
 
 | Флаг            | Значение                                  |
 | --------------- | ----------------------------------------- |
 | `--dry-run`     | Показать разницу (`light.lock` ↔ проект) и не писать файл. |
+| `--check`       | Проверить `light.lock` без записи. |
+| `--json`        | JSON-вывод для `--check`. |
 
 ### `light vendor [путь]`
 
@@ -707,6 +770,9 @@ if let Some(path) = light_fw::file_dialog::pick_image_file() {
     // прочитать файл и вызвать ImageData::from_png_limited
 }
 ```
+
+Ограничение: нативный диалог блокирует UI-поток до выбора файла;
+интерактивно не тестировался.
 
 Если задана только одна сторона (`width` или `height`), вторая вычисляется с
 сохранением пропорций. Без размеров используется натуральный размер PNG.
@@ -1142,6 +1208,20 @@ elements = ["progress"]
 ### Ограничения
 
 - Фича `widget-progress` включена по умолчанию; чтобы отключить — `light-fw-ui = { version = "0.24", default-features = false, features = ["async-runtime"] }`.
+- `width` у `<progress>` игнорируется; `pointer-events` также игнорируется.
+
+## Тосты (`<toast-container>`)
+
+```rust
+use light_fw_ui::show_toast;
+
+fn notify(&self) {
+    show_toast("Сохранено", 3000); // текст, длительность в мс
+}
+```
+
+В шаблоне нужен `<toast-container>` (и `use light_fw_ui as _;`). Состояние
+видимых тостов — в снимке DevTools: `widgets.toasts`.
 
 ## Таблица и список
 
@@ -1174,6 +1254,12 @@ use light_fw_ui::widgets::data::{TableHandle, ListHandle, TextRow, TextItem};
 let users = TableHandle::new("users", rows);   // rows: Vec<TextRow>
 let feed = ListHandle::new("feed", items);     // items: Vec<TextItem>
 ```
+
+`TableHandle::set_rows` / `ListHandle::set_items` обновляют данные без
+пересоздания handle. `Rc<TableHandle>`/`Rc<ListHandle>` нельзя хранить как
+поле `#[proxy]`: `Property` требует `PartialEq`, а handle его не
+реализует — используйте `thread_local!` singletons и `source`-ключи.
+Данные — только текст (`Vec<String>` в `TextRow`/`TextItem`).
 
 ### Атрибуты `<table>`
 
@@ -1357,7 +1443,7 @@ fn on_agree_click(&self) {
 }
 ```
 
-**Выпадающий список** `<select>` привязан к строке и содержит только `<option>`. Если у пункта нет `value`, значением служит его подпись. Курсор по клику раскрывает список; выбор пункта (или `Escape`) закрывает его:
+**Выпадающий список** `<select>` привязан к строке и содержит только `<option>`. Подпись пункта задаётся текстом или атрибутом `label="..."` (текст — фолбэк); если у пункта нет `value`, значением служит подпись. Курсор по клику раскрывает список; выбор пункта (или `Escape`) закрывает его:
 
 ```html
 <select v-model="city">
@@ -1444,6 +1530,11 @@ fn collect_errors(&self) -> Result<(), Vec<(String, String)>> {
 Ключи узлов берутся из разметки: корень шаблона — `""`, его дети — `"0"`, `"1"`, глубже — `"0.0"`, `"0.1"` и так далее. `:validator` и `@validate` не поддерживаются внутри `v-for` (ключ узла там вычисляется во время выполнения).
 
 При неудачной проверке форма поглощает отправку: невалидные поля получают `aria-invalid` и текст сообщения, фокус переходит на первое такое поле, а его сообщение объявляется диктором. После исправления поля ошибка снимается. Если все проверки пройдены, вызывается обработчик `@click` кнопки отправки (в том числе при отправке клавишей `Enter`).
+
+`light check` учитывает использование валидации по атрибутам `required`,
+`:validator` и `@validate` (компонент `light-fw-behavior-validation` не
+отмечается «не используется» при их наличии) и разрешает метаданные
+плагина из `path`-зависимости по его `[package.metadata.light]`.
 
 Узлы с `disabled` (или `aria-disabled`) не получают события: клик по ним не вызывает `@click` и не всплывает к родителям, `Enter`/`Space` не активируют такой узел, `Tab` его пропускает, а курсор над ним — обычная стрелка. Если узел стал отключённым, находясь в фокусе, фокус переходит к следующему доступному элементу.
 
@@ -2414,6 +2505,15 @@ Hot-reload сохраняет артефакты сборки в `target/hot-bui
 
 С версии 0.16 все команды выше доступны как подкоманды `light devtools …` — это основной способ для разработчика и для ИИ-агентов управлять запущенным приложением (headless). Все подкоманды принимают `--port` (по умолчанию 9229) и `--json` (машина-читаемый вывод):
 
+**Контракт кодов возврата (0.25.0):** `ok:false`, неизвестный ключ,
+нет обработчика, таймаут или неизвестная команда — exit 1 с JSON-ошибкой
+(`error.code` в `snake_case`); успешные команды — exit 0. `find` — AND всех
+заданных фильтров (`--tag`, `--text`, `--role`, `--attr`, `--key`,
+`--within`). `type`/`click` по позиционному ключу `.0.1` не работают:
+используйте имя обработчика или литеральный `key="..."` (подсказка в
+ошибке). `dev --detach --timeout` — жёсткая верхняя граница ожидания
+готовности (не только warm-up build).
+
 ```bash
 # «увидеть» UI
 light devtools tree                     # JSON-дерево VDOM (ключи/теги/текст/дети)
@@ -2716,6 +2816,19 @@ QUIT
 
 Пример приложения: `examples/devtools-demo` (`cargo run --package example-devtools-demo`).
 
+### Известные ограничения и диагностика (0.25.0)
+
+- `select` через DevTools работает (`light devtools select`, 0.25.0).
+- `<table>`/`<list>`: только текст; `progress` игнорирует `width` и
+  `pointer-events`; file-dialog — нативный диалог блокирует UI-поток и
+  интерактивно не тестировался; верхнеуровневый текст `h=0` не
+  воспроизводится на unit-уровне; `light init` не имеет `--yes`.
+- Симптом → команда: `ssh-keygen not found` → OpenSSH / `%SystemRoot%\System32\OpenSSH`;
+  `lock_mismatch` → `light lock --check --json` → `light lock`; `ok:false`
+  DevTools → `light devtools state` / `find` (ключ обработчика или `key="..."`);
+  `unknown` тег → `light check --strict` + `[package.metadata.light.provides]`;
+  non-TTY без `--yes` → `light build --yes` / `light add <name>`.
+
 ### Runtime-цепочки `v-if`/`v-else-if`/`v-else` (0.25.0)
 
 В runtime-режиме (`dev-mode`/`runtime-templates`) поддерживаются цепочки
@@ -2812,6 +2925,12 @@ light pack inspect light-fw-ui-0.25.0.lightpack --pubkey ./keys/pack-signing-key
 (Authenticode) не применяется; `light-widget-datepicker` — placeholder реестра,
 не публикуется.
 
+**Локальный плагин (рецепт):** `light pack keygen --out-dir ./keys --json` →
+`light pack build <компонент> --source-dir <DIR> --version <VER>
+--light-compat ^0.25 --out <OUT> --signing-key ./keys/pack-signing-key.hex` →
+`light pack inspect <OUT> --pubkey ./keys/pack-signing-key.pub.hex --json`.
+Dev и release используют один `CustomElement::render` — паритет.
+
 ## Плагины и кастомные теги (Plugin API, 0.19.0)
 
 Начиная с версии **0.19.0** Light поддерживает **плагины** — сторонние крейты,
@@ -2877,6 +2996,16 @@ use light_fw::{prelude::*, component};
 #[component(tag = "datepicker")]
 pub struct Datepicker { /* … */ }
 ```
+
+**Авторство плагина (0.25.0):** импортируйте макросы из
+`light_fw::{component, proxy, template}` (не prelude); `#[default(...)]`
+для `String` требует `.to_owned()`; реестр — `linkme` 0.3. Плагин
+объявляет `[package.metadata.light]`/`provides`, но потребительский
+крейт также должен перечислить теги в своём
+`[package.metadata.light.provides].elements` — статический макрос
+проверяет теги по метаданным потребителя. `light check` разрешает
+метаданные `path`-плагина из его собственного манифеста (аддитивно).
+Локальный плагин пакуется через `light pack` (см. «Пакеты, store и lock»).
 
 > **Примечание.** Тег `<datepicker>` в `examples/plugin-demo` — это
 > **демонстрационный плагин**. Крейт `light-widget-datepicker` **не опубликован**
