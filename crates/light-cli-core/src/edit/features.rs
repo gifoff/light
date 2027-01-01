@@ -162,6 +162,53 @@ pub fn features_with_light_component_dep(text: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Removes candidate features that are already empty after an external
+/// `cargo remove` (which empties the feature array before our own edit), and
+/// strips their names from all remaining feature arrays, including `default`.
+/// `default` itself is never removed. Returns the touched feature names.
+pub fn prune_empty_features(doc: &mut DocumentMut, candidates: &[String]) -> Result<Vec<String>> {
+    let Some(features) = doc.get_mut("features").and_then(Item::as_table_mut) else {
+        return Ok(Vec::new());
+    };
+    let mut removed: BTreeSet<String> = BTreeSet::new();
+    for candidate in candidates {
+        if candidate == "default" {
+            continue;
+        }
+        let is_empty = features
+            .get(candidate)
+            .and_then(Item::as_array)
+            .map(|arr| arr.is_empty())
+            .unwrap_or(false);
+        if is_empty {
+            features.remove(candidate);
+            removed.insert(candidate.clone());
+        }
+    }
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<String> = features.iter().map(|(k, _)| k.to_string()).collect();
+    for key in keys {
+        let Some(arr) = features.get_mut(&key).and_then(Item::as_array_mut) else {
+            continue;
+        };
+        let mut i = 0;
+        while i < arr.len() {
+            if arr
+                .get(i)
+                .and_then(Value::as_str)
+                .is_some_and(|s| removed.contains(s))
+            {
+                arr.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    Ok(removed.into_iter().collect())
+}
+
 /// Удаляет зависимость `name` и её `dep:`-токены из всех фич.
 ///
 /// Возвращает имена затронутых фич. Фичи, опустевшие в результате удаления
