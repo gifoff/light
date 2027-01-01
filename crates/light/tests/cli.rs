@@ -4699,7 +4699,7 @@ fn info_known_offline_json() {
     let value: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout должен быть валидным JSON");
     assert_eq!(value["name"], "light-fw-element-form");
-    assert_eq!(value["version"], "0.25.0-beta.1");
+    assert_eq!(value["version"], "0.25.0-rc.1");
     assert_eq!(value["description"], "Form elements");
     assert_eq!(value["official"], true);
     assert_eq!(

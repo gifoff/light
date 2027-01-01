@@ -1271,12 +1271,13 @@ mod tests {
         std::fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw = \"0.25.0-alpha.1\"\n",
+             [dependencies]\nlight-fw = \"0.25.0-alpha.1\"\n\n\
+             [workspace]\n",
         )
         .expect("app manifest");
         let versions = vec![
             semver::Version::new(0, 24, 0),
-            semver::Version::parse("0.25.0-beta.1").unwrap(),
+            semver::Version::parse("0.25.0-rc.2").unwrap(),
         ];
         let catalog =
             Catalog::with_remote_pre(&dir, false, Box::new(PreAwareRemote { versions }), true);
@@ -1289,7 +1290,7 @@ mod tests {
         .expect("plan picks prerelease");
         assert_eq!(
             plan.component.version,
-            semver::Version::parse("0.25.0-beta.1").unwrap(),
+            semver::Version::parse("0.25.0-rc.2").unwrap(),
             "prerelease core must not fall back to stable 0.24.0"
         );
     }

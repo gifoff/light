@@ -3,7 +3,7 @@ members = ["app", "light", "light-core", "form"]
 resolver = "2"
 
 [workspace.package]
-version = "0.25.0-beta.1"
+version = "0.25.0-rc.1"
 
 [workspace.dependencies]
 light-fw-core = { path = "light-core" }
