@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-#[cfg(feature = "tui")]
-use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::remove::{RemoveOptions, apply_remove, plan_remove_with_dependents};
 
@@ -56,20 +54,14 @@ pub fn run(args: RemoveArgs) -> anyhow::Result<i32> {
             "От {} зависят другие компоненты. Всё равно удалить?",
             plan.name
         );
-        let confirmed = Confirm::new()
-            .with_prompt(prompt)
-            .default(false)
-            .interact()?;
+        let confirmed = crate::prompt::confirm(prompt, false, "--yes")?;
         if !confirmed {
             println!("Отменено.");
             return Ok(0);
         }
     } else if plan.dependents.is_empty() && !opts.yes {
         // (tui-only branch above; non-tui handled by the guard above)
-        let confirmed = Confirm::new()
-            .with_prompt(format!("Удалить {}?", plan.name))
-            .default(true)
-            .interact()?;
+        let confirmed = crate::prompt::confirm(format!("Удалить {}?", plan.name), true, "--yes")?;
         if !confirmed {
             println!("Отменено.");
             return Ok(0);
