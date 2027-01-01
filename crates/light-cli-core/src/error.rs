@@ -62,6 +62,10 @@ pub enum Error {
     #[error("`{0}` не является компонентом Light: имя должно начинаться с `light-fw-`")]
     NotComponent(String),
 
+    /// Для запроса не найдено ни одного совместимого компонента (`search --yes`).
+    #[error("для запроса `{0}` не найдено ни одного совместимого компонента")]
+    NoCompatibleComponent(String),
+
     /// Компонент несовместим с текущим ядром проекта или другими компонентами.
     #[error("компонент `{component}` несовместим: {reason}")]
     Incompatible {
@@ -114,6 +118,10 @@ pub enum Error {
     )]
     Offline(String),
 
+    /// Взаимно исключающие флаги (например, `--offline` и `--online`).
+    #[error("{0}")]
+    FlagConflict(String),
+
     /// Ошибка работы с `light.lock`.
     #[error("ошибка light.lock: {0}")]
     Lockfile(String),
@@ -129,6 +137,49 @@ pub enum Error {
     /// Ошибка создания проекта (`light init`).
     #[error("ошибка init: {0}")]
     Init(String),
+
+    /// Pack error (generic).
+    #[error("ошибка pack: {0}")]
+    Pack(String),
+    /// Invalid pack signature.
+    #[error("pack signature invalid: {0}")]
+    PackSignatureInvalid(String),
+    /// Pack checksum mismatch.
+    #[error("pack checksum mismatch: {0}")]
+    PackChecksumMismatch(String),
+    /// Pack incompatible with current core.
+    #[error("pack incompatible: {0}")]
+    PackIncompatible(String),
+    /// Unsupported pack format.
+    #[error("pack unsupported format: {0}")]
+    PackUnsupportedFormat(String),
+    /// Corrupt pack archive.
+    #[error("pack corrupt: {0}")]
+    PackCorrupt(String),
+    /// Invalid pack key.
+    #[error("pack key invalid: {0}")]
+    PackKeyInvalid(String),
+    /// Corrupt local store.
+    #[error("store corrupt: {0}")]
+    StoreCorrupt(String),
+    /// Store checksum mismatch.
+    #[error("store checksum mismatch: {0}")]
+    StoreChecksumMismatch(String),
+    /// Missing store object/signature/crate.
+    #[error("store missing: {0}")]
+    StoreMissing(String),
+    /// Store conflict.
+    #[error("store conflict: {0}")]
+    StoreConflict(String),
+    /// Invalid store name.
+    #[error("store invalid name: {0}")]
+    StoreInvalidName(String),
+    /// Store root unavailable.
+    #[error("store root unavailable: {0}")]
+    StoreRootUnavailable(String),
+    /// Store signature invalid.
+    #[error("store signature invalid: {0}")]
+    StoreSignatureInvalid(String),
 
     /// Версия крейта уже опубликована на crates.io.
     #[error(
@@ -147,5 +198,191 @@ pub enum Error {
     Http(#[from] reqwest::Error),
 }
 
+impl Error {
+    /// Стабильный машиночитаемый код ошибки (snake_case).
+    ///
+    /// Коды — контракты: не менять в будущем; новая ошибка = новый код.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Io(_) => "io",
+            Error::Toml(_) => "toml_parse",
+            Error::TomlSer(_) => "toml_serialize",
+            Error::Json(_) => "json",
+            Error::Semver(_) => "semver",
+            Error::Walkdir(_) => "walkdir",
+            Error::Ignore(_) => "ignore",
+            Error::TemplateParse(_) => "template_parse",
+            Error::Manifest(_) => "manifest",
+            Error::CommandFailed { .. } => "command_failed",
+            Error::CommandNotFound(_) => "command_not_found",
+            Error::ComponentNotFound(_) => "component_not_found",
+            Error::NotComponent(_) => "not_component",
+            Error::NoCompatibleComponent(_) => "no_compatible_component",
+            Error::Incompatible { .. } => "incompatible",
+            Error::NotInstalled(_) => "not_installed",
+            Error::Conflict { .. } => "conflict",
+            Error::InUse(_) => "in_use",
+            Error::Aborted => "aborted",
+            Error::Offline(_) => "offline",
+            Error::FlagConflict(_) => "flag_conflict",
+            Error::Lockfile(_) => "lockfile",
+            Error::Backup(_) => "backup",
+            Error::Publish(_) => "publish",
+            Error::Init(_) => "init",
+            Error::Pack(_) => "pack",
+            Error::PackSignatureInvalid(_) => "pack_signature_invalid",
+            Error::PackChecksumMismatch(_) => "pack_checksum_mismatch",
+            Error::PackIncompatible(_) => "pack_incompatible",
+            Error::PackUnsupportedFormat(_) => "pack_unsupported_format",
+            Error::PackCorrupt(_) => "pack_corrupt",
+            Error::PackKeyInvalid(_) => "pack_key_invalid",
+            Error::StoreCorrupt(_) => "store_corrupt",
+            Error::StoreChecksumMismatch(_) => "store_checksum_mismatch",
+            Error::StoreMissing(_) => "store_missing",
+            Error::StoreConflict(_) => "store_conflict",
+            Error::StoreInvalidName(_) => "store_invalid_name",
+            Error::StoreRootUnavailable(_) => "store_root_unavailable",
+            Error::StoreSignatureInvalid(_) => "store_signature_invalid",
+            Error::AlreadyPublished { .. } => "already_published",
+            #[cfg(feature = "network")]
+            Error::Http(_) => "http",
+        }
+    }
+
+    /// Код возврата процесса для этой ошибки (сейчас всегда EXIT_ERROR = 1).
+    pub fn exit_code(&self) -> i32 {
+        crate::output::EXIT_ERROR
+    }
+}
+
 /// Результат CLI-операции с [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ТЗ 0.25.0 S2.1: коды ошибок — стабильные snake_case строки, ненулевые,
+    /// уникальные; `exit_code()` всегда 1.
+    #[test]
+    fn error_codes_are_stable_snake_case() {
+        // Каждый вариант — «представитель», который мы сами конструируем.
+        let cases: Vec<(Error, &str)> = vec![
+            (Error::Io(std::io::Error::other("io")), "io"),
+            (
+                Error::Toml(toml_edit::TomlError::from(
+                    toml_edit::ser::Error::UnsupportedNone,
+                )),
+                "toml_parse",
+            ),
+            (
+                Error::TomlSer(toml_edit::ser::Error::UnsupportedNone),
+                "toml_serialize",
+            ),
+            (
+                Error::Json(
+                    serde_json::from_str::<serde_json::Value>("not a json value").unwrap_err(),
+                ),
+                "json",
+            ),
+            (
+                Error::Semver(semver::Version::parse("not-a-version").unwrap_err()),
+                "semver",
+            ),
+            (
+                Error::Walkdir(
+                    walkdir::WalkDir::new("target/nonexistent_wxdir_dir_12345")
+                        .into_iter()
+                        .next()
+                        .expect("walkdir: первый элемент итератора")
+                        .expect_err("ожидалась ошибка walkdir"),
+                ),
+                "walkdir",
+            ),
+            (
+                Error::Ignore(ignore::Error::Io(std::io::Error::other("ignore"))),
+                "ignore",
+            ),
+            (Error::TemplateParse("tpl".to_owned()), "template_parse"),
+            (Error::Manifest("manifest".to_owned()), "manifest"),
+            (
+                Error::CommandFailed {
+                    program: "prog".to_owned(),
+                    code: 1,
+                    stderr: "stderr".to_owned(),
+                },
+                "command_failed",
+            ),
+            (
+                Error::CommandNotFound("cmd".to_owned()),
+                "command_not_found",
+            ),
+            (
+                Error::ComponentNotFound("light-fw-x".to_owned()),
+                "component_not_found",
+            ),
+            (
+                Error::NotComponent("not-light-fw".to_owned()),
+                "not_component",
+            ),
+            (
+                Error::Incompatible {
+                    component: "light-fw-x".to_owned(),
+                    reason: "reason".to_owned(),
+                },
+                "incompatible",
+            ),
+            (
+                Error::NotInstalled("light-fw-x".to_owned()),
+                "not_installed",
+            ),
+            (
+                Error::Conflict {
+                    tag: "tag".to_owned(),
+                    existing_crate: "existing".to_owned(),
+                    new_crate: "new".to_owned(),
+                },
+                "conflict",
+            ),
+            (Error::InUse("light-fw-x".to_owned()), "in_use"),
+            (Error::Aborted, "aborted"),
+            (Error::Offline("light-fw-x".to_owned()), "offline"),
+            (Error::Lockfile("lock".to_owned()), "lockfile"),
+            (Error::Backup("backup".to_owned()), "backup"),
+            (Error::Publish("publish".to_owned()), "publish"),
+            (Error::Init("init".to_owned()), "init"),
+            (
+                Error::AlreadyPublished {
+                    name: "crate".to_owned(),
+                    version: "0.1.0".to_owned(),
+                },
+                "already_published",
+            ),
+        ];
+
+        let mut codes = Vec::new();
+        for (err, expected) in &cases {
+            let code = err.code();
+            assert_eq!(code, *expected, "неверный код для ошибки: {err:?}");
+            // snake_case: только [a-z0-9_], непустой.
+            assert!(!code.is_empty(), "код не может быть пустым");
+            assert!(
+                code.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "код не в snake_case: {code}"
+            );
+            assert_eq!(err.exit_code(), 1, "exit_code() должен быть 1: {err:?}");
+            codes.push(code);
+        }
+
+        // Уникальность кодов.
+        let mut unique = codes.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            codes.len(),
+            unique.len(),
+            "коды должны быть уникальными: {codes:?}"
+        );
+    }
+}

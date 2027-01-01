@@ -1,9 +1,11 @@
 //! ТЗ 0.16.0: клиент DevTools по TCP для `light devtools <cmd>`.
 //!
-//! Подключается к `127.0.0.1:<port>` (по умолчанию 9229), отправляет одну
+//! Подключается к `127.0.0.1:<port>` (по умолчанию 9229), выполняет handshake
+//! DevTools v1 (`HELLO\n` → `LIGHT-DEVTOOLS <version>\n`), отправляет одну
 //! команду в текстовом виде (line-delimited, `\n`) и читает ответ до
 //! следующего `\n`. Если порт не принимает соединения — ошибка «Приложение не
-//! запущено».
+//! запущено»; если порт отвечает не как Light (чужой листенер) —
+//! [`DevtoolsError::ForeignPeer`] (BUG-12, ТЗ 0.25.0 S2.1).
 
 use std::io::Write;
 use std::net::TcpStream;
@@ -11,6 +13,95 @@ use std::time::Duration;
 
 /// Порт DevTools по умолчанию (совпадает с `DEVTOOLS_PORT` в [`crate::dev`]).
 pub const DEFAULT_PORT: u16 = 9229;
+
+/// Версия протокола DevTools, поддерживаемая CLI (совпадает с сервером).
+///
+/// Дублирует `light-gui::devtools::server::PROTOCOL_VERSION` — крейты не могут
+/// импортировать друг друга; расхождение ловит drift-guard-тест
+/// (`protocol_commands_drift_guard`).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Префикс ответа сервера на `HELLO`: `LIGHT-DEVTOOLS <версия>`.
+pub const HELLO_PREFIX: &str = "LIGHT-DEVTOOLS";
+
+/// Код ошибки для ответа `shot`, который не является скриншотом (пир прошёл
+/// handshake, т.е. это ответ Light, но не base64-PNG).
+pub const BAD_RESPONSE_CODE: &str = "devtools_bad_response";
+
+/// Error code when `devtools find` matches no element (`null`/`not found`).
+pub const NOT_FOUND_CODE: &str = "devtools_not_found";
+
+/// Список команд протокола DevTools (отсортирован, уникален) — для
+/// `capabilities`. Все команды провода, реально обрабатываемые сервером.
+pub const PROTOCOL_COMMANDS: &[&str] = &[
+    "CLICK",
+    "DBLCLICK",
+    "FIND",
+    "FOCUS",
+    "HELLO",
+    "KEY",
+    "LAYOUT",
+    "MOUSEDOWN",
+    "MOUSEMOVE",
+    "MOUSEUP",
+    "MOVE",
+    "MOVE_LEAVE",
+    "PING",
+    "QUIT",
+    "RELOAD_TEMPLATE",
+    "SAVE_ALL",
+    "SAVE_STATE",
+    "SELECT",
+    "SET_STATE",
+    "SHOT",
+    "SHUTDOWN",
+    "SNAPSHOT",
+    "TREE",
+    "TYPE",
+    "WHEEL",
+    "WINDOWS",
+];
+
+/// Идентификатор окна-цели DevTools (Value Object, ТЗ 0.25.0 S2.3).
+///
+/// Сериализуется в протокол префиксом `@<id> ` перед оконными командами
+/// (`@2 TREE`, `@2 SELECT city msk`, …). В CLI задаётся флагом `--window`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowTarget(u32);
+
+impl WindowTarget {
+    /// Создаёт цель по идентификатору окна (токену из `WINDOWS`).
+    pub fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    /// Идентификатор окна (число).
+    pub fn id(self) -> u32 {
+        self.0
+    }
+
+    /// Разбирает строку с числовым id окна.
+    pub fn parse(raw: &str) -> std::result::Result<Self, DevtoolsError> {
+        raw.trim()
+            .parse::<u32>()
+            .map(Self)
+            .map_err(|_| DevtoolsError::BadArgs(format!("invalid window id: {raw}")))
+    }
+}
+
+impl std::fmt::Display for WindowTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::str::FromStr for WindowTarget {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        s.trim().parse::<u32>().map(Self)
+    }
+}
 
 /// Ошибка клиента DevTools.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +115,65 @@ pub enum DevtoolsError {
     /// Неверные аргументы команды (например, пустой key).
     #[error("{0}")]
     BadArgs(String),
+    /// Порт отвечает, но handshake DevTools не пройден (чужой/не-Light листенер).
+    #[error(
+        "порт DevTools {port} занят не процессом Light (handshake не пройден); \
+         освободите порт или остановите чужой процесс"
+    )]
+    ForeignPeer {
+        /// Порт, на котором найден чужой листенер.
+        port: u16,
+    },
+    /// Пир — Light, но его версия протокола не совпадает с поддерживаемой CLI.
+    #[error(
+        "несовместимая версия протокола DevTools на порту {port}: \
+         приложение сообщает {peer}, CLI поддерживает {supported}; \
+         обновите приложение или light"
+    )]
+    UnsupportedProtocol {
+        /// Порт, на котором найден несовместимый пир.
+        port: u16,
+        /// Версия протокола, сообщённая пиром.
+        peer: u32,
+        /// Версия протокола, которую поддерживает CLI.
+        supported: u32,
+    },
+    /// Условие `devtools wait` не выполнено за отведённый таймаут.
+    #[error("условие не выполнено за {timeout_ms} мс")]
+    WaitTimeout {
+        /// Таймаут ожидания в миллисекундах.
+        timeout_ms: u64,
+    },
+    /// Окно-цель не найдено на сервере (`unknown window`).
+    #[error("unknown window{}", unknown_window_suffix(*.id))]
+    UnknownWindow {
+        /// Идентификатор окна, если он известен CLI.
+        id: Option<u32>,
+    },
+    /// Ответ сервера не соответствует ожидаемому (например, `error: ...`).
+    #[error("{0}")]
+    BadResponse(String),
+}
+
+/// Суффикс сообщения `unknown window [<id>]`.
+fn unknown_window_suffix(id: Option<u32>) -> String {
+    id.map(|id| format!(" {id}")).unwrap_or_default()
+}
+
+impl DevtoolsError {
+    /// Стабильный машиночитаемый код ошибки (snake_case).
+    pub fn code(&self) -> &'static str {
+        match self {
+            DevtoolsError::NotRunning => "devtools_not_running",
+            DevtoolsError::Io(_) => "devtools_io",
+            DevtoolsError::BadArgs(_) => "devtools_bad_args",
+            DevtoolsError::ForeignPeer { .. } => "devtools_foreign_peer",
+            DevtoolsError::UnsupportedProtocol { .. } => "devtools_protocol_unsupported",
+            DevtoolsError::WaitTimeout { .. } => "devtools_wait_timeout",
+            DevtoolsError::UnknownWindow { .. } => "devtools_unknown_window",
+            DevtoolsError::BadResponse(_) => BAD_RESPONSE_CODE,
+        }
+    }
 }
 
 /// Результат операции клиента.
@@ -41,12 +191,15 @@ pub struct DevtoolsRequest {
     pub save_path: Option<std::path::PathBuf>,
     /// Разрешён ли вывод JSON (`--json`).
     pub json: bool,
+    /// Окно-цель (`--window`): добавляет префикс `@<id> ` к команде.
+    pub window: Option<WindowTarget>,
 }
 
 impl DevtoolsRequest {
     /// Строит текст команды для отправки на сервер. Имя команды передаётся в
     /// верхнем регистре (протокол DevTools: TREE, LAYOUT, FIND, CLICK, …),
-    /// а тело запроса — как есть (JSON может содержать пробелы).
+    /// а тело запроса — как есть (JSON может содержать пробелы). При заданной
+    /// цели (`window`) перед командой добавляется префикс `@<id> `.
     pub fn to_wire(&self) -> String {
         let name = self.cmd.to_ascii_uppercase();
         // Специальный случай: CLI-подкоманда `state` → серверная SNAPSHOT.
@@ -56,18 +209,27 @@ impl DevtoolsRequest {
             "MOUSE-DOWN" => "MOUSEDOWN".to_owned(),
             "MOUSE-UP" => "MOUSEUP".to_owned(),
             "MOUSE-MOVE" => "MOUSEMOVE".to_owned(),
+            // CLI `set-state` → серверная `SET_STATE` (тот же формат тела).
+            "SET-STATE" => "SET_STATE".to_owned(),
             _ => name,
         };
-        match &self.body {
+        let command = match &self.body {
             Some(b) => format!("{name} {b}"),
             None => name,
+        };
+        match self.window {
+            Some(target) => format!("@{target} {command}"),
+            None => command,
         }
     }
 }
 
 /// Отправляет запрос и возвращает сырую строку ответа (без завершающего `\n`).
 ///
-/// При невозможности подключиться возвращает [`DevtoolsError::NotRunning`].
+/// Перед отправкой команды выполняется handshake DevTools v1 ([`probe_peer`]):
+/// если пир не прошёл handshake, команда **не отправляется** и возвращается
+/// ошибка (`ForeignPeer`/`UnsupportedProtocol`). При невозможности
+/// подключиться — [`DevtoolsError::NotRunning`].
 pub fn send_request(
     port: u16,
     req: &DevtoolsRequest,
@@ -76,33 +238,134 @@ pub fn send_request(
     let socket: std::net::SocketAddr = addr.parse().map_err(|_| DevtoolsError::NotRunning)?;
     let stream = TcpStream::connect_timeout(&socket, Duration::from_secs(3))
         .map_err(|_| DevtoolsError::NotRunning)?;
+    let (mut stream, _) = negotiate(stream, port)?;
+    // То же соединение: после handshake — отправка команды и чтение ответа
+    // (read timeout 5 с, как раньше).
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    let mut buf_reader = std::io::BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
     let wire = req.to_wire();
-    writer.write_all(wire.as_bytes())?;
-    writer.write_all(b"\n")?;
-    writer.flush()?;
-    // Ответ — UTF-8; собираем байты и декодируем один раз в конце, иначе
-    // `byte as char` даёт Latin-1 mojibake (каждый байт → code point U+00xx,
-    // многобайтовые символы искажаются).
-    let mut line: Vec<u8> = Vec::new();
-    // Ответ может быть длинным (base64 PNG) — читаем до `\n` без ограничения
-    // в 8 КБ ( BufRead::read_line умеет большие строки, но используем read_until
-    // вручную, чтобы не зависеть от лимита read_line).
+    stream.write_all(wire.as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.flush()?;
+    // Ответ — UTF-8: `read_line` собирает байты и декодирует один раз в конце
+    // (не `byte as char`, иначе Latin-1 mojibake).
+    Ok(read_line(&mut stream)?)
+}
+
+/// Handshake-строка, которую клиент шлёт серверу.
+pub fn hello_line() -> String {
+    "HELLO\n".to_owned()
+}
+
+/// Ожидаемый ответ сервера на `HELLO` для текущей версии протокола.
+pub fn expected_hello_response() -> String {
+    format!("{HELLO_PREFIX} {PROTOCOL_VERSION}")
+}
+
+/// Разбирает ответ на `HELLO`: ровно `LIGHT-DEVTOOLS <u32>` (префикс
+/// [`HELLO_PREFIX`] + один пробел + только цифры, без хвоста). Иначе `None`.
+pub fn parse_hello(line: &str) -> Option<u32> {
+    let line = line.trim();
+    let rest = line.strip_prefix(HELLO_PREFIX)?;
+    let rest = rest.strip_prefix(' ')?;
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok()
+}
+
+/// Подключается к порту и выполняет handshake DevTools ([`negotiate`]);
+/// возвращает согласованную версию протокола пира: [`PROTOCOL_VERSION`] для
+/// v1-пиров и `0` для legacy-пиров 0.24.x (`unknown command` + `PING` →
+/// `PONG`).
+pub fn probe_peer(port: u16) -> std::result::Result<u32, DevtoolsError> {
+    let addr = format!("127.0.0.1:{port}");
+    let socket: std::net::SocketAddr = addr.parse().map_err(|_| DevtoolsError::NotRunning)?;
+    let stream = TcpStream::connect_timeout(&socket, Duration::from_secs(3))
+        .map_err(|_| DevtoolsError::NotRunning)?;
+    let (_stream, version) = negotiate(stream, port)?;
+    Ok(version)
+}
+
+/// Handshake DevTools v1: шлёт `HELLO\n` и ожидает `LIGHT-DEVTOOLS <version>`.
+///
+/// Возвращает тот же `TcpStream` (готов к отправке команды) и согласованную
+/// версию: [`PROTOCOL_VERSION`] — пир v1, `0` — legacy-пир 0.24.x (ответил
+/// `unknown command` на `HELLO` и подтверждён `PING` → `PONG`).
+///
+/// Любой другой ответ — [`DevtoolsError::ForeignPeer`]: сырой ответ чужого
+/// листенера **не** печатается и **не** попадает в текст ошибки.
+fn negotiate(
+    mut stream: TcpStream,
+    port: u16,
+) -> std::result::Result<(TcpStream, u32), DevtoolsError> {
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    if stream.write_all(b"HELLO\n").is_err() {
+        return Err(DevtoolsError::Io(std::io::Error::other(
+            "failed to send HELLO",
+        )));
+    }
+    if stream.flush().is_err() {
+        return Err(DevtoolsError::Io(std::io::Error::other(
+            "failed to flush HELLO",
+        )));
+    }
+    // Ошибка чтения (таймаут, разрыв, пустой ответ) — пир не Light.
+    let line = read_line(&mut stream).map_err(|_| DevtoolsError::ForeignPeer { port })?;
+    let line = line.trim();
+    if let Some(version) = parse_hello(line) {
+        if version == PROTOCOL_VERSION {
+            return Ok((stream, version));
+        }
+        return Err(DevtoolsError::UnsupportedProtocol {
+            port,
+            peer: version,
+            supported: PROTOCOL_VERSION,
+        });
+    }
+    if line == "unknown command" {
+        // Legacy-пир 0.24.x (не знает `HELLO`): подтверждаем `PING` → `PONG`.
+        stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
+        if stream.write_all(b"PING\n").is_err() {
+            return Err(DevtoolsError::Io(std::io::Error::other(
+                "failed to send PING",
+            )));
+        }
+        if stream.flush().is_err() {
+            return Err(DevtoolsError::Io(std::io::Error::other(
+                "failed to flush PING",
+            )));
+        }
+        let pong = read_line(&mut stream).map_err(|_| DevtoolsError::ForeignPeer { port })?;
+        if pong.trim() == "PONG" {
+            return Ok((stream, 0));
+        }
+        return Err(DevtoolsError::ForeignPeer { port });
+    }
+    // Чужой листенер (не Light) — ответ не эcho'им и в ошибку не вставляем.
+    Err(DevtoolsError::ForeignPeer { port })
+}
+
+/// Читает одну строку из потока (до `\n`; `\r` отбрасывается, как в
+/// клиенте). Возвращает пустую строку при EOF; IO-ошибка (в т.ч. таймаут) —
+/// `Err`.
+fn read_line(stream: &mut TcpStream) -> std::io::Result<String> {
     use std::io::Read;
+    let mut line: Vec<u8> = Vec::new();
     let mut byte = [0u8; 1];
     loop {
-        if buf_reader.read(&mut byte[..1])? == 0 {
-            break;
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                if byte[0] == b'\r' {
+                    continue;
+                }
+                line.push(byte[0]);
+            }
+            Err(e) => return Err(e),
         }
-        if byte[0] == b'\n' {
-            break;
-        }
-        if byte[0] == b'\r' {
-            continue;
-        }
-        line.push(byte[0]);
     }
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
@@ -231,7 +494,58 @@ mod tests {
             body: body.map(|s| s.to_owned()),
             save_path: None,
             json: false,
+            window: None,
         }
+    }
+
+    /// ТЗ 0.25.0 S2.3: `--window` → префикс `@<id> ` перед любой командой;
+    /// без цели команда не меняется. `WindowTarget` — Value Object с
+    /// `Display`/`FromStr`/`parse`.
+    #[test]
+    fn to_wire_window_target_prefix() {
+        let mut click = req("click", Some(".0.1"));
+        click.window = Some(WindowTarget::new(2));
+        assert_eq!(click.to_wire(), "@2 CLICK .0.1");
+        let mut tree = req("tree", None);
+        tree.window = Some(WindowTarget::new(7));
+        assert_eq!(tree.to_wire(), "@7 TREE");
+        let mut select = req("select", Some("city msk"));
+        select.window = Some(WindowTarget::new(10));
+        assert_eq!(select.to_wire(), "@10 SELECT city msk");
+        assert_eq!(req("tree", None).to_wire(), "TREE");
+        assert_eq!(WindowTarget::new(5).to_string(), "5");
+        assert_eq!("12".parse::<WindowTarget>().expect("parse").id(), 12);
+        assert_eq!(WindowTarget::parse(" 3 ").expect("parse").id(), 3);
+        assert!(WindowTarget::parse("abc").is_err());
+    }
+
+    /// ТЗ 0.25.0 S2.3: паритет CLI ↔ протокол для новых команд.
+    #[test]
+    fn to_wire_new_protocol_commands() {
+        assert_eq!(
+            req("set-state", Some("count 3")).to_wire(),
+            "SET_STATE count 3"
+        );
+        assert_eq!(
+            req("set_state", Some(r#"count {"a":1}"#)).to_wire(),
+            r#"SET_STATE count {"a":1}"#
+        );
+        assert_eq!(req("select", Some("city msk")).to_wire(), "SELECT city msk");
+        assert_eq!(req("windows", None).to_wire(), "WINDOWS");
+        assert_eq!(req("focus", Some("2")).to_wire(), "FOCUS 2");
+    }
+
+    /// ТЗ 0.25.0 S2.3: коды новых ошибок.
+    #[test]
+    fn wait_and_window_error_codes() {
+        let timeout = DevtoolsError::WaitTimeout { timeout_ms: 300 };
+        assert_eq!(timeout.code(), "devtools_wait_timeout");
+        assert!(timeout.to_string().contains("300"));
+        let unknown = DevtoolsError::UnknownWindow { id: Some(4) };
+        assert_eq!(unknown.code(), "devtools_unknown_window");
+        assert!(unknown.to_string().contains("unknown window 4"));
+        let bad = DevtoolsError::BadResponse("error: not a select".to_owned());
+        assert_eq!(bad.code(), "devtools_bad_response");
     }
 
     /// Простая команда без тела → верхний регистр имени.
@@ -355,7 +669,8 @@ mod tests {
     /// D6 (PHASE5-03-FIX2): `send_request` декодирует ответ как UTF-8, а не
     /// Latin-1. Баг с 0.16.0: `byte[0] as char` превращал каждый байт в code
     /// point U+00xx, искажая все многобайтовые символы (кириллица → mojibake).
-    /// Loopback-сервер на порту 0 отвечает кириллицей с `\r\n`.
+    /// Loopback-сервер на порту 0: на `HELLO` — `LIGHT-DEVTOOLS 1`, на
+    /// `TREE` — кириллица с `\r\n`.
     #[test]
     fn send_request_decodes_utf8_response() {
         use std::io::{BufRead, BufReader, Write};
@@ -369,12 +684,294 @@ mod tests {
             let mut req_line = String::new();
             BufReader::new(&mut sock)
                 .read_line(&mut req_line)
-                .expect("read request");
+                .expect("read HELLO");
+            assert_eq!(req_line.trim(), "HELLO");
+            sock.write_all("LIGHT-DEVTOOLS 1\n".as_bytes())
+                .expect("write hello response");
+            sock.flush().expect("flush");
+            req_line.clear();
+            BufReader::new(&mut sock)
+                .read_line(&mut req_line)
+                .expect("read TREE");
+            assert_eq!(req_line.trim(), "TREE");
             sock.write_all(payload.as_bytes()).expect("write response");
+            sock.flush().expect("flush");
         });
 
         let got = send_request(port, &req("tree", None)).expect("response");
         handle.join().expect("join");
         assert_eq!(got, "ok: Введите текст — Привет");
+    }
+
+    /// ТЗ 0.25.0 S2.1: строгий разбор `parse_hello`.
+    #[test]
+    fn parse_hello_valid() {
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS 1"), Some(1));
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS 999"), Some(999));
+        // Trim допустим: ответ может приходить с пробелами.
+        assert_eq!(parse_hello("  LIGHT-DEVTOOLS 1  "), Some(1));
+    }
+
+    #[test]
+    fn parse_hello_invalid() {
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS 1 extra"), None);
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS"), None);
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS x"), None);
+        assert_eq!(parse_hello("PONG"), None);
+        assert_eq!(parse_hello("HTTP/1.1 400"), None);
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS -1"), None);
+        assert_eq!(parse_hello("LIGHT-DEVTOOLS 1.0"), None);
+        assert_eq!(parse_hello(""), None);
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): чужой листенер (сырой текст на `HELLO`)
+    /// отклоняется; текст ошибки **не содержит** сырой ответ пира, и команда
+    /// не отправляется.
+    #[test]
+    fn send_request_foreign_peer_is_rejected_without_echo() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
+            assert_eq!(line.trim(), "HELLO");
+            stream
+                .write_all(b"SECRET-FOREIGN-PAYLOAD\n")
+                .expect("write response");
+            stream.flush().expect("flush");
+            // Если клиент всё же отправил команду — увидим строку; иначе EOF
+            // (клиент закрыл соединение после неудачного handshake).
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut second = String::new();
+            let _ = BufReader::new(&mut stream).read_line(&mut second);
+        });
+
+        let err = send_request(port, &req("tree", None)).expect_err("ошибка");
+        assert!(
+            matches!(err, DevtoolsError::ForeignPeer { port: p } if p == port),
+            "ожидался ForeignPeer, получили: {err:?}"
+        );
+        assert!(
+            !err.to_string().contains("SECRET-FOREIGN-PAYLOAD"),
+            "чужой ответ не должен попадать в сообщение: {err}"
+        );
+        handle.join().expect("join");
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): слушатель, отвечающий `PONG` на любую строку
+    /// (старая дыра), теперь — `ForeignPeer`, без эха.
+    #[test]
+    fn send_request_pong_only_foreign_is_rejected() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
+            stream.write_all(b"PONG\n").expect("write response");
+            stream.flush().expect("flush");
+        });
+
+        let err = send_request(port, &req("tree", None)).expect_err("ошибка");
+        assert!(
+            matches!(err, DevtoolsError::ForeignPeer { port: p } if p == port),
+            "ожидался ForeignPeer, получили: {err:?}"
+        );
+        handle.join().expect("join");
+    }
+
+    /// ТЗ 0.25.0 S2.1: пир Light с другой версией протокола —
+    /// `UnsupportedProtocol` (в сообщении только числа `peer`/`supported`).
+    #[test]
+    fn send_request_protocol_mismatch() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
+            stream.write_all(b"LIGHT-DEVTOOLS 999\n").expect("write");
+            stream.flush().expect("flush");
+        });
+
+        let err = send_request(port, &req("tree", None)).expect_err("ошибка");
+        assert!(
+            matches!(err, DevtoolsError::UnsupportedProtocol { port: p, peer, supported } if p == port && peer == 999 && supported == 1),
+            "ожидался UnsupportedProtocol{{peer:999, supported:1}}, получили: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("999") && err.to_string().contains("1"),
+            "сообщение должно содержать peer и supported: {err}"
+        );
+        handle.join().expect("join");
+    }
+
+    /// ТЗ 0.25.0 S2.1: legacy-пир 0.24.x (`unknown command` на `HELLO`,
+    /// `PONG` на `PING`) проходит handshake с версией 0; команда уходит после
+    /// двух шагов handshake.
+    #[test]
+    fn send_request_legacy_peer_via_unknown_command_and_pong() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read HELLO");
+            assert_eq!(line.trim(), "HELLO");
+            stream.write_all(b"unknown command\n").expect("write");
+            stream.flush().expect("flush");
+            line.clear();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read PING");
+            assert_eq!(line.trim(), "PING");
+            stream.write_all(b"PONG\n").expect("write");
+            stream.flush().expect("flush");
+            line.clear();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .expect("read TREE");
+            assert_eq!(line.trim(), "TREE");
+            stream.write_all(b"{\"ok\":true}\n").expect("write");
+            stream.flush().expect("flush");
+        });
+
+        let got = send_request(port, &req("tree", None)).expect("response");
+        handle.join().expect("join");
+        assert_eq!(got, "{\"ok\":true}");
+    }
+
+    /// ТЗ 0.25.0 S2.1: никто не слушает → `NotRunning` (существующий текст).
+    #[test]
+    fn send_request_not_running() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let err = send_request(port, &req("tree", None)).expect_err("ошибка");
+        assert!(
+            matches!(err, DevtoolsError::NotRunning),
+            "получили: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "Приложение не запущено. Запустите light dev"
+        );
+    }
+
+    /// Drift-guard (как `assets_templates_match_repo_docs`):
+    /// `PROTOCOL_COMMANDS` совпадает с командами, реально обрабатываемыми
+    /// сервером в `light-gui/src/devtools/server.rs`; константа версии
+    /// совпадает; список отсортирован, уникален и содержит `HELLO`.
+    ///
+    /// В упакованном крейте путь к `light-gui` отсутствует — тест тихо
+    /// пропускается.
+    #[test]
+    fn protocol_commands_drift_guard() {
+        use std::path::Path;
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let server_path = manifest_dir.join("../light-gui/src/devtools/server.rs");
+        // В workspace-репозитории (рядом `light-gui` или корневой `Cargo.toml`)
+        // guard обязан выполниться: тихий skip дал бы «ложно-зелёный» результат.
+        let in_workspace = manifest_dir.join("../light-gui/Cargo.toml").is_file()
+            || manifest_dir.join("../../Cargo.toml").is_file();
+        let text = match std::fs::read_to_string(&server_path) {
+            Ok(text) => text,
+            Err(e) if in_workspace => panic!(
+                "server.rs не найден по пути {} ({}) — drift guard не может прогнаться в \
+                 workspace-репозитории",
+                server_path.display(),
+                e
+            ),
+            Err(_) => return, // упакованный крейт — light-gui рядом нет
+        };
+        // 1) Версия протокола на сервере совпадает с клиентской.
+        let expected_version = format!("PROTOCOL_VERSION: u32 = {}", PROTOCOL_VERSION);
+        assert!(
+            text.contains(&expected_version),
+            "server.rs PROTOCOL_VERSION differs from client: {expected_version}"
+        );
+        // 2) Имена команд из ветвей `match name` в `dispatch_command`: извлекаем
+        //    только тело функции (до первой строки `}` в колонке 0), чтобы не
+        //    ловить ветви `parse_button` (`"" | "left" | "right" | "middle"`).
+        //    Строки-ветви начинаются с `"NAME"` и содержат `=>`; `"A" | "B" =>`
+        //    даёт оба имени.
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines
+            .iter()
+            .position(|l| l.contains("fn dispatch_command"))
+            .expect("dispatch_command не найден в server.rs");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|l| l.starts_with("}"))
+            .map(|i| start + 1 + i)
+            .expect("конец dispatch_command не найден в server.rs");
+        let mut server_commands: Vec<String> = Vec::new();
+        for line in &lines[start..end] {
+            let trimmed = line.trim();
+            if trimmed.starts_with('"') && trimmed.contains("=>") {
+                let before = &trimmed[..trimmed.find("=>").unwrap()];
+                for (i, part) in before.split('"').enumerate() {
+                    if i % 2 == 1 {
+                        server_commands.push(part.to_owned());
+                    }
+                }
+            }
+        }
+        // 3) `QUIT` обрабатывается в `handle_client`, не в match.
+        if text.contains("== \"QUIT\"") {
+            server_commands.push("QUIT".to_owned());
+        }
+        // 4) Клиентский список: отсортирован, уникален, содержит HELLO.
+        assert!(
+            PROTOCOL_COMMANDS.iter().all(|c| !c.is_empty()),
+            "PROTOCOL_COMMANDS: пустые имена"
+        );
+        let mut client_sorted = PROTOCOL_COMMANDS.to_vec();
+        client_sorted.sort();
+        client_sorted.dedup();
+        assert_eq!(
+            client_sorted.len(),
+            PROTOCOL_COMMANDS.len(),
+            "PROTOCOL_COMMANDS должен быть уникален"
+        );
+        assert_eq!(
+            client_sorted,
+            PROTOCOL_COMMANDS.to_vec(),
+            "PROTOCOL_COMMANDS должен быть отсортирован"
+        );
+        assert!(
+            client_sorted.contains(&"HELLO"),
+            "PROTOCOL_COMMANDS должен содержать HELLO"
+        );
+        // 5) Множества совпадают.
+        let mut server_sorted = server_commands;
+        server_sorted.sort();
+        server_sorted.dedup();
+        assert_eq!(
+            server_sorted, client_sorted,
+            "команды сервера != PROTOCOL_COMMANDS: server={server_sorted:?}, client={client_sorted:?}"
+        );
     }
 }

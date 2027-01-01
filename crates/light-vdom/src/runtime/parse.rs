@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use super::css::{build_stylesheet, element_view};
-use super::custom::{build_children, finish_custom_render};
+use super::custom::{acquire_custom_instance, build_children, finish_custom_render};
 /// Перенесено в [`super::element`]; реэкспортируется, чтобы путь
 /// `crate::runtime::parse::build_element` оставался стабильным (используется в
 /// тестах и в [`super::custom`]).
@@ -80,15 +80,14 @@ fn log_fallback_once() {
 }
 
 /// Логирует ошибку разбора конкретного атрибута элемента.
-/// В debug-сборках выводит диагностику; в release — тихо возвращает None.
+/// В debug-сборках выводит диагностику (один раз на ошибку); в release — тихо.
 #[cfg(debug_assertions)]
 /// Внутренний: диагностика ошибки разбора (используется другими подмодулями).
-#[cfg(debug_assertions)]
 pub(crate) fn parse_fail(element: &str, attr_name: &str, attr_value: &str) {
-    eprintln!(
-        "light: runtime parse failed at {:?} (attr {:?}={:?})",
-        element, attr_name, attr_value
-    );
+    let key = format!("parse_fail:{element}:{attr_name}:{attr_value}");
+    let message =
+        format!("light: runtime parse failed at {element:?} (attr {attr_name:?}={attr_value:?})");
+    super::diag::debug_once(&key, &message);
 }
 #[cfg(not(debug_assertions))]
 /// Внутренний: диагностика ошибки разбора (release — тихо).
@@ -285,6 +284,9 @@ fn fallback_to_static<C: Component + ?Sized>(
 ///   элементов, иначе `None`;
 /// - интерполяция `{{ поле }}` (простой идентификатор, без точек), атрибуты
 ///   раскладки из [`Style`], статические атрибуты (без директив);
+/// - цепочки `v-if`/`v-else-if`/`v-else` (семантика статического макроса);
+///   `v-for` не поддерживается — откат на статическое дерево с однократным
+///   info-сообщением;
 /// - CSS-каскад: `<style>` и `<link rel="stylesheet">` (0.22.0);
 /// - `<include src="...">` (0.22.0) — вставка вложенного шаблона.
 ///
@@ -483,10 +485,11 @@ pub(crate) fn eval_v_if<C: Component + ?Sized>(component: &C, value: &str) -> Op
 /// дерево.
 ///
 /// Ключ узла (`key`) — ключ родительского тега (например `"0.1"`). С ним
-/// связывается созданный экземпляр элемента в карте [`custom_instances`]:
-/// при следующем рендере того же дерева запись перезаписывается свежим
-/// экземпляром, а при отрисовке окна [`drain_custom_instances`] отдаёт их
-/// оконному бэкенду для доставки событий через [`CustomElement::on_event`].
+/// связывается экземпляр элемента в карте [`custom_instances`]: экземпляр
+/// переиспользуется между кадрами при совпадении ключа и тега (состояние
+/// `self` сохраняется, см. [`acquire_custom_instance`]), а при отрисовке окна
+/// [`drain_custom_instances`] отдаёт их оконному бэкенду для доставки событий
+/// через [`CustomElement::on_event`].
 ///
 /// Дочерние узлы получают ключи `<key элемента>.<i>` — как в статическом
 /// пути (`gen_custom_element`), иначе дети разных кастомных элементов коллидируют.
@@ -564,13 +567,13 @@ pub(crate) fn build_custom_element<'a, C: Component + ?Sized>(
         ancestors,
     )?;
     ancestors.pop();
-    let instance = (factory.factory)();
+    let tag = intern_key(&element.name);
+    let instance = acquire_custom_instance(key, tag, factory.factory);
     let rendered = instance.render(&attrs, &children);
     // Плагин вернул произвольное поддерево: общая финализация для обоих
     // путей (runtime-шаблоны и статический `#[template]`) — перекраска
     // корня в Custom(tag), обёртка листа в Column, сохранение экземпляра
     // для доставки on_event (Этап 5). См. [`finish_custom_render`].
-    let tag = intern_key(&element.name);
     Some(finish_custom_render(instance, rendered, tag, key))
 }
 

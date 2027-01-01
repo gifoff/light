@@ -257,7 +257,7 @@ vdom-матчере (T17), горизонтальная прокрутка та�
 
 ---
 
-## Версия 0.25.0 — Поставка и DX (запланировано)
+## Версия 0.25.0 — Поставка и DX (выполнено)
 
 *Основание: тест «Путь нового пользователя (Light 0.23.0)» — 3 чистых прогона,
 48 фич: 36 PASS / 12 PARTIAL / 0 FAIL; 13 багов BUG-01…BUG-13. Проблемы
@@ -297,15 +297,23 @@ vdom-матчере (T17), горизонтальная прокрутка та�
 - **S1**: BUG-01 (шаблон `todo`/строковый `v-model` без фич форм: гейтить
   генерацию `NodeKind::Radio`/`Select` в макросе + понятная диагностика),
   BUG-09 (`list` в реестре; сверка реестра с метаданными компонентов в CI).
+- **S1.7**: закрытие BUG-01 и BUG-09 регрессионными тестами:
+  - BUG-01 — `light-fw/tests/vmodel_no_form_features.rs` (гейт `elements-basic`,
+    `#[template]` с `<text v-model>` компилируется без фич форм).
+  - BUG-09 — `light-cli-core/tests/templates_build.rs` (6 вариантов `light init`
+    компилируются offline) + `light/tests/cli.rs` (e2e `light dev` с `<list>`:
+    позитивный build/ready и негативный available/hint без `--yes`).
 - **S2**: BUG-02 (`search --yes` 404 — единый загрузчик), BUG-08 (`--detach`
-  рапортует успех до warm-up build), BUG-10 (optional-зависимости не видны
-  проверке тегов → повторная автоустановка), BUG-11 (`--agent` не создаёт
-  session recorder).
+  рапортует успех до warm-up build) — **закрыто в 0.25.0 (S1.5–S1.6)**,
+  BUG-10 (optional-зависимости не видны проверке тегов → повторная
+  автоустановка), BUG-11 (`--agent` не создаёт session recorder) — **закрыто в
+  0.25.0 (S1.5–S1.6)**.
 - **S3**: BUG-03 (runtime-парсер: `v-else`/`v-else-if`, info вместо
   stderr-ошибки), BUG-04 (атрибуты валидации в `tree`/`state`/`find`),
   BUG-05 (`SELECT`/`set-state` в CLI, опции `<select>` в дереве), BUG-06
   (`FOCUS`/`--window`/`windows`), BUG-07 (кэш инстансов `CustomElement`),
-  BUG-12 (handshake пэра DevTools), BUG-13 (`--stop` по sidecar, не по порту).
+  BUG-12 (handshake пэра DevTools), BUG-13 (`--stop` по sidecar, не по порту) —
+  **закрыто в 0.25.0 (S1.5–S1.6)**.
 - **BUG-14 (найден при релизе 0.24.0)**: `light publish` при недоступности
   crates.io API откатывается на repo-wide git-тег `v<version>` и считает все
   крейты уже опубликованными (в 0.24.0 так пропущены `light-fw`,

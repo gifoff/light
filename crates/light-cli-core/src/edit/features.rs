@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use toml_edit::{Array, DocumentMut, Item, Value, value};
 
 use crate::error::{Error, Result};
@@ -26,6 +28,70 @@ pub fn add_dep_to_feature(doc: &mut DocumentMut, feature: &str, name: &str) -> R
         }
     }
     Ok(!existed)
+}
+
+/// Граф фич: имя фичи → имена других фич, на которые она ссылается.
+///
+/// Учитываются только «простые» ссылки на фичи пакета; `dep:`-токены и ссылки
+/// на фичи зависимостей (`dep/...`) не считаются ссылками на фичи.
+fn feature_graph(doc: &DocumentMut) -> BTreeMap<String, Vec<String>> {
+    let mut graph = BTreeMap::new();
+    if let Some(features) = doc.get("features").and_then(Item::as_table_like) {
+        for (key, item) in features.iter() {
+            if let Some(arr) = item.as_array() {
+                let refs = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| !s.starts_with("dep:") && !s.contains('/'))
+                    .map(|s| s.to_string())
+                    .collect();
+                graph.insert(key.to_string(), refs);
+            }
+        }
+    }
+    graph
+}
+
+/// Гарантирует, что фича `feature` достижима из `default`: либо она прямо в
+/// `default`, либо достижима через цепочку фич, включённых `default`.
+///
+/// Если `default` отсутствует — создаётся с единственным элементом
+/// `[feature]`; если есть, но не покрывает `feature` — `feature` дописывается в
+/// конец. Возвращает `true`, если `default` изменён (создан или дополнен),
+/// `false` — если фича уже достижима (манифест не трогаем, идемпотентно).
+pub fn ensure_feature_reachable_from_default(doc: &mut DocumentMut, feature: &str) -> Result<bool> {
+    let graph = feature_graph(doc);
+    // Обход от `default`: сама `default` и всё, что она (транзитивно) включает.
+    let mut reachable: BTreeSet<String> = BTreeSet::new();
+    if let Some(default_refs) = graph.get("default") {
+        reachable.insert("default".to_string());
+        let mut stack: Vec<String> = default_refs.clone();
+        while let Some(f) = stack.pop() {
+            if !reachable.insert(f.clone()) {
+                continue;
+            }
+            if let Some(nexts) = graph.get(&f) {
+                stack.extend(nexts.iter().cloned());
+            }
+        }
+    }
+    if reachable.contains(feature) {
+        return Ok(false);
+    }
+    // Не достижима: создаём/дописываем `default`, чтобы фича включалась по
+    // умолчанию, а не оказывалась в «мёртвой» фиче.
+    let table = features_table(doc)?;
+    let entry = table
+        .entry("default")
+        .or_insert_with(|| value(Array::new()));
+    let arr = entry
+        .as_array_mut()
+        .ok_or_else(|| Error::Manifest("фича `default` не является массивом".to_string()))?;
+    let changed = !arr.iter().any(|v| v.as_str() == Some(feature));
+    if changed {
+        arr.push(feature.to_string());
+    }
+    Ok(changed)
 }
 
 /// Меняет версию зависимости: строку `name = "0.1"` или поле `version`.
@@ -96,6 +162,53 @@ pub fn features_with_light_component_dep(text: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Removes candidate features that are already empty after an external
+/// `cargo remove` (which empties the feature array before our own edit), and
+/// strips their names from all remaining feature arrays, including `default`.
+/// `default` itself is never removed. Returns the touched feature names.
+pub fn prune_empty_features(doc: &mut DocumentMut, candidates: &[String]) -> Result<Vec<String>> {
+    let Some(features) = doc.get_mut("features").and_then(Item::as_table_mut) else {
+        return Ok(Vec::new());
+    };
+    let mut removed: BTreeSet<String> = BTreeSet::new();
+    for candidate in candidates {
+        if candidate == "default" {
+            continue;
+        }
+        let is_empty = features
+            .get(candidate)
+            .and_then(Item::as_array)
+            .map(|arr| arr.is_empty())
+            .unwrap_or(false);
+        if is_empty {
+            features.remove(candidate);
+            removed.insert(candidate.clone());
+        }
+    }
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<String> = features.iter().map(|(k, _)| k.to_string()).collect();
+    for key in keys {
+        let Some(arr) = features.get_mut(&key).and_then(Item::as_array_mut) else {
+            continue;
+        };
+        let mut i = 0;
+        while i < arr.len() {
+            if arr
+                .get(i)
+                .and_then(Value::as_str)
+                .is_some_and(|s| removed.contains(s))
+            {
+                arr.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    Ok(removed.into_iter().collect())
+}
+
 /// Удаляет зависимость `name` и её `dep:`-токены из всех фич.
 ///
 /// Возвращает имена затронутых фич. Фичи, опустевшие в результате удаления
@@ -110,6 +223,7 @@ pub fn remove_dependency(doc: &mut DocumentMut, name: &str) -> Result<Vec<String
         return Ok(touched);
     };
     let keys: Vec<String> = features.iter().map(|(k, _)| k.to_string()).collect();
+    let mut removed_features: BTreeSet<String> = BTreeSet::new();
     for key in keys {
         let Some(arr) = features.get_mut(&key).and_then(Item::as_array_mut) else {
             continue;
@@ -128,6 +242,34 @@ pub fn remove_dependency(doc: &mut DocumentMut, name: &str) -> Result<Vec<String
         }
         if arr.len() != before && arr.is_empty() && key != "default" {
             features.remove(&key);
+            removed_features.insert(key);
+        }
+    }
+    // Опустевшая из-за удаления фича убирается из таблицы: её имя также
+    // удаляем из всех остальных фич (включая `default`), чтобы не ссылаться на
+    // несуществующую.
+    if !removed_features.is_empty() {
+        let keys: Vec<String> = features.iter().map(|(k, _)| k.to_string()).collect();
+        for key in keys {
+            let Some(arr) = features.get_mut(&key).and_then(Item::as_array_mut) else {
+                continue;
+            };
+            let before = arr.len();
+            let mut i = 0;
+            while i < arr.len() {
+                if arr
+                    .get(i)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| removed_features.contains(s))
+                {
+                    arr.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if arr.len() != before && key == "default" {
+                touched.push(key);
+            }
         }
     }
     Ok(touched)

@@ -207,7 +207,14 @@ impl CommandRunner for SystemRunner {
 
 /// Запускает спиннер-поток, который каждые 2 секунды печатает в stderr
 /// `\r⏳ <label> (<n>с)`. Поток останавливается при `stop == true`.
+///
+/// ТЗ 0.25.0 S2.1 (C7): при `!color_enabled()` (NO_COLOR задан непустым
+/// значением или stderr не терминал — пайпы/CI) спиннер не создаётся:
+/// прогресс-строки с `\x1b[2K` не нужны, возвращается уже завершённый поток.
 fn start_spinner(label: String, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    if !crate::output::color_enabled() {
+        return thread::spawn(|| {});
+    }
     thread::spawn(move || {
         let start = Instant::now();
         loop {

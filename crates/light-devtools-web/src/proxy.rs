@@ -61,6 +61,7 @@ pub fn proxy_get(port: u16, cmd: &str) -> String {
         body: None,
         save_path: None,
         json: false,
+        window: None,
     };
     match send_request(port, &req) {
         Ok(raw) => {
@@ -112,6 +113,7 @@ pub fn proxy_command(port: u16, body: &str) -> String {
         save_path: None,
         json: false,
         cmd: parsed.cmd,
+        window: None,
     };
     match send_request(port, &req) {
         Ok(raw) => {

@@ -1,14 +1,24 @@
 # Быстрый старт
 
-Самый простой способ создать проект — установить CLI и выбрать шаблон:
+Самый простой способ создать проект — установить CLI и выбрать шаблон.
+Основной путь — single-file установщики из GitHub Release (подпись
+fail-closed): `install.ps1` (Windows, `ssh-keygen` — OpenSSH) или
+`install.sh` (POSIX, `curl`/`wget`, `sha256sum`/`shasum`, `python3`,
+`tar`/`unzip`, `ssh-keygen`); версии — `X.Y.Z`, `X.Y.Z-alpha.N`/
+`-beta.N`/`-rc.N` или `latest`. Фолбэк — `cargo install light` (stable).
 
 ```bash
 cargo install light
 light init my-app --template counter
 cd my-app
-light dev            # разработка с hot-reload (DevTools на 127.0.0.1:9229)
-light build          # release-сборка + путь к .exe
+light check --strict --format json   # проверка шаблонов и lock
+light dev --agent --detach --no-web  # фоновый запуск + DevTools JSON
+light devtools state                 # снимок (schema_version, windows, a11y, widgets)
+light build                         # release-сборка + путь к .exe
 ```
+
+`light init` не имеет флага `--yes`; `--yes` — только для `light build`/
+`light dev`/`light add`/`light search`.
 
 Для пустого проекта без шаблона: `light init my-app`. Компоненты подключаются
 флагом `--with`: `light init my-app --with form --with validation`.
@@ -122,12 +132,21 @@ light build        # cargo build --release, затем показывает пу
   пересборка и перезапуск с сохранением состояния.
 - `light build` — оборачивает `cargo build --release` и после сборки печатает
   путь к бинарнику и его размер. Флаги: `-f form` (фича), `--no-release`
-  (debug-сборка), `--no-auto-install`, дополнительные аргументы `cargo` после `--`.
+  (debug-сборка), `--yes` (автоустановка недостающих компонентов), `--no`
+  (алиас `--no-auto-install`), дополнительные аргументы `cargo` после `--`.
+- В неинтерактивном режиме (CI, конвейер, `light dev --agent`) без `--yes`
+  недостающие компоненты не устанавливаются: выводится список и `light add`,
+  код 1. В TTY — единый промпт с тайм-аутом 30 секунд; `LIGHT_NONINTERACTIVE=1`
+  включает неинтерактивный режим.
 
 `light dev` — один экземпляр: повторный запуск останавливает предыдущий
 и поднимает новый (последний выигрывает). Порты фиксированы (DevTools 9229, Web UI
 9228), без фолбэка. Остановить: `light dev --stop` (идемпотентен; если ничего не
-запущено — код 0).
+запущено — код 0; чужой процесс на порту 9229 не трогает и не считает ошибкой;
+финализирует активную agent-сессию — пишет `summary.md`). `light dev --detach`
+ждёт warm-up build и готовности приложения (по умолчанию 120 с, настраивается
+`--timeout <SEC>`), печатает JSON с фактическими портами и `session_dir` (если
+`--agent`).
 
 ### Ручной `cargo` (альтернатива)
 

@@ -88,6 +88,8 @@ impl ApplicationHandler<UserEvent> for App {
             let needs_redraw = cmd.needs_redraw();
             self.handle_devtools_command(cmd);
             if needs_redraw {
+                // Снимок обновляется сразу после мутации, не дожидаясь кадра.
+                self.update_devtools_snapshot();
                 for window in self.windows.values_mut() {
                     window.window.request_redraw();
                 }
@@ -199,6 +201,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.close_window(event_loop, id);
             return;
         }
+        // OS focus updates the persistent DevTools default target.
+        if let WindowEvent::Focused(true) = event {
+            self.devtools_active = Some(token);
+        }
         // Любое событие окна фиксирует его токен как активный/текущий. До
         // этого обновления происходили только на вводе (после проверки
         // блокировки), из-за чего между событиями другого окна (например,
@@ -217,6 +223,8 @@ impl ApplicationHandler<UserEvent> for App {
         if is_input && self.is_blocked(token) {
             return;
         }
+        #[cfg(feature = "devtools")]
+        let is_redraw = matches!(event, WindowEvent::RedrawRequested);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
@@ -275,6 +283,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.flush_geometry(id);
             }
+            WindowEvent::Focused(true) => {}
             WindowEvent::Focused(false) => window.on_unfocus(),
             WindowEvent::ModifiersChanged(modifiers) => window.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -300,6 +309,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             _ => {}
+        }
+        // ТЗ 0.25.0 S2.2: App-level снимок обновляется после ввода и кадра
+        // (все окна приложения, a11y-журнал, эффективные виджеты).
+        #[cfg(feature = "devtools")]
+        if is_input || is_redraw {
+            self.update_devtools_snapshot();
         }
     }
 }

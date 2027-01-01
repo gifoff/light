@@ -1,0 +1,7 @@
+[package]
+name = "light-fw"
+version = "0.1.0"
+edition = "2021"
+
+# Намеренно БЕЗ фичи `dev-mode`: `cargo build --features light-fw/dev-mode`
+# должен падать быстро и офлайн.

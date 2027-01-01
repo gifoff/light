@@ -13,6 +13,11 @@ pub trait EnvironmentProbe: Send + Sync {
     fn rustup_version(&self) -> Option<semver::Version>;
     /// Доступна ли сеть (crates.io).
     fn network_reachable(&self) -> bool;
+
+    /// Режим `--offline`: сетевые проверки пропускаются.
+    fn is_offline(&self) -> bool {
+        false
+    }
 }
 
 /// Реальный опрос окружения через запуск процессов.
@@ -68,6 +73,10 @@ impl EnvironmentProbe for SystemProbe {
 
     fn rustup_version(&self) -> Option<semver::Version> {
         self.probe_version("rustup")
+    }
+
+    fn is_offline(&self) -> bool {
+        self.assume_offline
     }
 
     fn network_reachable(&self) -> bool {

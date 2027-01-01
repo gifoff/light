@@ -82,6 +82,9 @@ impl WindowState {
             self.focused = None;
         }
         self.a11y_focus = key.clone();
+        // Журнал смен фокуса (`focus_log` снимка DevTools): пишем эффективный
+        // ключ (включая нетекстовые узлы, где `focused` = None).
+        crate::a11y::record_focus_change(key.as_deref());
         // Ключ разрешается в [`NodeId`] через текущее дерево (первый по
         // DOM-порядку при дублировании ключей). Если ключа нет в дереве —
         // фокус сбрасывается (`None`), что точнее, чем фиктивная строка id.

@@ -8,12 +8,40 @@ mod tests {
     use crate::init::types::*;
     use crate::lockfile::{LOCKFILE_NAME, Lockfile};
     use crate::process::{CommandOutput, CommandRunner};
+    use std::ops::Deref;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn scratch(name: &str) -> PathBuf {
+    /// RAII guard for a scratch directory: `Drop` removes the directory (and
+    /// its contents) even when the test panics, so no `light-fw-cli-init-*`
+    /// leftovers accumulate. Deref/AsRef keep `root.join(...)`, `&root` and
+    /// `root.display()` call sites compiling unchanged.
+    struct ScratchDir {
+        path: PathBuf,
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    impl Deref for ScratchDir {
+        type Target = Path;
+        fn deref(&self) -> &Self::Target {
+            &self.path
+        }
+    }
+
+    impl AsRef<Path> for ScratchDir {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    fn scratch(name: &str) -> ScratchDir {
         // CWD-относительный каталог: `temp_dir()` может быть недоступен в
         // sandboxed окружении (PermissionDenied при записи), а текущий каталог —
         // всегда. Ключ из pid + нано-времени + счётчика уникален на хосте.
@@ -28,7 +56,7 @@ mod tests {
             .join(format!("light-fw-cli-init-{name}-{pid}-{nanos}-{unique}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        ScratchDir { path: dir }
     }
 
     struct StubRunner {
@@ -312,30 +340,14 @@ mod tests {
         assert!(dir.join(LOCKFILE_NAME).is_file());
 
         let lock = Lockfile::read(&dir).expect("read lock");
-        // Ядро в lockfile — выводится из production `min_version()` на актуальном
-        // minor-требовании, которое записывает `cargo_toml` (`minor_version()`).
-        //
-        // Правка e62950f: `min_version` теперь сохраняет pre-release-метку.
-        // Но `minor_version()` строит caret БЕЗ pre (только major.minor), поэтому
-        // `min_version("^MAJOR.MINOR")` всегда возвращает `major.minor.0` — без
-        // pre. Это означает:
-        // - на ядре 0.21.0 / 0.21.0-alpha.1 / 0.21.0-alpha.2 — `expected_core == "0.21.0"`;
-        // - на ядре 0.24.0 → `expected_core == "0.24.0"`;
-        // - на ядре 1.0.0 → `expected_core == "1.0.0"`.
-        //
-        // Тест зелёный при любом bump версии, потому что мы выводим ожидаемое
-        // значение тем же механизмом, которым production его вычисляет. Патч
-        // всегда `0` (caret без patch → `unwrap_or(0)`), pre всегда пустой
-        // (caret не несёт pre-release — это осознанный выбор `minor_version()`).
-        let expected_minor = minor_version(); // например "0.21"
-        let expected_core = semver::VersionReq::parse(&format!("^{expected_minor}"))
-            .ok()
-            .and_then(|req| crate::manifest::min_version(&req))
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| format!("{expected_minor}.0"));
+        // Без `Cargo.lock` требование `minor_version()` на текущем ядре
+        // записывает точную текущую версию (`LIGHT_CORE_VERSION`), а не
+        // `min_version` (`major.minor.0`), чтобы `light lock --check` не
+        // сообщал `lock_mismatch` после `cargo build`.
         assert_eq!(
-            lock.core, expected_core,
-            "ядро в lockfile — min_version(^{expected_minor})"
+            lock.core,
+            crate::metadata::types::LIGHT_CORE_VERSION,
+            "ядро в lockfile — точная текущая версия"
         );
     }
 
@@ -402,6 +414,100 @@ mod tests {
     /// `default-features = false` в `Cargo.toml` нового проекта. Зависимость
     /// `light-fw` должна остаться с дефолтными фичами (строка или inline-таблица
     /// с `version`/`features`, но без `default-features = false`).
+    fn report_text(
+        name: &str,
+        headless: bool,
+        minimal: bool,
+        template: Option<InitTemplate>,
+    ) -> String {
+        InitReport {
+            directory: PathBuf::from(name),
+            files: vec![PathBuf::from("Cargo.toml")],
+            lockfile: !minimal && !headless,
+            headless,
+            minimal,
+            template,
+        }
+        .to_text()
+    }
+
+    #[test]
+    fn report_default_shows_window_and_next_steps() {
+        let text = report_text("demo", false, false, None);
+        assert!(text.contains("✓ Проект создан"), "{text}");
+        assert!(text.contains("cd \"demo\" && cargo run"), "{text}");
+        assert!(text.contains("Hello, Light!"), "{text}");
+        assert!(text.contains("light dev"), "{text}");
+        assert!(text.contains("hot reload"), "{text}");
+        assert!(text.contains("light doctor"), "{text}");
+        assert!(text.contains("light check"), "{text}");
+        assert!(text.contains("light add"), "{text}");
+    }
+
+    #[test]
+    fn report_template_shows_template_expectation() {
+        for (template, needle) in [
+            (InitTemplate::Counter, "Light Counter"),
+            (InitTemplate::Todo, "Light Todo"),
+            (InitTemplate::Calculator, "Light Calculator"),
+        ] {
+            let text = report_text("demo", false, false, Some(template));
+            assert!(text.contains(needle), "{text}");
+            assert!(text.contains("light dev"), "{text}");
+        }
+    }
+
+    #[test]
+    fn report_headless_shows_console_expectation_without_window() {
+        let text = report_text("demo", true, false, None);
+        assert!(text.contains("cd \"demo\" && cargo run"), "{text}");
+        assert!(text.contains("count = 0"), "{text}");
+        assert!(text.contains("done, final count = 2"), "{text}");
+        assert!(!text.contains("Hello, Light!"), "{text}");
+        assert!(!text.contains("light dev"), "{text}");
+    }
+
+    #[test]
+    fn report_minimal_notes_no_lockfile_or_gitignore() {
+        let text = report_text("demo", false, true, None);
+        assert!(text.contains("light.lock"), "{text}");
+        assert!(text.contains(".gitignore"), "{text}");
+        assert!(text.contains("--minimal"), "{text}");
+    }
+
+    #[test]
+    fn apply_report_carries_headless_and_template_flags() {
+        let root = scratch("apply-report-flags");
+        let dir = root.join("headless-app");
+        let options = InitOptions {
+            name: "headless-app".to_string(),
+            path: Some(dir.clone()),
+            minimal: false,
+            headless: true,
+            components: Vec::new(),
+            template: None,
+        };
+        let report = apply(&StubRunner { found: true }, &options).expect("apply headless");
+        assert!(report.headless);
+        assert!(!report.minimal);
+        assert_eq!(report.template, None);
+        assert!(report.to_text().contains("count = 0"));
+
+        let root2 = scratch("apply-report-template");
+        let options2 = InitOptions {
+            name: "counter-app".to_string(),
+            path: Some(root2.join("counter-app")),
+            minimal: true,
+            headless: false,
+            components: Vec::new(),
+            template: Some(InitTemplate::Counter),
+        };
+        let report2 = apply(&StubRunner { found: true }, &options2).expect("apply counter");
+        assert!(report2.minimal);
+        assert_eq!(report2.template, Some(InitTemplate::Counter));
+        assert!(report2.to_text().contains("Light Counter"));
+    }
+
     #[test]
     fn cargo_toml_never_disables_default_features() {
         // Без компонентов: `light-fw = "0.17"`.
@@ -429,6 +535,20 @@ mod tests {
         assert!(
             with_components.contains("\"validation\""),
             "missing validation feature"
+        );
+    }
+
+    #[test]
+    fn scratch_dir_is_removed_on_drop() {
+        let guard = scratch("drop-cleanup");
+        let path = guard.as_ref().to_path_buf();
+        assert!(path.is_dir());
+        std::fs::write(guard.join("marker.txt"), "x").expect("marker file");
+        assert!(path.join("marker.txt").is_file());
+        drop(guard);
+        assert!(
+            !path.exists(),
+            "scratch dir must be removed on drop: {path:?}"
         );
     }
 }

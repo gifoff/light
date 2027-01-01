@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(feature = "dev")]
 use std::time::Duration;
 
+#[cfg(any(feature = "dev", test))]
 use notify::RecursiveMode;
 
 /// Определяет корневой каталог пакета по имени (через cargo metadata).
@@ -186,6 +188,8 @@ pub fn watch_paths(root: &std::path::Path) -> Vec<PathBuf> {
 
 /// Режим наблюдения для пути: каталог → [`RecursiveMode::Recursive`] (слежим
 /// за вложенными файлами), отдельный файл → [`RecursiveMode::NonRecursive`].
+/// Требует фичу `dev` (notify); в тестах доступен через dev-dependency.
+#[cfg(any(feature = "dev", test))]
 pub fn watch_mode(path: &Path) -> RecursiveMode {
     if path.is_dir() {
         RecursiveMode::Recursive
@@ -207,6 +211,7 @@ pub fn state_file_path(root: &std::path::Path) -> PathBuf {
 /// `root/.light/state.json` (или значение переменной окружения, если задана).
 /// Без этого ребёнок читает относительный `.light/state.json` от своего CWD,
 /// который может не совпадать с корнем проекта.
+#[cfg(feature = "dev")]
 pub(super) fn apply_state_env(cmd: &mut std::process::Command, root: &std::path::Path) {
     let path = state_file_path(root);
     eprintln!("light dev: state file for child: {:?}", path);
@@ -218,6 +223,7 @@ pub(super) fn apply_state_env(cmd: &mut std::process::Command, root: &std::path:
 /// Без этого ребёнок читает относительный `.light/window.json` от своего CWD,
 /// который может не совпадать с корнем пакета → supervisor и child работают
 /// с разными файлами.
+#[cfg(feature = "dev")]
 pub(super) fn apply_window_env(cmd: &mut std::process::Command, root: &std::path::Path) {
     let path = window_file_path(root);
     eprintln!("light dev: window file for child: {:?}", path);
@@ -264,6 +270,7 @@ pub fn request_reload_template(port: u16) -> std::io::Result<()> {
 /// сохраняет `state.json` + принудительно `window.json` (без дебаунса)
 /// и только затем отвечает. Если таймаут или ошибка — логим и продолжаем
 /// (fallback: TerminateProcess как раньше, debounce-запись может не успеть).
+#[cfg(feature = "dev")]
 pub(super) fn request_save_all(port: u16) {
     use std::io::BufRead;
     use std::net::TcpStream;

@@ -60,6 +60,58 @@ pub(crate) fn extract_tag_names(text: &str, out: &mut BTreeMap<String, usize>) {
     }
 }
 
+/// Собирает имена атрибутов из всех `templates/**/*.html` (без значений):
+/// `required`, `:validator`, `@validate` и т.п. Используется, чтобы
+/// `light check` не считал компонент валидации неиспользуемым.
+pub(crate) fn extract_attr_names(text: &str, out: &mut BTreeMap<String, usize>) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Начало тега: `<` + буква.
+        if bytes[i] == b'<' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+            // Пропускаем имя тега.
+            i += 2;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+                i += 1;
+            }
+            // Атрибуты до `>` (значения в кавычках пропускаем целиком).
+            while i < bytes.len() && bytes[i] != b'>' {
+                if bytes[i] == b'"' || bytes[i] == b'\'' {
+                    let quote = bytes[i];
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != quote {
+                        i += 1;
+                    }
+                    i += 1; // закрывающая кавычка
+                } else if bytes[i].is_ascii_alphabetic()
+                    || bytes[i] == b':'
+                    || bytes[i] == b'@'
+                    || bytes[i] == b'v'
+                {
+                    let start = i;
+                    while i < bytes.len()
+                        && (bytes[i].is_ascii_alphanumeric()
+                            || matches!(bytes[i], b'-' | b'_' | b':' | b'@' | b'.'))
+                    {
+                        i += 1;
+                    }
+                    // Атрибут — имя, за которым следует `=` или пробел/`>`/ `/`.
+                    let name = std::str::from_utf8(&bytes[start..i]).unwrap_or("");
+                    let next = bytes.get(i).copied();
+                    if !name.is_empty()
+                        && matches!(next, Some(b'=') | Some(b' ') | Some(b'\t') | Some(b'\n'))
+                    {
+                        *out.entry(name.to_string()).or_insert(0) += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
 /// Преобразует метаданные из `cargo metadata` в компактный [`ComponentInfo`].
 pub(crate) fn meta_to_info(meta: crate::metadata::ComponentMetadata) -> ComponentInfo {
     ComponentInfo {

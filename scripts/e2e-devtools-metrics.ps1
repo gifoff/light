@@ -796,15 +796,17 @@ try {
             $snapDetail = ""
             if ($snap) {
                 $hasFields = ($null -ne $snap.window_token) -and ($null -ne $snap.vdom) -and ($null -ne $snap.state)
-                # layout в SNAPSHOT всегда null (существующее поведение;
-                # раскладка отдельно — команда LAYOUT).
-                $layoutIsNone = ($null -eq $snap.layout)
-                $snapOk = $hasFields -and $layoutIsNone
-                $snapDetail = "window_token=" + $snap.window_token + " vdom=" + ([bool]$snap.vdom) + " state=" + ([bool]$snap.state) + " layout=null (as before)"
+                # 0.25.0 S2.2: SnapshotBuilder передаёт раскладку в снимок
+                # (раньше layout всегда был null); в готовом приложении layout
+                # присутствует в SNAPSHOT.
+                $layoutPresent = ($null -ne $snap.layout)
+                $snapOk = $hasFields -and $layoutPresent
+                $layoutDetail = if ($layoutPresent) { "present" } else { "null" }
+                $snapDetail = "window_token=" + $snap.window_token + " vdom=" + ([bool]$snap.vdom) + " state=" + ([bool]$snap.state) + " layout=" + $layoutDetail
             } else {
                 $snapDetail = "no snapshot"
             }
-            Record-Check "M5.4" "state has window_token/vdom/state, layout=null" $true $snapDetail $snapOk
+            Record-Check "M5.4" "state has window_token/vdom/state, layout present (0.25.0 S2.2)" $true $snapDetail $snapOk
             Check "M5.5" "state.filtered = 10000" 10000 ($snap.state.filtered)
 
             # --- M6: unchanged state/tree CLI flags (additive metrics) ---

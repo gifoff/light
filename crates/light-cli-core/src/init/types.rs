@@ -41,6 +41,24 @@ impl InitTemplate {
         }
     }
 
+    /// Короткое имя шаблона (как в `--template`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Counter => "counter",
+            Self::Todo => "todo",
+            Self::Calculator => "calculator",
+        }
+    }
+
+    /// Что должно быть видно после запуска шаблона (окно, заголовок, текст).
+    pub fn expectation(self) -> &'static str {
+        match self {
+            Self::Counter => "окно «Light Counter» со счётчиком и кнопками +1 / −1",
+            Self::Todo => "окно «Light Todo» со списком задач и полем ввода",
+            Self::Calculator => "окно «Light Calculator» с полем ввода и кнопками операций",
+        }
+    }
+
     /// Дополнительные HTML-шаблоны: путь в проекте и содержимое.
     pub fn template_files(self) -> &'static [(&'static str, &'static str)] {
         match self {
@@ -123,7 +141,10 @@ pub struct InitOptions {
     pub name: String,
     /// Каталог проекта; по умолчанию — `./<name>`.
     pub path: Option<PathBuf>,
-    /// Только `Cargo.toml` и `src/main.rs` (без `.gitignore` и `light.lock`).
+    /// Не создавать `.gitignore` и `light.lock`; остальной скелет создаётся
+    /// как обычно (`Cargo.toml`, `src/main.rs`, `.cargo/config.toml`,
+    /// `light.config.json`, `AGENTS.md`, `templates/...`). Для `--headless`
+    /// набор свой (без GUI-файлов).
     pub minimal: bool,
     /// Дополнительные компоненты (`--with`).
     pub components: Vec<InitComponent>,
@@ -168,6 +189,12 @@ pub struct InitReport {
     pub files: Vec<PathBuf>,
     /// Создан ли `light.lock`.
     pub lockfile: bool,
+    /// Headless-проект (`--headless`): без GUI, ожидание — вывод в консоль.
+    pub headless: bool,
+    /// Минимальный скелет (`--minimal`): без `.gitignore` и `light.lock`.
+    pub minimal: bool,
+    /// Шаблон (`--template`), если задан.
+    pub template: Option<InitTemplate>,
 }
 
 impl InitReport {
@@ -180,10 +207,37 @@ impl InitReport {
         if self.lockfile {
             out.push_str(&format!("  {}\n", LOCKFILE_NAME));
         }
+        out.push_str("\nСледующие шаги:\n");
         out.push_str(&format!(
-            "\nДалее: cd \"{}\" && cargo run\n",
+            "  1. cd \"{}\" && cargo run\n",
             self.directory.display()
         ));
+        if self.headless {
+            out.push_str(
+                "  Ожидание: консольный вывод — `count = 0`, `count = 1`, `count = 2` и `done, final count = 2` (окна нет: это headless-проект).\n",
+            );
+            out.push_str("  Проверка: light doctor\n");
+        } else {
+            if let Some(template) = self.template {
+                out.push_str(&format!("  Ожидание: {}.\n", template.expectation()));
+            } else {
+                out.push_str(
+                    "  Ожидание: окно с заголовком «Hello, Light!» и текстом «Hello, Light!».\n",
+                );
+            }
+            out.push_str(
+                "  2. light dev — hot reload: правьте templates/*.html и src/main.rs, окно обновится без перезапуска.\n",
+            );
+            out.push_str("  Проверка: light doctor и light check.\n");
+        }
+        if self.minimal {
+            out.push_str(
+                "  Примечание: --minimal — не созданы light.lock и .gitignore (остальной скелет на месте).\n",
+            );
+        }
+        out.push_str(
+            "  Дальше: light add <component> — добавить компонент (например, light add form).\n",
+        );
         out
     }
 }

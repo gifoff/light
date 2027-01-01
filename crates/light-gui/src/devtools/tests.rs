@@ -121,6 +121,179 @@ mod tests {
         assert_eq!(res["key"], "0.0.0");
     }
 
+    /// ТЗ 0.25.0 S2.2: `attrs` — всегда объект `{name: value}` (пустой — `{}`),
+    /// включает атрибуты узла.
+    #[test]
+    fn serialize_tree_includes_attrs_object() {
+        let tree = sample_tree().with_attr("role", "window");
+        let v = serialize_tree(&tree);
+        assert_eq!(v["attrs"], serde_json::json!({"role": "window"}));
+        let div = &v["children"][0];
+        assert_eq!(div["attrs"], serde_json::json!({}));
+    }
+
+    /// ТЗ 0.25.0 S2.2: `Select` в `TREE` — value/disabled/options с адресами
+    /// `<select_key>#option:<i>` и `selected = option.value == value`.
+    #[cfg(feature = "elements-select")]
+    #[test]
+    fn serialize_tree_select_options() {
+        use light_vdom::vdom::SelectOption;
+        let select = VElement::leaf(
+            "sel",
+            NodeKind::Select {
+                value: "b".to_owned(),
+                options: vec![
+                    SelectOption {
+                        label: "Альфа".to_owned(),
+                        value: "a".to_owned(),
+                    },
+                    SelectOption {
+                        label: "Бета".to_owned(),
+                        value: "b".to_owned(),
+                    },
+                ],
+                disabled: false,
+            },
+        )
+        .with_tag("select");
+        let root = VElement::container("0", NodeKind::Window, vec![select]).with_tag("window");
+        let v = serialize_tree(&root);
+        let sel = &v["children"][0];
+        assert_eq!(sel["key"], "sel");
+        assert_eq!(sel["value"], "b");
+        assert_eq!(sel["disabled"], false);
+        let options = sel["options"].as_array().expect("options array");
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0]["index"], 0);
+        assert_eq!(options[0]["key"], "sel#option:0");
+        assert_eq!(options[0]["label"], "Альфа");
+        assert_eq!(options[0]["value"], "a");
+        assert_eq!(options[0]["selected"], false);
+        assert_eq!(options[1]["key"], "sel#option:1");
+        assert_eq!(options[1]["selected"], true);
+    }
+
+    /// ТЗ 0.25.0 S2.2: `FIND` находит опцию `<select>` по label/attr и
+    /// возвращает `{key, tag:"option", value, selected, rect:<select rect>}`.
+    #[cfg(feature = "elements-select")]
+    #[test]
+    fn find_element_select_option() {
+        use light_vdom::vdom::SelectOption;
+        let select = VElement::leaf(
+            "sel",
+            NodeKind::Select {
+                value: "b".to_owned(),
+                options: vec![
+                    SelectOption {
+                        label: "Альфа".to_owned(),
+                        value: "a".to_owned(),
+                    },
+                    SelectOption {
+                        label: "Бета".to_owned(),
+                        value: "b".to_owned(),
+                    },
+                ],
+                disabled: false,
+            },
+        )
+        .with_tag("select");
+        let root = VElement::container("0", NodeKind::Window, vec![select]).with_tag("window");
+        let layout = Layout::build(&root, (400.0, 300.0), &StubMetrics);
+        let select_rect = layout.node("sel").expect("select laid out").rect;
+
+        let by_text = find_element(&root, Some(&layout), r#"{"tag":"option","text":"Бета"}"#)
+            .expect("option by text");
+        assert_eq!(by_text["key"], "sel#option:1");
+        assert_eq!(by_text["tag"], "option");
+        assert_eq!(by_text["value"], "b");
+        assert_eq!(by_text["selected"], true);
+        assert_eq!(by_text["rect"]["w"], serde_json::json!(select_rect.w));
+        assert_eq!(by_text["rect"]["h"], serde_json::json!(select_rect.h));
+
+        let by_attr = find_element(&root, None, r#"{"tag":"option","attr":{"value":"a"}}"#)
+            .expect("option by attr");
+        assert_eq!(by_attr["key"], "sel#option:0");
+        assert_eq!(by_attr["value"], "a");
+        assert_eq!(by_attr["selected"], false);
+
+        assert!(
+            find_element(&root, None, r#"{"tag":"option","text":"Нет"}"#).is_none(),
+            "no matching option"
+        );
+    }
+
+    /// ТЗ 0.25.0 S2.3: `FIND` по точному `key`, по `role` (атрибут и
+    /// семантическая роль из a11y-таблицы) и по поддереву `within`
+    /// (включая сам узел; несуществующий `within` → `None`).
+    #[test]
+    fn find_element_by_key_role_and_within() {
+        let mut tree = sample_tree();
+        // Явный role-атрибут на текстовом узле "Count".
+        if let Some(div) = tree.children.get_mut(0)
+            && let Some(text) = div.children.get_mut(1)
+        {
+            text.attrs.push(("role", "tab".to_owned()));
+        }
+        let by_key = find_element(&tree, None, r#"{"key":"0.0.0"}"#).expect("key");
+        assert_eq!(by_key["key"], "0.0.0");
+        assert_eq!(by_key["tag"], serde_json::json!("button"));
+        assert!(find_element(&tree, None, r#"{"key":"missing"}"#).is_none());
+
+        // Семантическая роль кнопки (NodeKind::Button → button).
+        let by_role = find_element(&tree, None, r#"{"role":"button"}"#).expect("role button");
+        assert_eq!(by_role["key"], "0.0.0");
+        // Явный role="tab" важнее семантической роли.
+        let by_attr_role = find_element(&tree, None, r#"{"role":"tab"}"#).expect("role tab attr");
+        assert_eq!(by_attr_role["key"], "0.1");
+        // Неизвестная роль — нет совпадений.
+        assert!(find_element(&tree, None, r#"{"role":"nope"}"#).is_none());
+
+        // within: внутри поддерева кнопки — кнопка не найдена, а её
+        // текстовая подпись найдена; снаружи (внутри "0.1") — не найдена.
+        assert!(
+            find_element(&tree, None, r#"{"key":"0.0.0","within":"0.1"}"#).is_none(),
+            "узел вне within"
+        );
+        assert!(find_element(&tree, None, r#"{"key":"0.0.0","within":"nope"}"#).is_none());
+        let within_self =
+            find_element(&tree, None, r#"{"key":"0.0.0","within":"0.0.0"}"#).expect("сам узел");
+        assert_eq!(within_self["key"], "0.0.0");
+        let within_subtree =
+            find_element(&tree, None, r#"{"role":"button","within":"0.0"}"#).expect("в div");
+        assert_eq!(within_subtree["key"], "0.0.0");
+        // Сочетание с tag/text/attr.
+        let combo = find_element(
+            &tree,
+            None,
+            r#"{"tag":"button","text":"+1","role":"button","key":"0.0.0","within":"0"}"#,
+        )
+        .expect("combo");
+        assert_eq!(combo["key"], "0.0.0");
+    }
+
+    /// `FIND` с `tag`+`text` — AND: текст другого узла не подходит
+    /// для кнопки, хотя текст сам по себе найден.
+    #[test]
+    fn find_element_tag_and_text_are_and() {
+        let tree = sample_tree();
+        assert!(
+            find_element(&tree, None, r#"{"tag":"button","text":"Count"}"#).is_none(),
+            "tag button + text Count must not match (AND, not replace)"
+        );
+        assert!(
+            find_element(&tree, None, r#"{"tag":"div","text":"+1"}"#).is_none(),
+            "tag div + text +1 must not match"
+        );
+        assert_eq!(
+            find_element(&tree, None, r#"{"text":"+1"}"#).map(|v| v["key"].clone()),
+            Some(serde_json::json!("0.0.0"))
+        );
+        assert_eq!(
+            find_element(&tree, None, r#"{"tag":"button"}"#).map(|v| v["key"].clone()),
+            Some(serde_json::json!("0.0.0"))
+        );
+    }
+
     /// `FIND` без совпадения → `None`; невалидный JSON → `None`.
     #[test]
     fn find_element_no_match_and_bad_json() {

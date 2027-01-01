@@ -104,6 +104,9 @@ fn do_add(
     for req in &plan.requires {
         edit::add_dep_to_feature(&mut doc, &plan.feature, &req.name)?;
     }
+    // Variant A: гарантируем, что фича достижима из `default` — иначе компонент
+    // окажется в «мёртвой» фиче, которую никто не включает.
+    edit::ensure_feature_reachable_from_default(&mut doc, &plan.feature)?;
     std::fs::write(&cargo_path, doc.to_string())?;
 
     // Этап 2 Plugin API: если `--force` «вытеснил» прежних владельцев общих
@@ -115,6 +118,14 @@ fn do_add(
     }
     lock.write(project_root)?;
 
+    #[cfg(feature = "archive")]
+    if matches!(
+        plan.component.source,
+        crate::fetch::SourceKind::Store | crate::fetch::SourceKind::Pack
+    ) && let Ok((store_root, _)) = crate::store::default_store_root()
+    {
+        let _ = crate::store::configure_project_store_source(project_root, &store_root);
+    }
     let verified = !opts.no_verify;
     if verified {
         cargo_cmd::run_check(runner, project_root, false)?;

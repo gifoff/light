@@ -7,8 +7,12 @@ use light_fw_cli_core::check::build_check_report;
 #[derive(clap::Args)]
 pub struct CheckArgs {
     /// Каталог проекта (содержит `Cargo.toml`).
-    #[arg(default_value = ".")]
-    pub path: PathBuf,
+    #[arg(value_name = "PATH")]
+    pub path: Option<PathBuf>,
+
+    /// Каталог проекта (алиас позиционного аргумента).
+    #[arg(long = "path", value_name = "PATH", conflicts_with = "path")]
+    pub path_flag: Option<PathBuf>,
 
     /// Формат вывода.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -38,7 +42,11 @@ pub struct CheckArgs {
 /// Всегда печатает отчёт. Возвращает код 1 при `--strict` (если есть доступные,
 /// неизвестные или конфликты) либо при ошибке разбора шаблонов.
 pub fn run(args: CheckArgs) -> anyhow::Result<i32> {
-    let report = build_check_report(&args.path)?;
+    let path = args
+        .path_flag
+        .or(args.path)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let report = build_check_report(&path)?;
     match args.format {
         OutputFormat::Text => print!("{}", report.to_text()),
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report.to_json())?),

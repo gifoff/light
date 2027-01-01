@@ -192,6 +192,60 @@ mod tests {
         assert!(result.is_empty());
     }
 
+    /// BUG-10 (регрессия): конфликт по тегу должен обнаруживаться, даже когда
+    /// «установленный» компонент — **опциональная реестровая** зависимость.
+    ///
+    /// `light-widget-datepicker` вер. `0.1.0` не опубликована, поэтому
+    /// `cargo metadata` падает (`no matching package`); старый код возвращал
+    /// пустой `load_installed` → конфликта не было. Новый код синтезирует
+    /// установленные компоненты из манифеста по встроенному реестру, поэтому
+    /// конфликт по `datepicker` обнаруживается.
+    #[test]
+    fn check_tag_conflict_detects_optional_dependency() {
+        let root = temp_dir("optional-tag-conflict");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\n\
+             light-widget-datepicker = { version = \"0.1.0\", optional = true }\n",
+        )
+        .expect("write");
+
+        let component = ResolvedComponent {
+            name: "light-fw-datepicker".to_string(),
+            version: semver::Version::new(0, 2, 0),
+            core: semver::VersionReq::STAR,
+            light_features: Vec::new(),
+            provides: crate::manifest::Provides {
+                elements: vec!["datepicker".to_string()],
+                attributes: Vec::new(),
+                directives: Vec::new(),
+            },
+            requires: Vec::new(),
+            conflicts: Vec::new(),
+            source: SourceKind::CratesIo,
+            path: None,
+        };
+        let opts = AddOptions::default();
+        match check_tag_conflict(&component, &root, &opts) {
+            Err(Error::Conflict {
+                tag,
+                existing_crate,
+                new_crate,
+            }) => {
+                assert_eq!(tag, "datepicker");
+                assert_eq!(existing_crate, "light-widget-datepicker");
+                assert_eq!(new_crate, "light-fw-datepicker");
+            }
+            Ok(priorities) => panic!(
+                "ожидался Conflict (опциональный light-widget-datepicker должен конфликтовать), \
+                 получено {:?} приоритетов",
+                priorities
+            ),
+            Err(e) => panic!("ожидался Conflict, получено: {e:?}"),
+        }
+    }
+
     #[test]
     fn plans_workspace_component() {
         let app = workspace_fixture("plan");
@@ -290,6 +344,65 @@ mod tests {
 
         let calls = runner.calls.lock().expect("lock").clone();
         assert!(calls.iter().any(|c| c == "cargo check --quiet"));
+    }
+
+    /// Variant A (регрессия): новый компонент привязан к фиче, которой нет в
+    /// `default` — создаётся `default = ["<feature>"]`, чтобы компонент был
+    /// активен при включённых дефолтных фичах. Без этого `light add` кладёт
+    /// компонент в «мертвую» фичу, которую никто не включает.
+    #[test]
+    fn add_ensures_feature_reachable_from_default() {
+        let app = workspace_fixture("variant-a-default");
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
+        assert_eq!(plan.feature, "element-form");
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            text.contains("element-form = [\"dep:light-fw-element-form\"]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("default = [\"element-form\"]"),
+            "default должен включать element-form: {text}"
+        );
+    }
+
+    /// Variant A: фича уже достижима из `default` (`default = ["full"]`) —
+    /// компонент кладётся в `full`, а `default` не трогаем (идемпотентность).
+    #[test]
+    fn add_to_aggregating_feature_keeps_existing_default() {
+        let app = workspace_fixture("variant-a-full");
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\n\n\
+             [features]\ndefault = [\"full\"]\nfull = [\"dep:light-fw-something\"]\n",
+        )
+        .expect("app manifest");
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
+        assert_eq!(plan.feature, "full");
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            text.contains("dep:light-fw-element-form"),
+            "компонент должен быть добавлен в full: {text}"
+        );
+        assert!(
+            text.contains("default = [\"full\"]"),
+            "default не должен меняться: {text}"
+        );
+        assert!(
+            !text.contains("default = [\"full\", \"element-form\"]"),
+            "default не должен получать element-form: {text}"
+        );
     }
 
     struct MockRemote {
@@ -495,6 +608,72 @@ mod tests {
         );
     }
 
+    /// ТЗ 0.25.0 S2.6a (C4): при несовместимости `plan_add` не запускает
+    /// скачивание `.crate` (счётчик `download_crate` = 0), а ошибка содержит
+    /// требуемые фичи и действие.
+    #[test]
+    fn incompatible_add_does_not_download_crate() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingRemote {
+            downloads: Arc<AtomicUsize>,
+        }
+        impl RemoteRegistry for CountingRemote {
+            fn download_crate(
+                &self,
+                _name: &str,
+                _version: &str,
+            ) -> std::result::Result<Vec<u8>, Error> {
+                self.downloads.fetch_add(1, Ordering::SeqCst);
+                Err(Error::Offline("mock: download".to_string()))
+            }
+        }
+        let reg = ComponentRegistry::builtin();
+        let entry = reg
+            .by_name("light-fw-element-form")
+            .expect("bundled component");
+        let required = entry.core_requirement.clone();
+        let installed = required
+            .comparators
+            .first()
+            .and_then(|c| c.minor)
+            .map(|m| format!("0.{}.0", m.saturating_sub(1)))
+            .unwrap_or_else(|| "0.0.0".to_string());
+        let app = old_core_app("no-download");
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(CountingRemote {
+                downloads: Arc::clone(&downloads),
+            }),
+        );
+        let err = plan_add_with_catalog(
+            &app,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect_err("incompatible");
+        assert!(matches!(err, Error::Incompatible { .. }), "{err:?}");
+        let reason = err.to_string();
+        assert!(reason.contains(&required.to_string()), "{reason}");
+        assert!(reason.contains(&installed), "{reason}");
+        assert!(reason.contains("elements-form"), "feature hint: {reason}");
+        assert!(
+            reason.contains("light add light-fw-element-form@"),
+            "{reason}"
+        );
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            0,
+            "download .crate не должен вызываться"
+        );
+        let diag = err.diagnostic();
+        assert_eq!(diag.code, "incompatible");
+        assert!(diag.action.contains("light add"), "{}", diag.action);
+    }
+
     #[test]
     fn incompatible_core_with_remote_latest_is_used() {
         // Если на crates.io есть свежая версия компонента, она выбирается вместо
@@ -589,7 +768,7 @@ mod tests {
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.24\"\n",
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");
@@ -833,13 +1012,323 @@ mod tests {
 
     /// Новый компонент с `<progress>`: `progress` входит в `features["default"]`,
     /// а default-фичи включены — лишней `widget-progress` быть не должно.
+    /// Remote с версиями (S2.6b-2): latest = запись реестра, versions()
+    /// возвращает список по убыванию.
+    struct VersionsRemote {
+        versions: Vec<semver::Version>,
+        downloads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl RemoteRegistry for VersionsRemote {
+        fn latest_version_with(
+            &self,
+            name: &str,
+            _include_pre: bool,
+        ) -> Result<Option<semver::Version>, Error> {
+            if name == "light-fw-element-form" {
+                Ok(Some(semver::Version::new(0, 24, 0)))
+            } else {
+                Ok(None)
+            }
+        }
+        fn versions(
+            &self,
+            name: &str,
+            _include_pre: bool,
+        ) -> Result<Vec<crate::fetch::RegistryVersion>, Error> {
+            if name != "light-fw-element-form" {
+                return Ok(Vec::new());
+            }
+            Ok(self
+                .versions
+                .iter()
+                .map(|v| crate::fetch::RegistryVersion {
+                    version: v.clone(),
+                    yanked: false,
+                    crate_size: None,
+                })
+                .collect())
+        }
+        fn download_crate(&self, _name: &str, _version: &str) -> Result<Vec<u8>, Error> {
+            self.downloads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(Error::Offline("mock".to_string()))
+        }
+    }
+
+    fn old_core_23_app(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.23.0\"\n",
+        )
+        .expect("app manifest");
+        dir
+    }
+
+    #[test]
+    fn add_picks_max_compatible_version_when_latest_incompatible() {
+        let app = old_core_23_app("compatible-pick");
+        let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(VersionsRemote {
+                versions: vec![
+                    semver::Version::new(0, 24, 0),
+                    semver::Version::new(0, 23, 1),
+                    semver::Version::new(0, 23, 0),
+                ],
+                downloads: downloads.clone(),
+            }),
+        );
+        let plan = plan_add_with_catalog(
+            &app,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan picks 0.23.1");
+        assert_eq!(plan.component.version, semver::Version::new(0, 23, 1));
+        assert_eq!(
+            plan.dependency,
+            DependencyEntry::Version("0.23.1".to_string())
+        );
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn add_explicit_incompatible_version_is_not_substituted() {
+        let app = old_core_23_app("explicit-incompatible");
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(VersionsRemote {
+                versions: vec![
+                    semver::Version::new(0, 24, 0),
+                    semver::Version::new(0, 23, 1),
+                ],
+                downloads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+        );
+        let opts = AddOptions {
+            version: Some("0.24.0".to_string()),
+            ..Default::default()
+        };
+        let err = plan_add_with_catalog(&app, "light-fw-element-form", &opts, &catalog)
+            .expect_err("explicit incompatible");
+        assert!(matches!(err, Error::Incompatible { .. }), "{err:?}");
+        assert!(err.to_string().contains("несовместим"), "{err}");
+    }
+
+    #[test]
+    fn add_none_compatible_errors_without_changes_or_downloads() {
+        let app = old_core_23_app("none-compatible");
+        let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(VersionsRemote {
+                versions: vec![
+                    semver::Version::new(0, 24, 1),
+                    semver::Version::new(0, 24, 0),
+                ],
+                downloads: downloads.clone(),
+            }),
+        );
+        let err = plan_add_with_catalog(
+            &app,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect_err("none compatible");
+        assert!(matches!(err, Error::Incompatible { .. }), "{err:?}");
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
+            before
+        );
+        assert!(!app.join("light.lock").exists());
+    }
+
+    #[test]
+    fn add_pre_flag_respected_in_version_iteration() {
+        let versions = vec![
+            semver::Version::new(0, 24, 0),
+            semver::Version::parse("0.23.1-alpha.1").expect("pre"),
+            semver::Version::new(0, 23, 0),
+        ];
+        let app = old_core_23_app("pre-iteration-stable");
+        let catalog = Catalog::with_remote(
+            &app,
+            false,
+            Box::new(VersionsRemote {
+                versions: versions.clone(),
+                downloads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+        );
+        let plan = plan_add_with_catalog(
+            &app,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("stable pick");
+        assert_eq!(plan.component.version, semver::Version::new(0, 23, 0));
+        let app2 = old_core_23_app("pre-iteration-pre");
+        let catalog = Catalog::with_remote_pre(
+            &app2,
+            false,
+            Box::new(VersionsRemote {
+                versions,
+                downloads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+            true,
+        );
+        let opts = AddOptions {
+            include_pre: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app2, "light-fw-element-form", &opts, &catalog)
+            .expect("pre pick");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("0.23.1-alpha.1").expect("pre")
+        );
+    }
+
+    #[test]
+    fn choose_feature_ui_not_reused_from_icons_aggregator() {
+        let text = "[features]\nicons = [\"dep:light-fw-icons\"]\n";
+        assert_eq!(choose_feature(text, "light-fw-ui").unwrap(), "ui");
+    }
+
+    #[test]
+    fn effective_include_pre_from_core_prerelease() {
+        use crate::add::plan::effective_include_pre;
+        let stable = semver::Version::new(0, 25, 0);
+        let pre = semver::Version::parse("0.25.0-alpha.1").unwrap();
+        assert!(!effective_include_pre(
+            &AddOptions::default(),
+            Some(&stable)
+        ));
+        assert!(effective_include_pre(&AddOptions::default(), Some(&pre)));
+        assert!(effective_include_pre(
+            &AddOptions {
+                include_pre: true,
+                ..Default::default()
+            },
+            Some(&stable)
+        ));
+    }
+
+    struct PreAwareRemote {
+        versions: Vec<semver::Version>,
+    }
+    impl RemoteRegistry for PreAwareRemote {
+        fn latest_version_with(
+            &self,
+            name: &str,
+            include_pre: bool,
+        ) -> Result<Option<semver::Version>, Error> {
+            if name != "light-fw-element-form" {
+                return Ok(None);
+            }
+            let mut v = self.versions.clone();
+            v.sort();
+            let pick = if include_pre {
+                v.last().cloned()
+            } else {
+                v.iter().rfind(|x| x.pre.is_empty()).cloned()
+            };
+            Ok(pick)
+        }
+        fn versions(
+            &self,
+            name: &str,
+            _include_pre: bool,
+        ) -> Result<Vec<crate::fetch::RegistryVersion>, Error> {
+            if name != "light-fw-element-form" {
+                return Ok(Vec::new());
+            }
+            Ok(self
+                .versions
+                .iter()
+                .map(|v| crate::fetch::RegistryVersion {
+                    version: v.clone(),
+                    yanked: false,
+                    crate_size: None,
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn add_prerelease_core_picks_compatible_prerelease_not_stable() {
+        let dir = temp_dir("pre-core-pick");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.25.0-alpha.1\"\n\n\
+             [workspace]\n",
+        )
+        .expect("app manifest");
+        let versions = vec![
+            semver::Version::new(0, 24, 0),
+            semver::Version::parse("0.25.0-rc.2").unwrap(),
+        ];
+        let catalog =
+            Catalog::with_remote_pre(&dir, false, Box::new(PreAwareRemote { versions }), true);
+        let plan = plan_add_with_catalog(
+            &dir,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan picks prerelease");
+        assert_eq!(
+            plan.component.version,
+            semver::Version::parse("0.25.0-rc.2").unwrap(),
+            "prerelease core must not fall back to stable 0.24.0"
+        );
+    }
+
+    #[test]
+    fn add_stable_core_still_picks_stable() {
+        let dir = temp_dir("stable-core-pick");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.24.0\"\n",
+        )
+        .expect("app manifest");
+        let versions = vec![
+            semver::Version::new(0, 23, 0),
+            semver::Version::new(0, 24, 0),
+            semver::Version::parse("0.25.0-beta.1").unwrap(),
+        ];
+        let catalog = Catalog::with_remote(&dir, false, Box::new(PreAwareRemote { versions }));
+        let plan = plan_add_with_catalog(
+            &dir,
+            "light-fw-element-form",
+            &AddOptions::default(),
+            &catalog,
+        )
+        .expect("plan picks stable");
+        // Stable core 0.24: prerelease 0.25-beta is not picked; max
+        // compatible stable version wins.
+        assert_eq!(plan.component.version, semver::Version::new(0, 24, 0));
+    }
+
     #[test]
     fn plan_add_with_catalog_progress_default_does_not_require_feature() {
         let root = temp_dir("progress-default");
         std::fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-             [dependencies]\nlight-fw-core = \"0.24\"\n",
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
         )
         .expect("app manifest");
         std::fs::create_dir_all(root.join("templates")).expect("templates");

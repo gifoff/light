@@ -11,12 +11,15 @@ pub mod config;
 pub mod generate;
 /// Применение плана: `plan`, `require_cargo`, `scaffold`, `apply`.
 pub mod run;
+/// Маркер `AGENTS.md`, фингерпринт шаблонов и `update_agents`.
+pub mod sync;
 /// Типы данных для планирования и отчёта.
 pub mod types;
 
 pub use config::*;
 pub use generate::*;
 pub use run::*;
+pub use sync::*;
 pub use types::*;
 
 #[cfg(test)]
@@ -24,3 +27,6 @@ mod tests;
 /// Тесты `AGENTS.md`, генерируемого `light init` (ТЗ AGENTS-BUILD-01).
 #[cfg(test)]
 mod tests_agents;
+/// Тесты маркера/статуса/`update_agents` (ТЗ 0.25.0 S2.7a).
+#[cfg(test)]
+mod tests_sync;

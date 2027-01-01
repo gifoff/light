@@ -5,9 +5,129 @@
 //! формирование аргументов и поиск бинарного файла без реального запуска cargo.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostics::Diagnostic;
 use crate::error::{Error, Result};
 use crate::process::CommandRunner;
+
+/// Статус фазы сборки (стабильный JSON: `started|finished|failed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildPhaseStatus {
+    /// Фаза началась.
+    Started,
+    /// Фаза успешно завершена.
+    Finished,
+    /// Фаза завершилась ошибкой.
+    Failed,
+}
+
+/// Событие/фаза сборки с длительностью (стабильная JSON-схема).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildEvent {
+    /// Имя фазы (`check_components`, `cargo_build`, `locate_binary`, …).
+    pub name: String,
+    /// Статус фазы.
+    pub status: BuildPhaseStatus,
+    /// Длительность фазы в миллисекундах.
+    pub duration_ms: u64,
+    /// Дополнительная деталь (опускается в JSON, если `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Тайминги сборки: список фаз и общее время.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildTimings {
+    /// Фазы сборки.
+    pub phases: Vec<BuildEvent>,
+    /// Общее время в миллисекундах.
+    pub total_ms: u64,
+}
+
+impl BuildTimings {
+    /// Пустые тайминги.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Записывает завершённую/проваленную фазу (длительность — из `Instant`).
+    pub fn record(
+        &mut self,
+        name: impl Into<String>,
+        status: BuildPhaseStatus,
+        started: Instant,
+        detail: Option<String>,
+    ) {
+        self.phases.push(BuildEvent {
+            name: name.into(),
+            status,
+            duration_ms: started.elapsed().as_millis() as u64,
+            detail,
+        });
+    }
+
+    /// Итоговое время от старта сборки.
+    pub fn finish(&mut self, started: Instant) {
+        self.total_ms = started.elapsed().as_millis() as u64;
+    }
+}
+
+/// Итоговый отчёт сборки (`light build --json` — ровно один объект).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildReport {
+    /// Успешна ли сборка.
+    pub ok: bool,
+    /// Суммарное время в миллисекундах.
+    pub total_ms: u64,
+    /// Фазы сборки.
+    pub phases: Vec<BuildEvent>,
+    /// Путь к собранному бинарнику (если определён).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    /// Размер бинарника в байтах (если файл найден).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Диагностика ошибки (если `ok == false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Diagnostic>,
+}
+
+impl BuildReport {
+    /// Создаёт отчёт из таймингов.
+    pub fn from_timings(ok: bool, timings: &BuildTimings) -> Self {
+        Self {
+            ok,
+            total_ms: timings.total_ms,
+            phases: timings.phases.clone(),
+            binary: None,
+            size: None,
+            error: None,
+        }
+    }
+
+    /// Компактная JSON-строка (одна строка, стабильный порядок полей).
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// Печатать ли человекочитаемый прогресс/статус (`--quiet`/`--json` — нет).
+pub fn human_status_enabled(quiet: bool, json: bool) -> bool {
+    !quiet && !json
+}
+
+/// Форматирует длительность в миллисекундах для человекочитаемых логов.
+pub fn format_timing_ms(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.2} s", ms as f64 / 1000.0)
+    }
+}
 
 /// Опции сборки.
 #[derive(Debug, Clone, Default)]
@@ -20,6 +140,8 @@ pub struct BuildOptions {
     pub no_default_features: bool,
     /// Дополнительные аргументы, передаваемые в `cargo build` как есть.
     pub extra_cargo_args: Vec<String>,
+    /// Подавить прогресс/спиннер (`--quiet` или `--json`).
+    pub quiet: bool,
 }
 
 impl BuildOptions {
@@ -60,7 +182,12 @@ pub fn run_build(
     } else {
         "Сборка (cargo build)"
     };
-    let output = runner.run_with_progress("cargo", &build_args(opts), Some(cwd), label)?;
+    let args = build_args(opts);
+    let output = if opts.quiet {
+        runner.run("cargo", &args, Some(cwd))?
+    } else {
+        runner.run_with_progress("cargo", &args, Some(cwd), label)?
+    };
     if !output.success() {
         return Err(Error::CommandFailed {
             program: "cargo build".to_string(),
@@ -193,5 +320,67 @@ mod tests {
         let expected = dir.join("release").join("nothere.exe");
         let found = locate_binary(&dir, "nothere", true).unwrap();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn build_report_json_schema() {
+        let start = Instant::now();
+        let mut timings = BuildTimings::new();
+        timings.record("check_components", BuildPhaseStatus::Finished, start, None);
+        timings.total_ms = 42;
+        let mut report = BuildReport::from_timings(true, &timings);
+        report.binary = Some("target/release/app".to_string());
+        report.size = Some(1024);
+        let json = report.to_json();
+        assert!(!json.contains('\n'), "one line: {json}");
+        let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["total_ms"], 42);
+        assert_eq!(v["phases"][0]["name"], "check_components");
+        assert_eq!(v["phases"][0]["status"], "finished");
+        assert!(v["phases"][0]["duration_ms"].is_u64());
+        assert!(v["phases"][0].get("detail").is_none(), "detail omitted");
+        assert_eq!(v["binary"], "target/release/app");
+        assert_eq!(v["size"], 1024);
+        assert!(v.get("error").is_none());
+        // Стабильная схема десериализуется обратно.
+        let back: BuildReport = serde_json::from_str(&json).expect("roundtrip");
+        assert_eq!(back, report);
+    }
+
+    #[test]
+    fn build_report_error_diagnostic_in_json() {
+        let mut report = BuildReport::from_timings(false, &BuildTimings::new());
+        report.error = Some(Diagnostic::new(
+            "command_failed",
+            "команда `cargo build` завершилась с кодом 101",
+            "ошибка компиляции",
+            "исправьте ошибки и повторите `light build`",
+        ));
+        let v: serde_json::Value = serde_json::from_str(&report.to_json()).expect("json");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"]["code"], "command_failed");
+        assert_eq!(
+            v["error"]["what"],
+            "команда `cargo build` завершилась с кодом 101"
+        );
+        assert_eq!(v["error"]["why"], "ошибка компиляции");
+        assert!(
+            v["error"]["action"]
+                .as_str()
+                .unwrap()
+                .contains("light build")
+        );
+    }
+
+    #[test]
+    fn timing_formatting_and_quiet_decision() {
+        assert_eq!(format_timing_ms(0), "0 ms");
+        assert_eq!(format_timing_ms(999), "999 ms");
+        assert_eq!(format_timing_ms(1500), "1.50 s");
+        assert!(human_status_enabled(false, false));
+        assert!(!human_status_enabled(true, false));
+        assert!(!human_status_enabled(false, true));
+        assert!(!human_status_enabled(true, true));
     }
 }

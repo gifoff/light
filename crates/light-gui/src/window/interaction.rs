@@ -63,7 +63,7 @@ impl WindowState {
                 self.invalidate();
             }
             Some(ClickAction::FocusField { key, value, caret }) => {
-                self.focused = Some(key.to_owned());
+                self.set_focused(Some(key.to_owned()));
                 self.editing = value;
                 self.caret = caret;
                 self.anchor = Some(caret);
@@ -86,7 +86,7 @@ impl WindowState {
                     let _ = self.window.drag_window();
                     return;
                 }
-                if self.focused.take().is_some() {
+                if self.clear_focus() {
                     self.invalidate();
                 }
             }

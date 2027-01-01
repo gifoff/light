@@ -25,9 +25,54 @@ use winit::event_loop::EventLoopProxy;
 #[cfg(all(feature = "async-runtime", feature = "window"))]
 static DEVTOOLS_PROXY: OnceLock<EventLoopProxy<crate::async_runtime::UserEvent>> = OnceLock::new();
 
+/// Идентификатор окна-цели DevTools (Value Object, ТЗ 0.25.0 S2.3).
+///
+/// Соответствует префиксу `@<id> ` в протоколе и флагу `--window <id>` в CLI.
+/// В `App::tokens` конвертируется в [`light_vdom::window_backend::WindowToken`]
+/// в одном месте ([`WindowTarget::token`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowTarget(pub u32);
+
+impl WindowTarget {
+    /// Токен окна (`WindowToken`) для резолва через `App::tokens`.
+    pub(crate) fn token(self) -> light_vdom::window_backend::WindowToken {
+        self.0 as light_vdom::window_backend::WindowToken
+    }
+}
+
 /// Команда управления, отправляемая из TCP-сервера в UI-поток.
 #[derive(Debug)]
 pub enum DevToolsCommand {
+    /// Обёртка адресации окна (Decorator, ТЗ 0.25.0 S2.3): `@<id> <inner>`
+    /// выполняется в окне с токеном `target` без fallback на активное окно.
+    Targeted {
+        /// Окно-цель из префикса `@<id>`.
+        target: WindowTarget,
+        /// Исходная команда.
+        inner: Box<DevToolsCommand>,
+    },
+    /// ТЗ 0.25.0 S2.3: список окон приложения (`WINDOWS`) в формате снимка:
+    /// `{"windows":[{"id","active","rect"}]}`.
+    Windows {
+        /// Канал возврата: JSON-строка.
+        response_tx: std::sync::mpsc::Sender<Option<String>>,
+    },
+    /// ТЗ 0.25.0 S2.3: сделать окно с токеном `target` активным (`FOCUS`).
+    Focus {
+        /// Окно-цель (должно существовать в `App::tokens`).
+        target: WindowTarget,
+        /// Канал возврата: `true` — окно найдено и активировано.
+        response_tx: std::sync::mpsc::Sender<bool>,
+    },
+    /// ТЗ 0.25.0 S2.3: выбрать значение `<select>` по ключу (`SELECT`).
+    Select {
+        /// Ключ узла `<select>`.
+        key: String,
+        /// Значение опции (`SelectOption.value`).
+        value: String,
+        /// Канал возврата: `Some("ok:true")` / `Some("error: ...")`.
+        response_tx: std::sync::mpsc::Sender<Option<String>>,
+    },
     /// Симулировать клик по элементу с ключом `key`
     /// (вызывает [`Component::dispatch`] с [`Event::Click`](light_vdom::Event::Click)).
     ///
@@ -233,21 +278,25 @@ impl DevToolsCommand {
     /// guard он держит приложение в постоянном redraw-цикле (≈2 fps в простое)
     /// и искажает метрики Phase C.
     pub(crate) fn needs_redraw(&self) -> bool {
-        !matches!(
-            self,
+        match self {
+            Self::Targeted { inner, .. } => inner.needs_redraw(),
             Self::Tree { .. }
-                | Self::LayoutCmd { .. }
-                | Self::Find { .. }
-                | Self::SaveState
-                | Self::SaveAll { .. }
-                | Self::Shutdown
-        )
+            | Self::LayoutCmd { .. }
+            | Self::Find { .. }
+            | Self::Windows { .. }
+            | Self::SaveState
+            | Self::SaveAll { .. }
+            | Self::Shutdown => false,
+            _ => true,
+        }
     }
 }
 
 /// Метрики производительности (FPS, frame, diff, layout, click),
 /// ТЗ 0.23.0 (Phase C).
 pub mod metrics;
+/// Чистая проверка выбора `<select>` (ТЗ 0.25.0 S2.3).
+pub mod select;
 /// Сериализация дерева и раскладки для DevTools.
 pub mod serialize;
 /// TCP-сервер для DevTools: отдаёт последний JSON-снимок по построчному
@@ -257,6 +306,7 @@ pub mod server;
 pub mod snapshot;
 
 pub use metrics::{DevToolsMetrics, DurationStats};
+pub use select::{SelectError, validate_select};
 pub use serialize::*;
 pub use snapshot::*;
 

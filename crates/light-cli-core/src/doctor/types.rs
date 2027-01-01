@@ -19,6 +19,42 @@ pub struct DoctorIssue {
     pub severity: Severity,
     /// Описание.
     pub message: String,
+    /// Действие для исправления (аддитивно; отсутствует для старых замечаний).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
+impl DoctorIssue {
+    /// Замечание без действия.
+    pub fn new(severity: Severity, message: String) -> Self {
+        Self {
+            severity,
+            message,
+            action: None,
+        }
+    }
+
+    /// Замечание с действием.
+    pub fn with_action(severity: Severity, message: String, action: String) -> Self {
+        Self {
+            severity,
+            message,
+            action: Some(action),
+        }
+    }
+}
+
+/// Состояние реестра (`light.config.json` + встроенный реестр).
+#[derive(Debug, Clone, Serialize)]
+pub struct RegistryInfo {
+    /// URL реестра из конфига (или дефолтный).
+    pub url: String,
+    /// Конфиг валиден (файл отсутствует — дефолт, не ошибка).
+    pub valid: bool,
+    /// Встроенный реестр не пуст и разбирается.
+    pub builtin_ok: bool,
+    /// Сетевые проверки пропущены (`--offline`).
+    pub offline: bool,
 }
 
 /// Данные об окружении.
@@ -49,6 +85,10 @@ pub struct ProjectSection {
     pub lockfile_present: bool,
     /// Актуален ли `light.lock` (если он есть).
     pub lockfile_actual: bool,
+    /// Версия формата `light.lock` (аддитивно; `null` если непарсится).
+    pub lock_version: Option<u32>,
+    /// Аддитивные проблемы `light.lock` (shared verify helper).
+    pub lock_issues: Vec<crate::lockfile::LockIssue>,
     /// Версия ядра проекта (если определена).
     pub core_version: Option<String>,
 }
@@ -64,13 +104,34 @@ pub struct ComponentStatus {
     pub compatible: bool,
 }
 
+/// Доступность локальных источников (аддитивно, S3.4a).
+#[derive(Debug, Clone, Serialize)]
+pub struct SourcesSection {
+    /// Каталог паков (`LIGHT_PACKS` или `<project>/packs`), если есть.
+    pub pack_dir: Option<String>,
+    /// Есть ли каталог паков.
+    pub pack_available: bool,
+    /// Корень store (`LIGHT_STORE` или default), если определён.
+    pub store_root: Option<String>,
+    /// Количество записей в store.
+    pub store_entries: usize,
+    /// Есть ли store.
+    pub store_available: bool,
+    /// Порядок источников разрешения.
+    pub order: Vec<String>,
+}
+
 /// Полный отчёт `light doctor`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
     /// Окружение.
     pub environment: EnvironmentSection,
+    /// Локальные источники (аддитивно).
+    pub sources: SourcesSection,
     /// Проект.
     pub project: ProjectSection,
+    /// Реестр (аддитивно).
+    pub registry: RegistryInfo,
     /// Компоненты.
     pub components: Vec<ComponentStatus>,
     /// Замечания.
@@ -103,6 +164,13 @@ impl DoctorReport {
         }
         out.push_str(&format!("  · light {}\n", self.environment.cli));
 
+        out.push_str(&format!(
+            "\nИсточники: pack={} store={} entries={} order={}\n",
+            self.sources.pack_available,
+            self.sources.store_available,
+            self.sources.store_entries,
+            self.sources.order.join(" -> ")
+        ));
         out.push_str("\nПроект:\n");
         if self.project.cargo_toml {
             out.push_str("  ✓ Cargo.toml найден\n");
@@ -156,6 +224,9 @@ impl DoctorReport {
                 Severity::Warning => "⚠",
             };
             out.push_str(&format!("  {mark} {}\n", issue.message));
+            if let Some(action) = &issue.action {
+                out.push_str(&format!("      → {action}\n"));
+            }
         }
 
         out.push_str("\n────────────────────────────────────────\n");

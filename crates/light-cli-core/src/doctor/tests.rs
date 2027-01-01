@@ -10,6 +10,7 @@ mod tests {
         cargo: Option<semver::Version>,
         rustup: Option<semver::Version>,
         network: bool,
+        offline: bool,
     }
 
     impl EnvironmentProbe for MockProbe {
@@ -25,6 +26,9 @@ mod tests {
         fn network_reachable(&self) -> bool {
             self.network
         }
+        fn is_offline(&self) -> bool {
+            self.offline
+        }
     }
 
     fn ok_probe() -> MockProbe {
@@ -33,6 +37,7 @@ mod tests {
             cargo: Some(semver::Version::new(1, 80, 0)),
             rustup: Some(semver::Version::new(1, 27, 0)),
             network: true,
+            offline: false,
         }
     }
 
@@ -168,7 +173,7 @@ mod tests {
         write_project(
             &dir,
             "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n\
-             [dependencies]\nlight = \"^0.24\"\nlight-fw-ui = \"0.24.0\"\n",
+             [dependencies]\nlight = \"^0.25\"\nlight-fw-ui = \"0.25.0-alpha.1\"\n",
             &[("app.html", "<dialog></dialog>")],
         );
         let report = doctor(&dir, &ok_probe()).expect("doctor");
@@ -180,10 +185,10 @@ mod tests {
         );
         let ui = &report.components[0];
         assert_eq!(ui.name, "light-fw-ui");
-        // Совместимо: registry core ^0.24, ядро ^0.24 → compatible=true.
+        // Совместимо: registry core ^0.25, ядро ^0.25 → compatible=true.
         assert!(
             ui.compatible,
-            "light-fw-ui должен быть совместим с core ^0.24"
+            "light-fw-ui должен быть совместим с core ^0.25"
         );
         assert!(
             !report.has_errors(),
@@ -212,23 +217,23 @@ mod tests {
         );
     }
 
-    /// FIX8b: проект с `light-fw-ui` (core = `^0.24`) на ядре
-    /// `0.24.0-alpha.1` обязан показывать компонент БЕЗ флага «несовместим».
+    /// FIX8b: проект с `light-fw-ui` (core = `^0.25`) на ядре
+    /// `0.25.0-alpha.1` обязан показывать компонент БЕЗ флага «несовместим».
     /// До фикса `checks.rs` матчил requirement против сырой pre-release версии,
-    /// и формальный semver 2.0 исключал её из release-требования `^0.24`.
+    /// и формальный semver 2.0 исключал её из release-требования `^0.25`.
     #[test]
     fn doctor_accepts_prerelease_core_with_release_requirement() {
         let dir = temp_dir("prerelease-core");
         write_project(
             &dir,
             "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n\
-             [dependencies]\nlight = \"0.24.0-alpha.1\"\nlight-fw-ui = \"0.24.0-alpha.1\"\n",
+             [dependencies]\nlight = \"0.25.0-alpha.1\"\nlight-fw-ui = \"0.25.0-alpha.1\"\n",
             &[("app.html", "<dialog></dialog>")],
         );
         let report = doctor(&dir, &ok_probe()).expect("doctor");
         assert_eq!(
             report.project.core_version.as_deref(),
-            Some("0.24.0-alpha.1"),
+            Some("0.25.0-alpha.1"),
             "ядро должно распознаться как pre-release"
         );
         let ui = report
@@ -238,7 +243,7 @@ mod tests {
             .unwrap_or_else(|| panic!("ожидался light-fw-ui: {:?}", report.components));
         assert!(
             ui.compatible,
-            "light-fw-ui обязан быть совместим с core 0.24.0-alpha.1 (единое правило pre-release)"
+            "light-fw-ui обязан быть совместим с core 0.25.0-alpha.1 (единое правило pre-release)"
         );
         assert!(!report.has_errors(), "все в порядке: {:?}", report.issues);
     }
@@ -248,6 +253,205 @@ mod tests {
         let dir = temp_dir("no-manifest");
         let report = doctor(&dir, &ok_probe()).expect("doctor");
         assert!(report.has_errors());
+    }
+
+    #[test]
+    fn modern_project_missing_lockfile_is_warning_with_action() {
+        let dir = temp_dir("modern-no-lock");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight-fw = \"0.24\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(!report.has_errors(), "{:?}", report.issues);
+        assert!(
+            report.issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("light.lock")
+                    && i.action.as_deref() == Some("light lock")
+            }),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn stale_lockfile_is_warning_with_action() {
+        let dir = temp_dir("stale-lock");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight-fw = \"0.24\"\nlight-fw-ui = \"0.24.0\"\n",
+            &[("app.html", "<dialog></dialog>")],
+        );
+        fs::write(dir.join("light.lock"), "version = 1\ncore = \"0.0.0\"\n")
+            .expect("write stale lock");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            report.issues.iter().any(|i| {
+                i.message.contains("устарел") && i.action.as_deref() == Some("light lock")
+            }),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn missing_light_features_is_error_with_action() {
+        let dir = temp_dir("missing-features");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight-fw = { version = \"0.24\", default-features = false }\nlight-fw-element-form = \"0.24.0\"\n",
+            &[("app.html", "<checkbox></checkbox>")],
+        );
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            report.issues.iter().any(|i| {
+                i.severity == Severity::Error
+                    && i.message.contains("elements-form")
+                    && i.action.as_deref().is_some_and(|a| a.contains("light add"))
+            }),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn bad_light_config_is_registry_issue() {
+        let dir = temp_dir("bad-config");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        fs::write(dir.join("light.config.json"), "{ broken").expect("write config");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(!report.registry.valid, "{:?}", report.registry);
+        assert!(report.registry.builtin_ok);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("light.config.json")),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn offline_skips_registry_network_check() {
+        let dir = temp_dir("offline-registry");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        let mut probe = ok_probe();
+        probe.network = false;
+        probe.offline = true;
+        let report = doctor(&dir, &probe).expect("doctor");
+        assert!(report.registry.offline);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("реестр") && i.message.contains("недоступен")),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn vendor_requires_and_conflicts_are_reported() {
+        let dir = temp_dir("vendor-deps");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nlight-fw = \"0.24\"\nlight-fw-element-form = \"0.24.0\"\nlight-fw-ui = \"0.24.0\"\n",
+            &[("app.html", "<checkbox></checkbox>")],
+        );
+        let vendor = dir.join("vendor").join("light-fw-element-form");
+        fs::create_dir_all(&vendor).expect("vendor dir");
+        fs::write(
+            vendor.join("Cargo.toml"),
+            "[package]\nname = \"light-fw-element-form\"\nversion = \"0.24.0\"\nedition = \"2021\"\n\n\
+             [package.metadata.light]\nkind = \"element\"\ndisplay-name = \"Form\"\ncore = \"^0.24\"\n\n\
+             [package.metadata.light.requires]\ncomponents = [\"light-fw-behavior-validation ^0.24\"]\n\n\
+             [package.metadata.light.provides]\nelements = [\"checkbox\"]\n",
+        )
+        .expect("vendor manifest");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            report.issues.iter().any(|i| {
+                i.message.contains("light-fw-behavior-validation")
+                    && i.action.as_deref() == Some("light add light-fw-behavior-validation")
+            }),
+            "{:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn outdated_agents_md_is_warning_with_action() {
+        let dir = temp_dir("agents-outdated");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        fs::write(dir.join("AGENTS.md"), "# AGENTS.md\n").expect("write stale AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            report.issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("AGENTS.md устарел")
+                    && i.action.as_deref() == Some("light init --update-agents")
+            }),
+            "{:?}",
+            report.issues
+        );
+        assert!(!report.has_errors());
+        // JSON includes the issue action.
+        let value = report.to_json();
+        assert!(
+            value["issues"]
+                .as_array()
+                .map(|arr| arr
+                    .iter()
+                    .any(|i| i["action"] == "light init --update-agents"))
+                .unwrap_or(false),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn fresh_and_absent_agents_md_have_no_agents_warning() {
+        let dir = temp_dir("agents-fresh");
+        write_project(
+            &dir,
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[workspace]\n\n[dependencies]\nlight = \"0.1\"\n",
+            &[("app.html", "<div></div>")],
+        );
+        let fresh = crate::init::render_agents_md("p", env!("CARGO_PKG_VERSION"), &[], false);
+        fs::write(dir.join("AGENTS.md"), fresh).expect("write fresh AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor");
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("AGENTS.md устарел")),
+            "{:?}",
+            report.issues
+        );
+        fs::remove_file(dir.join("AGENTS.md")).expect("remove AGENTS.md");
+        let report = doctor(&dir, &ok_probe()).expect("doctor absent");
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.message.contains("AGENTS.md устарел")),
+            "{:?}",
+            report.issues
+        );
     }
 
     #[test]

@@ -2,14 +2,15 @@ use std::path::{Path, PathBuf};
 
 #[cfg(feature = "network")]
 use super::http::{
-    fetch_crate_archive, fetch_crates_io_search_with, fetch_crates_io_with, fetch_owners,
+    fetch_crate_archive, fetch_crates_io_search_with, fetch_crates_io_versions_with,
+    fetch_crates_io_with, fetch_owners,
 };
 use crate::error::{Error, Result};
 use crate::manifest::Provides;
 #[cfg(feature = "network")]
 use crate::registry_config::RegistryConfig;
 /// Источник, из которого разрешён компонент.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SourceKind {
     /// Локальный член workspace.
     Workspace,
@@ -17,6 +18,10 @@ pub enum SourceKind {
     Vendor,
     /// Опубликованный крейт на crates.io.
     CratesIo,
+    /// Подписанный локальный пак (`.lightpack`).
+    Pack,
+    /// Установленный в локальный store крейт.
+    Store,
 }
 
 impl SourceKind {
@@ -26,6 +31,8 @@ impl SourceKind {
             SourceKind::Workspace => "workspace",
             SourceKind::Vendor => "vendor",
             SourceKind::CratesIo => "crates.io",
+            SourceKind::Pack => "pack",
+            SourceKind::Store => "store",
         }
     }
 }
@@ -87,6 +94,17 @@ pub struct CrateSearchResult {
     pub owners: Vec<String>,
 }
 
+/// Версия крейта из реестра (из API `/api/v1/crates/<name>`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegistryVersion {
+    /// Версия крейта.
+    pub version: semver::Version,
+    /// Yanked-версия (исключается при выборе; оставлено для прозрачности).
+    pub yanked: bool,
+    /// Размер `.crate`-архива в байтах (из API; `null`, если отсутствует).
+    pub crate_size: Option<u64>,
+}
+
 /// Источник данных crates.io: версии и поиск.
 ///
 /// Трейт позволяет подменять сетевые запросы в тестах.
@@ -139,6 +157,16 @@ pub trait RemoteRegistry: Send + Sync {
     /// официальным.
     fn owners(&self, name: &str) -> Result<Vec<String>> {
         let _ = name;
+        Ok(Vec::new())
+    }
+
+    /// Возвращает список версий крейта из реестра (без yanked; pre-release
+    /// только при `include_pre = true`).
+    ///
+    /// Дефолт — пустой вектор: реализации, не знакомые со списком версий,
+    /// не предоставляют эту информацию.
+    fn versions(&self, name: &str, include_pre: bool) -> Result<Vec<RegistryVersion>> {
+        let _ = (name, include_pre);
         Ok(Vec::new())
     }
 
@@ -198,6 +226,18 @@ impl RemoteRegistry for CratesIoRegistry {
         #[cfg(not(feature = "network"))]
         {
             let _ = (query, per_page, include_pre);
+            Ok(Vec::new())
+        }
+    }
+
+    fn versions(&self, name: &str, include_pre: bool) -> Result<Vec<RegistryVersion>> {
+        #[cfg(feature = "network")]
+        {
+            fetch_crates_io_versions_with(name, &RegistryConfig::default_registry(), include_pre)
+        }
+        #[cfg(not(feature = "network"))]
+        {
+            let _ = (name, include_pre);
             Ok(Vec::new())
         }
     }
@@ -270,6 +310,18 @@ impl RemoteRegistry for RegistryClient {
         #[cfg(not(feature = "network"))]
         {
             let _ = (query, per_page, include_pre);
+            Ok(Vec::new())
+        }
+    }
+
+    fn versions(&self, name: &str, include_pre: bool) -> Result<Vec<RegistryVersion>> {
+        #[cfg(feature = "network")]
+        {
+            fetch_crates_io_versions_with(name, &self.config, include_pre)
+        }
+        #[cfg(not(feature = "network"))]
+        {
+            let _ = (name, include_pre);
             Ok(Vec::new())
         }
     }

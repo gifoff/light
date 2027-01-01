@@ -146,9 +146,30 @@ pub(super) struct WindowState {
     /// реестра [`crate::runtime`], используется при доставке событий через
     /// `on_event` (см. [`dispatch_custom_at`](Self::dispatch_custom_at)).
     pub(super) custom_instances: HashMap<String, Box<dyn light_vdom::plugins::CustomElement>>,
+    /// Теги экземпляров из `custom_instances` (идентичность key+tag при
+    /// переиспользовании между кадрами, см.
+    /// [`light_vdom::runtime::install_custom_instances`]).
+    pub(super) custom_instance_tags: HashMap<String, &'static str>,
 }
 
 impl WindowState {
+    /// Единая точка смены фокуса поля ввода: обновляет `focused` и пишет
+    /// смену ключа в журнал a11y (`focus_log` снимка DevTools).
+    pub(super) fn set_focused(&mut self, key: Option<String>) {
+        self.focused = key;
+        crate::a11y::record_focus_change(self.focused.as_deref());
+    }
+
+    /// Сбрасывает фокус поля (если был) и фиксирует смену в журнале.
+    pub(super) fn clear_focus(&mut self) -> bool {
+        if self.focused.take().is_some() {
+            crate::a11y::record_focus_change(None);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn dispatch(&self, key: &str, event: DomEvent) -> bool {
         set_active_window(self.token);
         set_current_window_token(self.token);
@@ -298,7 +319,7 @@ impl WindowState {
         if let Some(first) = result.first() {
             let field = first.key.clone();
             let message = first.message.clone();
-            self.focused = Some(field.clone());
+            self.set_focused(Some(field.clone()));
             #[cfg(feature = "a11y-winit")]
             {
                 self.a11y_focus = Some(field);
@@ -507,7 +528,7 @@ impl WindowState {
         let Some((key, value, index)) = self.field_at_cursor() else {
             return false;
         };
-        self.focused = Some(key.to_owned());
+        self.set_focused(Some(key.to_owned()));
         self.editing = value;
         let (start, end) = word_range(&self.editing, index);
         self.anchor = Some(start);

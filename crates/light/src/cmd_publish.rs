@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
 use anyhow::anyhow;
-use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::publish::{
     self, CratesIoProbe, PublishInvocation, RetryConfig, SystemSleeper, Workspace,
@@ -49,6 +48,8 @@ pub struct PublishArgs {
 }
 
 /// Публикует крейты воркспейса в crates.io в топологическом порядке.
+/// `unreachable_code` под `not(tui)`: интерактивный блок не компилируется.
+#[allow(unreachable_code)]
 pub fn run(args: PublishArgs) -> anyhow::Result<i32> {
     let cwd = std::env::current_dir()?;
     let runner = SystemRunner;
@@ -75,6 +76,10 @@ pub fn run(args: PublishArgs) -> anyhow::Result<i32> {
     }
 
     if !args.dry_run && !args.yes {
+        #[cfg(not(feature = "tui"))]
+        return Err(anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
+        ));
         if !std::io::stdin().is_terminal() {
             return Err(anyhow!(
                 "refusing to publish in non-interactive mode without --yes"
@@ -92,17 +97,22 @@ pub fn run(args: PublishArgs) -> anyhow::Result<i32> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let confirmed = Confirm::new()
-            .with_prompt(format!(
+        #[cfg(feature = "tui")]
+        let confirmed = crate::prompt::confirm(
+            format!(
                 "Publish {} crates to crates.io: {list}. Continue?",
                 plan.order.len()
-            ))
-            .default(false)
-            .interact()?;
+            ),
+            false,
+            "--yes",
+        )?;
+        #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
             return Ok(0);
         }
+        #[cfg(not(feature = "tui"))]
+        let _ = list;
     }
 
     let total_steps = if args.dry_run { 2 } else { 3 };

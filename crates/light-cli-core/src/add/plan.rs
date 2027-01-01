@@ -15,9 +15,22 @@ use crate::manifest::{
 use crate::metadata::load_installed;
 use crate::registry::ComponentInfo;
 
+/// Эффективный `include_pre`: явный `--pre` либо pre-release ядро проекта.
+/// Stable-проекты сохраняют stable-only поведение.
+pub(crate) fn effective_include_pre(opts: &AddOptions, core: Option<&semver::Version>) -> bool {
+    opts.include_pre || core.is_some_and(|v| !v.pre.is_empty())
+}
+
 /// Строит план добавления компонента `name` в проект `project_root`.
 pub fn plan_add(project_root: &Path, name: &str, opts: &AddOptions) -> Result<AddPlan> {
-    let catalog = Catalog::discover_with_pre(project_root, opts.offline, opts.include_pre);
+    let core = crate::manifest::resolve_core_version(project_root)
+        .ok()
+        .flatten();
+    let catalog = Catalog::discover_with_pre(
+        project_root,
+        opts.offline,
+        effective_include_pre(opts, core.as_ref()),
+    );
     plan_add_with_catalog(project_root, name, opts, &catalog)
 }
 
@@ -168,34 +181,66 @@ pub fn plan_add_with_catalog(
     // версии дают версию ядра.
     let core = crate::manifest::resolve_core_version(project_root)?;
     if let Some(core) = &core
-        && !component.core.matches(core)
+        && !crate::compatibility::core_matches(&component.core, core)
     {
+        // Явная `--version`: только валидация, никогда не подменяем версией.
+        if opts.version.is_some() {
+            let mv = opts
+                .version
+                .clone()
+                .unwrap_or_else(|| component.version.to_string());
+            return Err(Error::Incompatible {
+                component: name.to_string(),
+                reason: crate::compatibility::incompatible_reason(
+                    name,
+                    &component.core,
+                    core,
+                    &mv,
+                    &component.light_features,
+                ),
+            });
+        }
         // Ядро проекта несовместимо с версией из реестра (например, проект на
-        // 0.16, а реестр требует ^0.17). Не падаем сразу: пробуем найти свежую
-        // совместимую версию компонента — сначала в локальном workspace/vendor,
-        // затем на crates.io (через `remote`, без сети возвращает `None`).
-        // Если ничего нет — выдаём понятную ошибку с инструкцией.
-        let fresh = catalog
+        // 0.16, а реестр требует ^0.17). Ищем максимальную совместимую версию:
+        // сначала локальный workspace/vendor, затем `remote.versions()` по
+        // убыванию semver (`--pre` соблюдается). Если список версий есть и ни
+        // одна не совместима — ошибка; если списка нет — прежний fallback на
+        // последнюю remote-версию (C4).
+        let local = catalog
             .resolve_local(name)?
-            .and_then(|c| c.core.matches(core).then_some(c))
-            .or_else(|| catalog.resolve_remote_latest(name).ok().flatten());
-        component = match fresh {
+            .and_then(|c| crate::compatibility::core_matches(&c.core, core).then_some(c));
+        let compatible =
+            local.or_else(|| catalog.resolve_remote_compatible(name, core).ok().flatten());
+        let has_versions = catalog.has_remote_versions(name).unwrap_or(false);
+        component = match compatible {
             Some(fresh) => fresh,
-            None => {
-                let mv = opts
-                    .version
-                    .clone()
-                    .unwrap_or_else(|| component.version.to_string());
+            None if has_versions => {
                 return Err(Error::Incompatible {
                     component: name.to_string(),
-                    reason: format!(
-                        "Компонент {name} требует ядро {}, но в проекте {core}. \
-                         Обновите проект до версии ядра, совместимой с {}, \
-                         или установите компонент вручную: light add {name}@{mv}",
-                        component.core, component.core,
+                    reason: crate::compatibility::incompatible_reason(
+                        name,
+                        &component.core,
+                        core,
+                        &component.version.to_string(),
+                        &component.light_features,
                     ),
                 });
             }
+            None => match catalog.resolve_remote_latest(name).ok().flatten() {
+                Some(fresh) => fresh,
+                None => {
+                    return Err(Error::Incompatible {
+                        component: name.to_string(),
+                        reason: crate::compatibility::incompatible_reason(
+                            name,
+                            &component.core,
+                            core,
+                            &component.version.to_string(),
+                            &component.light_features,
+                        ),
+                    });
+                }
+            },
         };
     }
 

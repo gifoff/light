@@ -1,0 +1,379 @@
+## init
+Создать скелет нового проекта Light
+
+Usage: light init [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Имя нового проекта (оно же имя крейта)
+
+Options:
+      --path <PATH>          Каталог проекта (по умолчанию — `./<имя>`)
+      --minimal              Не создавать `.gitignore` и `light.lock`; остальной скелет создаётся как обычно (`Cargo.toml`, `src/main.rs`, `.cargo/config.toml`, `light.config.json`, `AGENTS.md`, `templates/...`). Для `--headless` набор свой (без GUI-файлов)
+      --with <COMPONENT>     Подключить компонент (`form`, `validation`). Можно указывать несколько раз
+      --template <TEMPLATE>  Готовый пример: `counter`, `todo` или `calculator`
+      --headless             ТЗ 0.21.0: headless-проект (для AI-агентов и serverless-скриптов): проект зависит только от `light-fw-core` (default-features = false) — без winit/window; `main.rs` содержит пример с `Property` + `watch`; не создаются `templates/` и `light.config.json`
+      --offline              Не обращаться к сети
+      --online               Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE)
+      --update-agents        Обновить `AGENTS.md` в существующем проекте по текущим шаблонам CLI; проект определяется `--path`, иначе позиционным `ИМЯ` как каталог, иначе текущий каталог
+  -h, --help                 Print help
+
+## check
+Проверить проект: используемые и отсутствующие компоненты
+
+Usage: light check [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]
+          Каталог проекта (содержит `Cargo.toml`)
+
+Options:
+      --path <PATH>
+          Каталог проекта (алиас позиционного аргумента)
+
+      --format <FORMAT>
+          Формат вывода
+          
+          [default: text]
+          [possible values: text, json]
+
+      --strict
+          Считать «Доступно», «Неизвестно» или «Конфликты» ошибкой (код возврата 1).
+          
+          Установленные/неиспользуемые компоненты **не** делают проверку проваленной в strict-режиме — это индикаторы, а не блокировщики.
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+## suggest
+Подсказать, какие компоненты добавить
+
+Usage: light suggest [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Каталог проекта (содержит `Cargo.toml`) [default: .]
+
+Options:
+      --format <FORMAT>  Формат вывода [default: text] [possible values: text, json]
+  -h, --help             Print help
+
+## search
+Найти компоненты на crates.io
+
+Usage: light search [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>  Поисковый запрос (например, `datepicker`)
+
+Options:
+      --limit <LIMIT>  Максимум результатов (по умолчанию 30) [default: 30]
+      --yes            Автоматически выбрать первый официальный компонент
+      --json           Вывод в JSON-формате (для скриптов)
+      --pre            Учитывать pre-release версии (по умолчанию только stable)
+      --offline        Не обращаться к сети: только pack/store/builtin результаты
+      --online         Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE)
+      --path <PATH>    Каталог проекта (содержит `Cargo.toml`), для проверки `already_installed` [default: .]
+  -h, --help           Print help
+
+## info
+Показать метаданные компонента Light (встроенный реестр + crates.io)
+
+Usage: light info [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Имя крейта компонента (например, `light-fw-element-form`)
+
+Options:
+      --json         Вывод в JSON-формате (для скриптов)
+      --path <PATH>  Каталог проекта (содержит `Cargo.toml`), для проверки совместимости с ядром [default: .]
+      --pre          Учитывать pre-release версии
+      --offline      Не обращаться к сети: только данные встроенного реестра
+      --online       Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE)
+  -h, --help         Print help
+
+## doctor
+Диагностика окружения и проекта
+
+Usage: light doctor [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Каталог проекта (содержит `Cargo.toml`) [default: .]
+
+Options:
+      --format <FORMAT>  Формат вывода [default: text] [possible values: text, json]
+      --offline          Не проверять доступность сети
+      --online           Проверять сеть (переопределяет --offline/LIGHT_OFFLINE)
+  -h, --help             Print help
+
+## add
+Установить компонент в проект
+
+Usage: light add [OPTIONS] <COMPONENT> [PATH]
+
+Arguments:
+  <COMPONENT>  Имя компонента (например, `light-fw-element-form`)
+  [PATH]       Каталог проекта (содержит `Cargo.toml`) [default: .]
+
+Options:
+      --version <VERSION>    Явная версия компонента
+  -y, --yes                  Не задавать вопросов
+      --dry-run              Показать план и не менять проект
+      --offline              Не обращаться к сети
+      --online               Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE)
+      --feature <FEATURE>    Фича, к которой привязать зависимость (по умолчанию — имя без `light-`)
+      --features <FEATURES>  Фичи самого добавляемого крейта (через запятую или несколько раз)
+      --no-verify            Не запускать `cargo check` после установки
+      --force                Разрешить «вытеснение» уже установленного компонента при конфликте по тегам элемента (`provides.elements`). Приоритет фиксируется в секции `[plugins]` файла `light.lock`
+      --pre                  Разрешить автоматический выбор pre-release версии (по умолчанию stable)
+  -h, --help                 Print help
+
+## remove
+Удалить компонент из проекта
+
+Usage: light remove [OPTIONS] <COMPONENT> [PATH]
+
+Arguments:
+  <COMPONENT>  Имя компонента
+  [PATH]       Каталог проекта (содержит `Cargo.toml`) [default: .]
+
+Options:
+  -y, --yes      Не задавать вопросов
+      --dry-run  Показать план и не менять проект
+      --offline  Не обращаться к сети
+  -h, --help     Print help
+
+## capabilities
+Показать возможности CLI (версия, платформа, протокол DevTools, команды)
+
+Usage: light capabilities [OPTIONS]
+
+Options:
+      --json  Выводить JSON (машиночитаемый формат)
+  -h, --help  Print help
+
+## lock
+Сгенерировать или обновить `light.lock`
+
+Usage: light lock [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Каталог проекта (содержит `Cargo.toml`) [default: .]
+
+Options:
+      --dry-run  Показать изменения и не писать файл
+      --check    Проверить `light.lock` без записи (v2, Cargo.toml/Cargo.lock/store)
+      --json     JSON-вывод для `--check` (аддитивно)
+  -h, --help     Print help
+
+## update
+Обновить компоненты до актуальных версий
+
+Usage: light update [OPTIONS] [PATH] [COMPONENT]
+
+Arguments:
+  [PATH]       Каталог проекта (содержит `Cargo.toml`) [default: .]
+  [COMPONENT]  Обновить только один компонент
+
+Options:
+      --all        Обновить все установленные компоненты (явный аналог режима без COMPONENT)
+  -y, --yes        Не задавать вопросов
+      --dry-run    Показать план и не менять проект
+      --no-verify  Не запускать `cargo check` после обновления
+  -h, --help       Print help
+
+## vendor
+Скопировать исходники компонентов в `vendor/`
+
+Usage: light vendor [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Каталог для исходников компонентов (позиционно)
+
+Options:
+      --path <PATH>  Каталог для исходников компонентов
+      --dry-run      Показать план и не копировать
+      --offline      Режим без сети
+  -h, --help         Print help
+
+## publish
+Опубликовать крейты воркспейса в crates.io
+
+Usage: light publish [OPTIONS] [CRATE]
+
+Arguments:
+  [CRATE]  Имя крейта для публикации (по умолчанию — весь воркспейс)
+
+Options:
+      --only <CRATE>   Имя крейта для публикации (эквивалент позиционного аргумента)
+      --dry-run        Проверить упаковку, не публикуя (используется `cargo package --list`)
+  -y, --yes            Не задавать вопросов
+      --allow-dirty    Разрешить грязное рабочее дерево
+      --token <TOKEN>  Токен реестра (по умолчанию — `cargo login`/`CARGO_REGISTRY_TOKEN`)
+      --no-verify      Не запускать `cargo verify` при публикации (по умолчанию)
+      --verify         Выполнить полную верификацию `cargo publish`
+      --skip-gates     Пропустить pre-flight гейты (`build`/`test`/`clippy`/`fmt`)
+  -h, --help           Print help
+
+## pack
+Signed deterministic component packs (build/inspect)
+
+Usage: light pack <COMMAND>
+
+Commands:
+  build    Build a deterministic signed pack
+  inspect  Inspect and verify a pack
+  keygen   Generate a new Ed25519 pack signing keypair
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+## store
+Local content-addressed store (list/verify/clean/path)
+
+Usage: light store <COMMAND>
+
+Commands:
+  path    Print resolved store root
+  list    List stored entries
+  verify  Verify stored entries
+  clean   Remove tmp/orphans
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+## build
+Собрать приложение в release-режиме (`light build [ПУТЬ]`)
+
+Usage: light build [OPTIONS] [PATH] [EXTRA]...
+
+Arguments:
+  [PATH]      Каталог проекта (по умолчанию — текущий) [default: .]
+  [EXTRA]...  Дополнительные аргументы cargo (передаются как есть)
+
+Options:
+  -r, --release              Релизная сборка (по умолчанию). Для отладочной — `--no-release`
+      --no-release           Не релизная сборка
+  -f, --features <FEATURES>  Фичи для включения (через запятую)
+      --no-default-features  Не включать дефолтные фичи
+      --yes                  Установить недостающие компоненты автоматически, не спрашивая
+      --no                   Не устанавливать недостающие компоненты автоматически: показать список и инструкции `light add`. Альтернативное имя: `--no-auto-install`
+      --json                 ТЗ 0.25.0 S2.6a: машиночитаемый вывод — ровно один JSON-объект (`BuildReport`: `ok`, `total_ms`, `phases[]`, `binary?`, `size?`, `error?`)
+      --quiet                ТЗ 0.25.0 S2.6a: подавить прогресс/человекочитаемый статус (ошибки остаются в stderr; итоговые строки о бинарнике сохраняются)
+      --offline              Не обращаться к сети при автоустановке компонентов
+      --online               Обращаться к сети при автоустановке (переопределяет --offline/LIGHT_OFFLINE)
+  -h, --help                 Print help
+
+## dev
+Разработать приложение Light с горячей перезагрузкой и восстановлением состояния (`light dev [ПАКЕТ] [аргументы cargo…]`)
+
+Usage: light dev [OPTIONS] [PACKAGE] [EXTRA_CARGO_ARGS]...
+
+Arguments:
+  [PACKAGE]
+          Пакет воркспейса, который запускается.
+          
+          Если не указан, `cargo run` запустит пакет по умолчанию (из текущего каталога).
+
+  [EXTRA_CARGO_ARGS]...
+          Дополнительные флаги cargo (включая `--`, если нужно передать аргументы самому приложению). Пример: `--release`
+
+Options:
+      --verbose
+          Включить подробные логи (debounce, hash-dedup, notify events)
+
+      --clean
+          Полный сброс кэша dev-сборки перед стартом (hot-build, hot-run, state и артефакты deps текущего пакета). Смысл — при смене версии фреймворка, когда auto-invalidation уже не помогает (например, переезд между ветками или ручная замена исходников light-fw-core)
+
+      --preserve-state
+          Сохранять state.json между ВСЕМИ запусками (в т.ч. cold start). Эквивалент LIGHT_PRESERVE_STATE=1. По умолчанию false
+
+      --agent
+          ТЗ 0.16.0: режим агента — автоматически создавать session recorder, логировать все DevTools-команды и генерировать summary.md при выходе
+
+      --yes
+          Установить недостающие компоненты автоматически, не спрашивая
+
+      --no
+          Не устанавливать недостающие компоненты автоматически: показать список и инструкции `light add`. Альтернативное имя: `--no-auto-install`
+
+      --no-web
+          ТЗ 0.18.0: не запускать web UI DevTools (по умолчанию включён)
+
+      --web-port <WEB_PORT>
+          ТЗ 0.18.0: порт web UI DevTools (по умолчанию 9228; при указании web-сервер включается даже если в конфиге `enabled: false`)
+
+      --timeout <TIMEOUT>
+          ТЗ 0.25.0 S1.6: тайм-аут ожидания готовности приложения/сборки, сек (по умолчанию 120). Не передаётся в cargo
+
+      --detach
+          ТЗ 0.21.0: фоновый запуск — CLI спавнит полный процесс `light dev` (супервизор + приложение + web UI) через `std::process::Command`, печатает его PID и порты DevTools в stdout и сразу возвращает управление терминалу (exit 0). AI-агентам больше не нужен PowerShell/Start-Process. Остановка: `light dev --stop` (также работает `light devtools session stop` или `taskkill /PID <pid>` на Windows)
+
+      --stop
+          Остановить запущенный экземпляр light dev в текущем проекте и выйти
+
+      --json
+          ТЗ 0.25.0 S2.4: машиночитаемый вывод — ровно один JSON-объект в stdout (для `--detach`, `--status`, `--stop`, `--wait-ready`)
+
+      --status
+          ТЗ 0.25.0 S2.4: показать статус экземпляра `light dev` и выйти (не запускает и не останавливает приложение)
+
+      --wait-ready
+          ТЗ 0.25.0 S2.4: ждать готовности (`--status`: опрос sidecar; для `--detach` — явное намерение, поведение уже ждёт готовность)
+
+      --no-session
+          ТЗ 0.25.0 S2.4: с `--agent` не создавать и не финализировать agent-сессию (`session_dir:null`, sidecar без `session_id`). Без `--agent` — no-op
+
+      --quiet
+          ТЗ 0.25.0 S2.6a: подавить спиннер/прогресс/человекочитаемые статусные строки (ошибки остаются в stderr; JSON-контракт `--detach`/`--status`/ `--stop` сохраняется)
+
+      --offline
+          Не обращаться к сети при автоустановке компонентов
+
+      --online
+          Обращаться к сети при автоустановке (переопределяет --offline/LIGHT_OFFLINE)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+## devtools
+ТЗ 0.16.0: агентное управление DevTools по TCP (tree, layout, find, click, type, key, state, shot, session)
+
+Usage: light devtools [OPTIONS] <COMMAND>
+
+Commands:
+  tree        Вывести дерево VDOM (ключи, теги, текст, дети)
+  layout      Вывести дерево layout (прямые углы x,y,w,h)
+  find        Найти узел по запросу JSON `{"tag":..,"text":..,"attr":{..}}`
+  click       Клик по ключу или координатам
+  type        Ввести текст в поле
+  key         Отправить именованную клавишу (Enter/Tab/Escape/Space/Backspace/Delete/ ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End)
+  state       Снимок состояния приложения (JSON)
+  shot        Скриншот (base64 PNG); при `--path` сохраняет файл
+  move        Симулировать наведение курсора на элемент (Mouseenter)
+  move-leave  Симулировать уход курсора с элемента (Mouseleave)
+  dblclick    Двойной клик по ключу
+  mouse-down  Нажатие кнопки мыши
+  mouse-up    Отпускание кнопки мыши
+  mouse-move  Движение курсора над узлом (координаты — центр узла из раскладки)
+  wheel       Симулировать прокрутку колесом мыши/трекпадом узла (Event::Scroll)
+  windows     Список окон приложения: id, active, rect (`WINDOWS`)
+  focus       Сделать окно активным по идентификатору (`FOCUS <id>`)
+  select      Выбрать значение `<select>` по ключу (`SELECT <key> <value>`)
+  set-state   Изменить реактивное поле: `<field> <json>` (`SET_STATE`)
+  wait        Ожидать узел/значение состояния (`wait --node/--state`)
+  help        Справка DevTools с примерами команд
+  session     Управление session recorder: start / stop
+
+Options:
+      --window <WINDOW>  Окно-цель (`@<id>`): доступно до и после подкоманды; для `session`/ `help` игнорируется
+  -h, --help             Print help
+
+## help
+Print this message or the help of the given subcommand(s)
+
+Usage: light help [COMMAND]...
+
+Arguments:
+  [COMMAND]...  Print help for the subcommand(s)
+

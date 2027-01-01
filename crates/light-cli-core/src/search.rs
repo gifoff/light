@@ -161,7 +161,7 @@ pub fn filter_by_prefix(results: &[CrateSearchResult]) -> Vec<CrateSearchResult>
 // ─── S4 (issue #11): feature-подсказки из встроенного реестра ─────────────
 
 /// Подсказка фичи крейта из встроенного реестра.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FeatureHint {
     /// Имя фичи крейта (например, `widget-list`).
     pub feature: String,
@@ -232,6 +232,38 @@ pub fn local_registry_matches(query: &str) -> Vec<CrateSearchResult> {
         .collect();
     matches.sort_by(|a, b| a.name.cmp(&b.name));
     matches
+}
+
+/// Объединяет удалённые результаты с совпадением встроенного реестра.
+///
+/// Удалённый результат выигрывает при совпадении имени (нет дублей).
+/// Встроенные совпадения с pre-release версией включаются только при
+/// `--pre` или при pre-release ядре проекта; stable-версии включаются всегда.
+/// При сетевой ошибке вызывающий код передаёт пустой `remote`, и встроенные
+/// совпадения служат fallback.
+pub fn merge_builtin_matches(
+    query: &str,
+    remote: Vec<CrateSearchResult>,
+    include_pre: bool,
+    project_core_prerelease: bool,
+) -> Vec<CrateSearchResult> {
+    let mut seen: std::collections::BTreeSet<String> =
+        remote.iter().map(|r| r.name.clone()).collect();
+    let mut out = remote;
+    for builtin in local_registry_matches(query) {
+        if seen.contains(&builtin.name) {
+            continue;
+        }
+        let is_pre = semver::Version::parse(&builtin.version)
+            .map(|v| !v.pre.is_empty())
+            .unwrap_or(false);
+        if is_pre && !include_pre && !project_core_prerelease {
+            continue;
+        }
+        seen.insert(builtin.name.clone());
+        out.push(builtin);
+    }
+    out
 }
 
 /// Обрезает описание до 200 символов (Unicode-safe) с добавлением '…'.
@@ -817,5 +849,51 @@ mod tests {
     #[test]
     fn local_registry_matches_empty_query_returns_empty() {
         assert!(local_registry_matches("").is_empty());
+    }
+
+    #[test]
+    fn merge_builtin_adds_form_when_remote_empty() {
+        let merged = merge_builtin_matches("form", Vec::new(), true, false);
+        assert!(
+            merged.iter().any(|r| r.name == "light-fw-element-form"),
+            "builtin fallback must find form: {merged:?}"
+        );
+    }
+
+    #[test]
+    fn merge_builtin_does_not_duplicate_remote() {
+        let remote = vec![crate_result("light-fw-element-form", "0.24.0", None)];
+        let merged = merge_builtin_matches("form", remote, true, false);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|r| r.name == "light-fw-element-form")
+                .count(),
+            1
+        );
+        assert_eq!(merged[0].version, "0.24.0", "remote wins");
+    }
+
+    #[test]
+    fn merge_builtin_unknown_query_stays_empty() {
+        let merged = merge_builtin_matches("definitely-no-such-component", Vec::new(), true, true);
+        assert!(merged.is_empty());
+    }
+
+    #[test]
+    fn merge_builtin_pre_policy() {
+        // Registry latest version is stable (0.25.0): stable-only projects
+        // get it without --pre, and --pre / prerelease core also do.
+        let stable_only = merge_builtin_matches("form", Vec::new(), false, false);
+        assert!(
+            stable_only
+                .iter()
+                .any(|r| r.name == "light-fw-element-form"),
+            "stable builtin must be returned for stable-only: {stable_only:?}"
+        );
+        let with_pre = merge_builtin_matches("form", Vec::new(), true, false);
+        assert!(with_pre.iter().any(|r| r.name == "light-fw-element-form"));
+        let pre_core = merge_builtin_matches("form", Vec::new(), false, true);
+        assert!(pre_core.iter().any(|r| r.name == "light-fw-element-form"));
     }
 }

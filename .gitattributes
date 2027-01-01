@@ -3,3 +3,5 @@
 *.toml text eol=lf
 *.md text eol=lf
 *.html text eol=lf
+crates/light/tests/snapshots/*.txt text eol=lf
+crates/light-cli-core/tests/snapshots/*.txt text eol=lf

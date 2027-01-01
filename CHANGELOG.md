@@ -2,6 +2,102 @@
 
 Все заметные изменения проекта. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.25.0] - 2027-01-01
+
+### Fixed
+
+- RC-приёмка (rc.2): `light devtools find` без совпадений — exit 1 и ошибка
+  `devtools_not_found` (ранее `null` с кодом 0), ошибки сервера `find`
+  (`unknown window`/таймаут/некорректный ответ) — exit 1; подтверждения
+  `add`/`remove`/`search`/`update`/`publish` в non-TTY подсказывают `--yes`;
+  `light remove` удаляет фичи, опустевшие после внешнего `cargo remove`.
+- PR #64 (beta): `light lock` резолвит точные версии из `Cargo.lock` и
+  игнорирует внутренние крейты фреймворка (не компоненты); `install.ps1`
+  находит Windows OpenSSH `ssh-keygen` в `System32\OpenSSH` (без unsigned
+  fallback); release assets — без сырого `light`.
+- PR #65 (rc): online `light search` сливает совпадений встроенного реестра
+  (фолбэк при сетевой ошибке; pre-release встроенных — только с `--pre` или
+  для pre-release ядра); `light add` автоматически разрешает pre-release для
+  pre-release ядра и выбирает фичу `ui`-типа; DevTools `ok:false`/
+  неизвестный ключ/нет обработчика/таймаут — exit 1 (JSON `error.code`),
+  `type` — подсказка handler/literal keys, `find` — AND фильтров;
+  `light check` разрешает метаданные `path`-плагина, `required`/
+  `:validator`/`@validate` учитывают валидацию, `<option label="...">`
+  поддерживается; `--timeout` — жёсткая верхняя граница `dev --detach`.
+- BUG-10: optional-зависимости компонентов теперь видны `light check`/`dev`/`light add`
+  (используется `cargo metadata --all-features` + синтез из манифеста/реестра).
+- `light add` теперь гарантирует, что добавленная feature достижима из `[features].default`;
+  `light remove` очищает висячие ссылки на удалённые feature.
+- BUG-08: `light dev --detach` ждёт warm-up build и готовности приложения (DevTools handshake)
+  до печати JSON; новый флаг `--timeout <SEC>` (дефолт 120 с); на Windows дочерний процесс
+  не наследует пайпы stdout/stderr (нет hangs/потери выхода).
+- BUG-11: `--agent` сессия создаётся до spawn и финализируется по всем путям (guard Drop,
+  detach-провал, внешний kill через sidecar, `stop`, `devtools session stop`); сессия не
+  остаётся без `summary.md` и с маркером `current`. При `--detach --agent` предыдущая активная
+  сессия финализируется (`summary.md`) при замене.
+- BUG-13: `light dev --stop` работает по sidecar + lock, а не по порту; чужой листенер на 9229
+  больше не возвращает `ForeignPort` (exit 1) — теперь `NoInstance` (exit 0), чужой процесс не
+  убивается; защита от PID-reuse.
+- BUG-01: `v-model` без фич форм (гейт `NodeKind::Radio`/`Select` в макрос).
+- BUG-09: `<list>` в реестре (сверка с метаданными компонентов); регрессионные
+  тесты `light-fw/tests/vmodel_no_form_features.rs`,
+  `light-cli-core/tests/templates_build.rs`, e2e `light dev` с `<list>`.
+- S4.2: фикс фокуса DevTools (`light devtools focus` + persistent active token).
+
+### Added
+
+- C2: явная политика auto-install: флаги `--yes`/`--no` (алиас `--no-auto-install`) для
+  `light build`/`light dev`; переменная окружения `LIGHT_NONINTERACTIVE`; TTY-промпт
+  с тайм-аутом 30 сек; non-TTY без `--yes` → exit 1 со списком и подсказкой
+  (без чтения stdin и сети).
+- `--timeout <SEC>` для `light dev --detach`: длительность ожидания warm-up build и готовности
+  приложения (диапазон 1..=3600, дефолт 120 с); не передаётся в cargo.
+- Расширены JSON `light dev --detach` (успех и провал): `log`/`log_path` (project-relative, `/`),
+  `app_pid`, `supervisor_pid`, `phase`, `build_status`, `app_ready`, `session_dir`.
+- `light dev --status`/`--wait-ready`/`--no-session`/`--json`/`--quiet`; `light build
+  --json`/`--quiet` (`BuildReport`); `light init --update-agents`, `--offline`/`--online`;
+  `light update --all`/`-y`/`--dry-run`/`--no-verify`; `light lock --check`/`--json` (v2);
+  `light capabilities [--json]`.
+- DevTools: `windows`/`focus`/`select`/`set-state`/`wait`/`help`, `--window <id>`,
+  `find --role`/`--key`/`--within`, `key --named` (12 именованных клавиш);
+  снимок: `schema_version`, `windows`, `a11y`-журналы, `widgets`, `layout`;
+  `tree` — `attrs` объектом и `select` (`value`/`disabled`/`options`).
+- Runtime: цепочки `v-if`/`v-else-if`/`v-else`; однократные диагностики
+  неподдерживаемых директив (`v-for` — откат на static); кэш `CustomElement`
+  между кадрами по `окно + ключ + тег`.
+- `light pack keygen`/`build`/`inspect` (Ed25519, детерминированные `.lightpack`),
+  `light store` (`path`/`list`/`verify`/`clean`); `pack inspect` — верхнеуровневые
+  `signature_verified`/`checksums_verified`/`compatible`; обнаружение крейтов с
+  `version.workspace = true`; компонентные пакеты и индекс `components-<version>.json`
+  в `release.yml` (8 таргетов, `package-components.ps1` перед `make-release-manifest.ps1`).
+- Загрузчик `.crate`: URL `{download_url}/crates/<name>/<name>-<version>.crate`,
+  sha256 по API, повторные попытки (до 3, 500 мс), таймаут 30 с; Range-resume
+  не реализован.
+
+### Breaking
+
+- Non-TTY без `--yes`: раньше компоненты устанавливались автоматически, теперь —
+  exit 1 со списком и инструкцией `light add`.
+  **Миграция:** добавьте `--yes` в CI/агентские скрипты для сохранения прежнего
+  поведения.
+- `light dev --detach` JSON/lifecycle: ждёт warm-up build и готовности; при
+  провале — `{"ok":false,…}` (exit 1) с фактическим `build_status`/`phase`;
+  `--stop` при чужом процессе на 9229 — exit 0 (`NoInstance`).
+- SNAPSHOT: `layout` теперь заполняется (было `null` при отсутствии раскладки);
+  добавлены `schema_version`/`windows`/`a11y`/`widgets` — старые снимки
+  разбираются как `schema_version: 0`.
+
+### Changed
+
+- Пререлизный поток 0.25.0: `alpha` → `beta` → `rc` (`X.Y.Z-alpha.N`/
+  `-beta.N`/`-rc.N`) через `install.ps1 -Version …` и crates.io-публикацию
+  на каждой стадии (по решению мейнтейнеров); release assets — без
+  сырого `light`.
+- `light dev --stop` больше не возвращает ошибку при чужом процессе на 9229 (exit 0 / `NoInstance`);
+  финализирует активную agent-сессию (`summary.md`).
+- `light dev --detach` при провале сборки/готовности теперь печатает `{"ok":false,…}` (exit 1)
+  с фактическим `build_status`/`phase` из sidecar-снимка.
+
 ## [0.24.0] - 2026-12-22
 
 ### Added

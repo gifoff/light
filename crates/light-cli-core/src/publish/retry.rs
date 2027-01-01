@@ -334,7 +334,7 @@ fn crates_io_versions(name: &str) -> ApiOutcome {
     }
 }
 
-/// Локальные git-теги (используются как fallback к crates.io API).
+/// Локальные git-теги (диагностический сигнал; не доказательство публикации).
 pub fn git_tags(runner: &dyn CommandRunner, root: &Path) -> Option<BTreeSet<String>> {
     let output = runner
         .run(
@@ -368,8 +368,13 @@ pub struct PublishedCheck {
 
 /// Сверяет версию с crates.io API и git-тегами `v<version>`.
 ///
-/// Оба источника «уже есть» → публикация запрещена; расхождение — warning и
-/// продолжение; недоступность API — fallback на git-теги с warning.
+/// `published = true` только когда crates.io API явно подтверждает публикацию
+/// (`Versions` содержит версию). Git-тег `v<version>` — диагностический
+/// сигнал, а не доказательство публикации конкретного крейта: при
+/// недоступности API `published` всегда `false` (с предупреждением), а
+/// проверку дубликата делает `cargo publish` — `publish_with_retries`
+/// классифицирует «already published» и корректно пропускает крейт.
+/// Расхождение API и git-тегов — warning и продолжение.
 pub fn check_already_published(
     probe: &dyn RegistryProbe,
     git_tags: Option<&BTreeSet<String>>,
@@ -395,13 +400,15 @@ pub fn check_already_published(
         }
         (None, Some(true)) => {
             warnings.push(format!(
-                "crates.io API unreachable, falling back to git tags for {name}"
+                "crates.io API недоступен: git-тег v{version} не подтверждает \
+                 публикацию {name}; проверка через cargo publish"
             ));
-            true
+            false
         }
         (None, Some(false)) => {
             warnings.push(format!(
-                "crates.io API unreachable, falling back to git tags for {name}"
+                "crates.io API недоступен: git-теги не подтверждают публикацию {name}; \
+                 проверка через cargo publish"
             ));
             false
         }

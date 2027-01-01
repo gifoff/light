@@ -160,6 +160,7 @@ fn do_remove(project_root: &Path, runner: &dyn CommandRunner, plan: &RemovePlan)
         let text = read_cargo_toml(&cargo_path)?;
         let mut doc = edit::parse(&text)?;
         edit::remove_dependency(&mut doc, &plan.name)?;
+        edit::prune_empty_features(&mut doc, &plan.features)?;
         std::fs::write(&cargo_path, doc.to_string())?;
     }
 
@@ -268,8 +269,21 @@ mod tests {
         apply_remove(&app, &runner, &plan, &RemoveOptions::default()).expect("apply");
 
         let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
-        assert!(!text.contains("light-fw-element-form"));
-        assert!(text.contains("full = [\"light/x\"]") || text.contains("default = [\"full\"]"));
+        assert!(!text.contains("light-fw-element-form"), "{text}");
+        // Variant A: опустевшие `full`/`element-form` удалены, а их имя убрано
+        // из `default` — иначе `default` ссылалась бы на несуществующую фичу.
+        assert!(
+            text.contains("default = []"),
+            "default очищен от удалённой фичи: {text}"
+        );
+        assert!(
+            !text.contains("default = [\"full\"]"),
+            "default не ссылается на full: {text}"
+        );
+        assert!(
+            !text.contains("full = ["),
+            "опустевшая full удалена: {text}"
+        );
         assert!(app.join("light.lock").exists());
 
         let lock = std::fs::read_to_string(app.join("light.lock")).expect("read lock");
@@ -312,6 +326,68 @@ mod tests {
 
         let lock = std::fs::read_to_string(dir.join("light.lock")).expect("read lock");
         assert!(!lock.contains("light-fw-datepicker"), "{lock}");
+    }
+
+    /// RC2: внешний `cargo remove` опустошает `icons = []` до правки;
+    /// `prune_empty_features` должен убрать фичу и её имя из `default`.
+    #[test]
+    fn external_cargo_remove_prunes_emptied_feature() {
+        struct ExternalRunner {
+            root: PathBuf,
+        }
+        impl CommandRunner for ExternalRunner {
+            fn run(
+                &self,
+                program: &str,
+                args: &[String],
+                _cwd: Option<&Path>,
+            ) -> Result<CommandOutput> {
+                if program == "cargo" && args.first().map(String::as_str) == Some("remove") {
+                    let path = self.root.join("Cargo.toml");
+                    let text = std::fs::read_to_string(&path).expect("read manifest");
+                    let text = text.replace("icons = [\"dep:light-fw-icons\"]", "icons = []");
+                    let text = text
+                        .lines()
+                        .filter(|l| !l.contains("light-fw-icons"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        + "\n";
+                    std::fs::write(&path, text).expect("rewrite manifest");
+                }
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let dir = temp_dir("external-prune");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight = \"0.1\"\nlight-fw-icons = { version = \"0.1.0\", optional = true }\n\n\
+             [features]\ndefault = [\"icons\"]\nicons = [\"dep:light-fw-icons\"]\n",
+        )
+        .expect("app manifest");
+        let plan = plan_remove(&dir, "light-fw-icons").expect("plan");
+        assert_eq!(plan.features, vec!["icons"]);
+        apply_remove(
+            &dir,
+            &ExternalRunner { root: dir.clone() },
+            &plan,
+            &RemoveOptions::default(),
+        )
+        .expect("apply");
+        let text = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read");
+        assert!(
+            !text.contains("icons = []"),
+            "опустевшая icons удалена: {text}"
+        );
+        assert!(
+            !text.contains("\"icons\""),
+            "icons убрана из default: {text}"
+        );
+        assert!(text.contains("default = []"), "default сохранён: {text}");
     }
 
     #[test]

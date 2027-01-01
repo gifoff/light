@@ -1,7 +1,6 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-use dialoguer::Confirm;
 use light_fw_cli_core::add::{AddOptions, apply_add, plan_add};
 use light_fw_cli_core::error::Error;
 use light_fw_cli_core::process::SystemRunner;
@@ -31,6 +30,10 @@ pub struct AddArgs {
     /// Не обращаться к сети.
     #[arg(long)]
     pub offline: bool,
+
+    /// Обращаться к сети (переопределяет --offline/LIGHT_OFFLINE).
+    #[arg(long)]
+    pub online: bool,
 
     /// Фича, к которой привязать зависимость (по умолчанию — имя без `light-`).
     #[arg(long)]
@@ -84,7 +87,12 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
         version: args.version.clone(),
         yes: args.yes,
         dry_run: args.dry_run,
-        offline: args.offline,
+        offline: light_fw_cli_core::fetch::resolve_offline(
+            args.offline,
+            args.online,
+            light_fw_cli_core::fetch::env_offline(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?,
         feature: args.feature.clone(),
         features: args.features.clone(),
         no_verify: args.no_verify,
@@ -117,6 +125,11 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
     }
 
     if !opts.yes && !opts.force {
+        #[cfg(not(feature = "tui"))]
+        return Err(anyhow::anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes or --force (non-interactive)"
+        ));
+        #[cfg(feature = "tui")]
         let prompt = if plan.already_installed {
             format!(
                 "Добавить фичи `{}` к {}?",
@@ -129,10 +142,9 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
                 plan.component.name, plan.feature
             )
         };
-        let confirmed = Confirm::new()
-            .with_prompt(prompt)
-            .default(true)
-            .interact()?;
+        #[cfg(feature = "tui")]
+        let confirmed = crate::prompt::confirm(prompt, true, "--yes или --force")?;
+        #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
             return Ok(0);

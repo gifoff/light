@@ -1,7 +1,14 @@
 //! TCP-сервер для DevTools: построчный протокол, передающий JSON-снимок
 //! состояния UI внешним инструментам (IDE / standalone inspector).
 //!
+//! Версия протокола — [`PROTOCOL_VERSION`]; клиент подтверждает версию на
+//! handshake: шлёт `HELLO\n`, сервер отвечает `LIGHT-DEVTOOLS <версия>\n`
+//! (см. п. 1.2 ТЗ 0.25.0 S2.1, BUG-12). Старые клиенты (0.24.x), не знающие
+//! `HELLO`, получают `unknown command` и продолжают работать по
+//! `PING`/`PONG`-совместимости.
+//!
 //! Протокол (newline-delimited):
+//! * Клиент шлёт `HELLO\n` — сервер отвечает `LIGHT-DEVTOOLS <version>\n`.
 //! * Клиент шлёт `SNAPSHOT\n` — сервер отвечает одной строкой JSON + `\n`
 //!   (или `null\n`, если снимка ещё нет).
 //! * Клиент шлёт `PING\n` — сервер отвечает `PONG\n`.
@@ -49,6 +56,13 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
+
+/// Версия построчного протокола DevTools (handshake `HELLO`).
+///
+/// Клиент (`light-cli-core::devtools::PROTOCOL_VERSION`) дублирует эту
+/// константу — крейты не могут импортировать друг друга; расхождение
+/// ловит drift-guard-тест в клиенте (`protocol_commands_drift_guard`).
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Количество попыток bind при занятом порту (включая первую).
 const BIND_ATTEMPTS: u32 = 3;
@@ -163,18 +177,111 @@ fn parse_button(raw: &str) -> Option<light_vdom::vdom::MouseButton> {
     }
 }
 
+/// Разбирает префикс адресации окна `@<id> ` (ТЗ 0.25.0 S2.3): возвращает
+/// цель (если префикс есть) и остаток — обычную команду. Нечисловой id —
+/// `invalid window` без отправки команды в UI-поток.
+fn split_window_target(command: &str) -> Result<(Option<super::WindowTarget>, &str), &'static str> {
+    let Some(after_at) = command.strip_prefix('@') else {
+        return Ok((None, command));
+    };
+    let (raw_id, rest) = match after_at.split_once(' ') {
+        Some((id, rest)) => (id, rest.trim_start()),
+        None => (after_at, ""),
+    };
+    let id = raw_id.parse::<u32>().map_err(|_| "invalid window")?;
+    Ok((Some(super::WindowTarget(id)), rest))
+}
+
+/// Оборачивает команду адресацией окна `Targeted` (без цели — как есть,
+/// обратная совместимость со старыми клиентами).
+fn targeted(
+    target: Option<super::WindowTarget>,
+    inner: super::DevToolsCommand,
+) -> super::DevToolsCommand {
+    match target {
+        Some(target) => super::DevToolsCommand::Targeted {
+            target,
+            inner: Box::new(inner),
+        },
+        None => inner,
+    }
+}
+
 /// Выполняет одну команду протокола и возвращает строку-ответ.
 fn dispatch_command(command: &str) -> String {
+    // Префикс окна `@<id> ` разбирается до имени команды (ТЗ 0.25.0 S2.3).
+    let (target, command) = match split_window_target(command) {
+        Ok(parsed) => parsed,
+        Err(message) => return message.to_owned(),
+    };
     // Разбираем команду: первое слово — имя, остальное — аргументы.
     // Для FIND аргумент — JSON (может содержать пробелы), поэтому берём
     // весь остаток строки как единый `rest`.
     let (name, rest) = command.split_once(' ').unwrap_or((command, ""));
 
     match name {
+        // ТЗ 0.25.0 S2.3: список окон приложения (`{"windows":[...]}`).
+        "WINDOWS" => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Windows { response_tx: tx },
+            ));
+            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(_) => "timeout".to_owned(),
+            }
+        }
+        // ТЗ 0.25.0 S2.3: сделать окно `<id>` активным.
+        "FOCUS" => {
+            let raw = rest.trim();
+            let Ok(id) = raw.parse::<u32>() else {
+                return "invalid window".to_owned();
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::send_command(super::DevToolsCommand::Focus {
+                target: super::WindowTarget(id),
+                response_tx: tx,
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(true) => "ok".to_owned(),
+                Ok(false) => "unknown window".to_owned(),
+                _ => "timeout".to_owned(),
+            }
+        }
+        // ТЗ 0.25.0 S2.3: выбрать значение `<select>` (только elements-select;
+        // при выключенной фиче UI отвечает `error: select not supported`).
+        "SELECT" => {
+            let mut sp = rest.splitn(2, ' ');
+            let key = sp.next().unwrap_or("").trim();
+            let value = sp.next().unwrap_or("");
+            if key.is_empty() {
+                return "missing key".to_owned();
+            }
+            if value.is_empty() {
+                return "missing value".to_owned();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Select {
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                    response_tx: tx,
+                },
+            ));
+            match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(_) => "timeout".to_owned(),
+            }
+        }
         "SNAPSHOT" => {
             let raw = super::read_latest_snapshot().unwrap_or_else(|| "null".to_owned());
             super::snapshot_json_with_metrics(&raw, super::metrics::snapshot())
         }
+        // ТЗ 0.25.0 S2.1 (BUG-12): handshake — клиент подтверждает версию
+        // протокола, сервер отвечает `LIGHT-DEVTOOLS <version>`.
+        "HELLO" => format!("LIGHT-DEVTOOLS {PROTOCOL_VERSION}"),
         "PING" => "PONG".to_owned(),
         "CLICK" => {
             let key = rest.trim();
@@ -183,10 +290,13 @@ fn dispatch_command(command: &str) -> String {
                 // достаточно, чтобы UI успел проснуться и обработать команду;
                 // если окно не запущено/зависло — ответим `timeout`).
                 let (tx, rx) = std::sync::mpsc::channel();
-                super::send_command(super::DevToolsCommand::Click {
-                    key: key.to_owned(),
-                    response_tx: tx,
-                });
+                super::send_command(targeted(
+                    target,
+                    super::DevToolsCommand::Click {
+                        key: key.to_owned(),
+                        response_tx: tx,
+                    },
+                ));
                 match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(true) => "ok:true".to_owned(),
                     Ok(false) => "ok:false".to_owned(),
@@ -202,10 +312,13 @@ fn dispatch_command(command: &str) -> String {
                 return "missing key".to_owned();
             }
             wait_bool(|response_tx| {
-                super::send_command(super::DevToolsCommand::Dblclick {
-                    key: key.to_owned(),
-                    response_tx,
-                });
+                super::send_command(targeted(
+                    target,
+                    super::DevToolsCommand::Dblclick {
+                        key: key.to_owned(),
+                        response_tx,
+                    },
+                ));
             })
         }
         "MOUSEDOWN" | "MOUSEUP" => {
@@ -234,7 +347,7 @@ fn dispatch_command(command: &str) -> String {
                         response_tx,
                     }
                 };
-                super::send_command(cmd);
+                super::send_command(targeted(target, cmd));
             })
         }
         "MOUSEMOVE" => {
@@ -243,10 +356,13 @@ fn dispatch_command(command: &str) -> String {
                 return "missing key".to_owned();
             }
             wait_bool(|response_tx| {
-                super::send_command(super::DevToolsCommand::Mousemove {
-                    key: key.to_owned(),
-                    response_tx,
-                });
+                super::send_command(targeted(
+                    target,
+                    super::DevToolsCommand::Mousemove {
+                        key: key.to_owned(),
+                        response_tx,
+                    },
+                ));
             })
         }
         "SET_STATE" => {
@@ -267,11 +383,14 @@ fn dispatch_command(command: &str) -> String {
             // (1 с достаточно; если окна нет или оно зависло — `ok:false` /
             // `timeout`).
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::SetState {
-                field: field.to_owned(),
-                value,
-                response_tx: tx,
-            });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::SetState {
+                    field: field.to_owned(),
+                    value,
+                    response_tx: tx,
+                },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(true) => "ok:true".to_owned(),
                 Ok(false) => "ok:false".to_owned(),
@@ -281,13 +400,13 @@ fn dispatch_command(command: &str) -> String {
         "SAVE_STATE" => {
             // Сохранение состояния выполняется асинхронно в UI-потоке (см.
             // `window/mod.rs`); сервер отвечает сразу, не ожидая записи.
-            super::send_command(super::DevToolsCommand::SaveState);
+            super::send_command(targeted(target, super::DevToolsCommand::SaveState));
             "ok".to_owned()
         }
         "RELOAD_TEMPLATE" => {
             // Перечтение HTML-шаблона выполняется асинхронно в UI-потоке;
             // сервер отвечает сразу, не ожидая перерисовки.
-            super::send_command(super::DevToolsCommand::ReloadTemplate);
+            super::send_command(targeted(target, super::DevToolsCommand::ReloadTemplate));
             "ok".to_owned()
         }
         "SAVE_ALL" => {
@@ -295,7 +414,10 @@ fn dispatch_command(command: &str) -> String {
             // подтверждения из UI-потока (до 1 с), что state.json + window.json
             // записаны, и отвечаем `ok` / `timeout`.
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::SaveAll { response_tx: tx });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::SaveAll { response_tx: tx },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(true) => "ok".to_owned(),
                 Ok(false) => "error".to_owned(),
@@ -309,7 +431,10 @@ fn dispatch_command(command: &str) -> String {
         // или `base64:...`, либо `null` / `error: ...`.
         "TREE" => {
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Tree { response_tx: tx });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Tree { response_tx: tx },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -317,7 +442,10 @@ fn dispatch_command(command: &str) -> String {
         }
         "LAYOUT" => {
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::LayoutCmd { response_tx: tx });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::LayoutCmd { response_tx: tx },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -329,10 +457,13 @@ fn dispatch_command(command: &str) -> String {
                 return "missing query".to_owned();
             }
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Find {
-                query: query.to_owned(),
-                response_tx: tx,
-            });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Find {
+                    query: query.to_owned(),
+                    response_tx: tx,
+                },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -347,11 +478,14 @@ fn dispatch_command(command: &str) -> String {
                 return "missing key".to_owned();
             }
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Type {
-                key: key.to_owned(),
-                text: text.to_owned(),
-                response_tx: tx,
-            });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Type {
+                    key: key.to_owned(),
+                    text: text.to_owned(),
+                    response_tx: tx,
+                },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -366,11 +500,14 @@ fn dispatch_command(command: &str) -> String {
                 return "missing key or keyname".to_owned();
             }
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Key {
-                key: key.to_owned(),
-                keyname: keyname.to_owned(),
-                response_tx: tx,
-            });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Key {
+                    key: key.to_owned(),
+                    keyname: keyname.to_owned(),
+                    response_tx: tx,
+                },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -390,12 +527,15 @@ fn dispatch_command(command: &str) -> String {
                 _ => return "invalid delta".to_owned(),
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Wheel {
-                key: key.to_owned(),
-                dx,
-                dy,
-                response_tx: tx,
-            });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Wheel {
+                    key: key.to_owned(),
+                    dx,
+                    dy,
+                    response_tx: tx,
+                },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -406,7 +546,10 @@ fn dispatch_command(command: &str) -> String {
             // команду в UI-поток через вариант Shot { response_tx }; ответ —
             // `base64:<png>` либо `error: ...` / `timeout`.
             let (tx, rx) = std::sync::mpsc::channel();
-            super::send_command(super::DevToolsCommand::Shot { response_tx: tx });
+            super::send_command(targeted(
+                target,
+                super::DevToolsCommand::Shot { response_tx: tx },
+            ));
             match rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Some(s)) => s,
                 Ok(None) | Err(_) => "timeout".to_owned(),
@@ -416,10 +559,13 @@ fn dispatch_command(command: &str) -> String {
             let key = rest.trim();
             if !key.is_empty() {
                 let (tx, rx) = std::sync::mpsc::channel();
-                super::send_command(super::DevToolsCommand::MoveEnter {
-                    key: key.to_owned(),
-                    response_tx: tx,
-                });
+                super::send_command(targeted(
+                    target,
+                    super::DevToolsCommand::MoveEnter {
+                        key: key.to_owned(),
+                        response_tx: tx,
+                    },
+                ));
                 match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(true) => "ok:true".to_owned(),
                     Ok(false) => "ok:false".to_owned(),
@@ -433,10 +579,13 @@ fn dispatch_command(command: &str) -> String {
             let key = rest.trim();
             if !key.is_empty() {
                 let (tx, rx) = std::sync::mpsc::channel();
-                super::send_command(super::DevToolsCommand::MoveLeave {
-                    key: key.to_owned(),
-                    response_tx: tx,
-                });
+                super::send_command(targeted(
+                    target,
+                    super::DevToolsCommand::MoveLeave {
+                        key: key.to_owned(),
+                        response_tx: tx,
+                    },
+                ));
                 match rx.recv_timeout(std::time::Duration::from_secs(1)) {
                     Ok(true) => "ok:true".to_owned(),
                     Ok(false) => "ok:false".to_owned(),
@@ -478,6 +627,26 @@ fn write_response(stream: &mut TcpStream, text: &str) -> Option<()> {
 mod tests {
     use super::dispatch_command;
     use crate::devtools::{DevToolsCommand, drain_commands};
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): `HELLO` — handshake, сервер отвечает
+    /// `LIGHT-DEVTOOLS <PROTOCOL_VERSION>`.
+    #[test]
+    fn dispatch_hello_returns_protocol_version() {
+        assert_eq!(
+            dispatch_command("HELLO"),
+            format!("LIGHT-DEVTOOLS {}", super::PROTOCOL_VERSION),
+            "HELLO должен отвечать версией протокола"
+        );
+        assert_eq!(dispatch_command("HELLO"), "LIGHT-DEVTOOLS 1");
+    }
+
+    /// ТЗ 0.25.0 S2.1 (BUG-12): `PING` → `PONG` и неизвестная команда →
+    /// `unknown command` не сломаны handshake-командой.
+    #[test]
+    fn dispatch_ping_and_unknown_unchanged() {
+        assert_eq!(dispatch_command("PING"), "PONG");
+        assert_eq!(dispatch_command("SOME_UNKNOWN_COMMAND"), "unknown command");
+    }
 
     /// ТЗ PHASE3-04: `SHUTDOWN` — сервер отвечает `ok` сразу после отправки
     /// команды в UI-поток (завершение асинхронно).
@@ -533,6 +702,125 @@ mod tests {
         assert!(
             drain_commands().is_empty(),
             "невалидные дельты не отправляются"
+        );
+    }
+
+    /// ТЗ 0.25.0 S2.2: `KEY <key> <Name>` с расширенными именованными
+    /// клавишами (`Space`, `ArrowUp`, …) кладёт команду в очередь UI-потока.
+    #[test]
+    fn dispatch_key_forwards_extended_named_key() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        // Без приложения канал возврата не закрывается — ждём таймаут.
+        assert_eq!(dispatch_command("KEY .0.1 Space"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1, "должен быть ровно один Key-команд");
+        match &cmds[0] {
+            DevToolsCommand::Key { key, keyname, .. } => {
+                assert_eq!(key, ".0.1");
+                assert_eq!(keyname, "Space");
+            }
+            other => panic!("ожидалась Key-команда, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.25.0 S2.3: префикс `@<id> ` разбирается до имени команды;
+    /// нечисловой id → `invalid window` без отправки в UI-поток.
+    #[test]
+    fn split_window_target_parses_prefix() {
+        assert_eq!(super::split_window_target("TREE"), Ok((None, "TREE")));
+        let (target, rest) = super::split_window_target("@2 TREE").expect("prefix");
+        assert_eq!(target.map(|t| t.0), Some(2));
+        assert_eq!(rest, "TREE");
+        let (target, rest) =
+            super::split_window_target("@10 SELECT city multi word").expect("prefix select");
+        assert_eq!(target.map(|t| t.0), Some(10));
+        assert_eq!(rest, "SELECT city multi word");
+        assert_eq!(
+            super::dispatch_command("@abc TREE"),
+            "invalid window",
+            "нечисловой id не уходит в UI-поток"
+        );
+        assert_eq!(super::dispatch_command("@ TREE"), "invalid window");
+    }
+
+    /// ТЗ 0.25.0 S2.3: `@2 CLICK` кладёт в очередь `Targeted` с целью 2;
+    /// команда без префикса остаётся прежней (обратная совместимость).
+    #[test]
+    fn dispatch_targeted_click_wraps_command() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        assert_eq!(dispatch_command("@2 CLICK .0.1"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1);
+        match &cmds[0] {
+            DevToolsCommand::Targeted { target, inner } => {
+                assert_eq!(target.0, 2);
+                assert!(
+                    matches!(inner.as_ref(), DevToolsCommand::Click { key, .. } if key == ".0.1"),
+                    "ожидался Click, получил: {inner:?}"
+                );
+            }
+            other => panic!("ожидался Targeted{{target:2}}, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.25.0 S2.3: `SELECT <key> <value>` — пробелы в value сохраняются,
+    /// пустые аргументы отсекаются до очереди; `@id` оборачивает команду.
+    #[test]
+    fn dispatch_select_validates_and_queues_targeted() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        assert_eq!(dispatch_command("SELECT"), "missing key");
+        assert_eq!(dispatch_command("SELECT city"), "missing value");
+        assert!(drain_commands().is_empty(), "невалидные args не в очередь");
+        assert_eq!(dispatch_command("@3 SELECT city multi word"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1);
+        match &cmds[0] {
+            DevToolsCommand::Targeted { target, inner } => {
+                assert_eq!(target.0, 3);
+                match inner.as_ref() {
+                    DevToolsCommand::Select { key, value, .. } => {
+                        assert_eq!(key, "city");
+                        assert_eq!(value, "multi word");
+                    }
+                    other => panic!("ожидался Select, получил: {other:?}"),
+                }
+            }
+            other => panic!("ожидался Targeted, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.25.0 S2.3: `FOCUS <id>` — нечисловой id → `invalid window` сразу;
+    /// числовой без приложения — в очередь UI-потока и `timeout`.
+    #[test]
+    fn dispatch_focus_validates_id_and_queues() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        assert_eq!(dispatch_command("FOCUS abc"), "invalid window");
+        assert!(drain_commands().is_empty(), "invalid window не в очередь");
+        assert_eq!(dispatch_command("FOCUS 7"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1);
+        match &cmds[0] {
+            DevToolsCommand::Focus { target, .. } => assert_eq!(target.0, 7),
+            other => panic!("ожидался Focus, получил: {other:?}"),
+        }
+    }
+
+    /// ТЗ 0.25.0 S2.3: `WINDOWS` уходит в UI-поток (без приложения — `timeout`).
+    #[test]
+    fn dispatch_windows_queues_command() {
+        let _lock = WHEEL_TEST_LOCK.lock().unwrap();
+        drain_commands();
+        assert_eq!(dispatch_command("WINDOWS"), "timeout");
+        let cmds = drain_commands();
+        assert_eq!(cmds.len(), 1);
+        assert!(
+            matches!(&cmds[0], DevToolsCommand::Windows { .. }),
+            "ожидался Windows, получил: {:?}",
+            cmds[0]
         );
     }
 

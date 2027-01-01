@@ -28,15 +28,25 @@ pub mod args;
 /// Хеширование файлов, классификация изменений, машина состояний пересборки
 /// и утилиты для работы с бинарником (`bin_name`, `fresh_bin_path`).
 pub mod build;
+/// ТЗ 0.25.0 S2.6a: NDJSON-события `light dev --json` (phase/build/ready/error).
+pub mod events;
 /// Единственный экземпляр `light dev` на проект: lock-файл, sidecar-состояние,
 /// остановка предыдущего экземпляра, идентификация Light по протоколу DevTools
 /// (`PING` → `PONG`).
 pub mod instance;
+/// Чистая машина состояний жизненного цикла `light dev` (фазы, статус сборки,
+/// `transition`, `DetachTracker`).
+pub mod lifecycle;
 /// Главный цикл супервизора `light dev`.
 ///
 /// Функция [`run`] запускает дочерний процесс, устанавливает watcher на
 /// файлы и обрабатывает события (перезагрузка HTML / полная пересборка).
+/// Главный цикл супервизора `light dev` (только с фичей `dev`: notify/sha2/hex).
+#[cfg(feature = "dev")]
 pub mod run;
+/// Чистые функции статуса экземпляра `light dev` (`--status --json`,
+/// `--wait-ready`): JSON статуса, решение готовности, ошибка `dev_not_ready`.
+pub mod status;
 #[cfg(test)]
 mod tests;
 /// Версионирование и кэш_DEV_данных.
@@ -50,15 +60,26 @@ pub mod version;
 /// переменных окружения состояния/окна и запросы сохранения через DevTools.
 pub mod watch;
 
-pub use args::{DEVTOOLS_PORT, DevArgs, parse_dev_command};
+pub use args::{DEFAULT_READY_TIMEOUT, DEVTOOLS_PORT, DevArgs, parse_dev_command};
 pub use build::{
     ChangeKind, RebuildOutcome, RebuildStateMachine, WatchAction, WatchState, classify_change,
     cleanup_run_dir, copy_fresh_to_run, file_hash, fresh_bin_path, handle_watch_event, kill_child,
     request_reload_template_with_retry, resolve_startup_completion, run_exe_path,
     wait_port_available,
 };
-pub use instance::{DevInstance, InstanceError, StopOutcome};
+pub use instance::{
+    DevInstance, ENV_DETACH_CHILD, InstanceError, StopOutcome, current_sidecar, live_sidecar,
+};
+pub use lifecycle::{
+    BuildStatus, DetachDecision, DetachFailure, DetachInfo, DetachTracker, DevEvent, DevPhase,
+    DevState, transition,
+};
+#[cfg(feature = "dev")]
 pub use run::{run, run_with_instance};
+pub use status::{
+    DEV_NOT_READY_CODE, LOG_REL_PATH, ReadyDecision, is_ready, not_ready_json, session_dir,
+    status_json, wait_ready_step,
+};
 pub use version::{
     build_info_path, check_cli_version_mismatch, clean_dev_cache, prune_stale_run_exes,
     read_fw_core_version_from_lock, read_fw_core_version_from_workspace_toml, save_build_info,

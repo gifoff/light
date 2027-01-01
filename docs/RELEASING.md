@@ -121,6 +121,45 @@ cargo check
 
 Ожидается: `light-fw vX.Y.Z` скачан с crates.io, `cargo check` — exit 0.
 
+## 6. Релизный pipeline (GitHub Release, `release.yml`)
+
+Тег `v*` запускает `release.yml`: job `check-version` сверяет версию тега с
+`[workspace.package].version` (несовпадение — fail). Job `build` собирает
+**8 таргетов**: `x86_64`/`aarch64` Linux (gnu и musl), `x86_64`/`aarch64`
+Windows MSVC, `x86_64`/`aarch64` macOS — через pinned toolchain
+`dtolnay/rust-toolchain@1.100.1`; Linux non-native — через
+`houseabsolute/actions-rust-cross@v1`, Windows ARM64 — best-effort (поиск
+`link.exe` в VS). Архивы: `.tar.gz` (Linux/macOS), `.zip` (Windows).
+
+Job `aggregate` (ubuntu) собирает все артефакты, затем **fail-closed** проверяет
+секреты: `LIGHT_RELEASE_SSH_KEY` (OpenSSH private key), `LIGHT_PACK_SIGNING_KEY`
+и `LIGHT_PACK_PUBKEY` (оба — ровно 64 hex); отсутствие/невалидность — workflow
+прерывается, ничего не публикуется. Порядок:
+
+1. `pwsh scripts/package-components.ps1` — пакеты компонентов из
+   `registry.toml` + детерминированный `components-<version>.json`
+   (`schema: 1`, `version`, `commit`, `components[]`: `name`/`version`/
+   `kind`/`light_compat`/`pack`/`signature`/`sha256`/`sig_sha256`/`size`/
+   `features`/`tags`);
+2. `pwsh scripts/make-release-manifest.ps1` — `light-release.json` (`schema: 1`),
+   `SHA256SUMS` (архивы, `.lightpack`, `.sig`, индекс) и `SHA256SUMS.sig`
+   (подпись `ssh-keygen -Y sign -n light-release`).
+
+**Пререлизные стадии (alpha → beta → rc):** версия `X.Y.Z-alpha.N` /
+`-beta.N` / `-rc.N`, коммит и тег, GitHub prerelease; crates.io-публикация
+пререлиза — только по решению пользователя на каждой стадии. Установка
+пререлиза: `install.ps1 -Version X.Y.Z-beta.N` (или `LIGHT_VERSION=… sh
+install.sh`); проверка тега/версии — `check-version` в `release.yml`.
+Release assets — архивы 8 таргетов, `.lightpack`, `.sig`,
+`light-release.json`, `SHA256SUMS`/`SHA256SUMS.sig`,
+`components-<version>.json`, без сырого `light`.
+
+Публикация — `gh release create/upload` (только при push тега); шаги —
+`pwsh` (не `powershell`). Пререлизные стадии: `alpha` → `beta` → `rc`
+(`X.Y.Z-alpha.N` / `-beta.N` / `-rc.N`), независимое тестирование, затем финальный
+тег. Ограничения: Windows ARM64 — best-effort; кодовая подпись (Authenticode)
+не применяется; `light-widget-datepicker` — placeholder, не пакуется.
+
 ## Важно
 
 - Опубликованную версию нельзя перезаписать. Если публикация оборвалась

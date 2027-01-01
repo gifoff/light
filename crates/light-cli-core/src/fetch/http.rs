@@ -1,5 +1,5 @@
 use super::types::CrateSearchResult;
-use crate::error::Result;
+use crate::error::{Error, Result};
 /// Быстрая проверка доступности crates.io (HEAD-запрос с таймаутом 5 с).
 pub fn ping_crates_io() -> bool {
     use std::time::Duration;
@@ -171,40 +171,40 @@ pub fn fetch_crates_io(
     fetch_crates_io_with(name, config, false)
 }
 
-/// Запрашивает последнюю версию крейта на crates.io.
+/// Ответ `GET /api/v1/crates/<name>`: верхнеуровневые поля и список версий.
+#[derive(serde::Deserialize)]
+struct CrateResponse {
+    #[serde(rename = "crate")]
+    krate: CrateInfo,
+    #[serde(default)]
+    versions: Vec<VersionEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct CrateInfo {
+    #[serde(default)]
+    max_stable_version: Option<String>,
+    #[serde(default)]
+    max_version: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionEntry {
+    num: String,
+    #[serde(default)]
+    yanked: bool,
+    #[serde(default)]
+    crate_size: Option<u64>,
+}
+
+/// Загружает и разбирает ответ `GET /api/v1/crates/<name>`.
 ///
-/// При `include_pre = false` выбирается последняя stable версия — yanked и
-/// pre-release пропускаются. При `include_pre = true` допустимы pre-release,
-/// но yanked исключаются всегда. Возвращает `Ok(None)`, если крейт не
-/// найден (HTTP 404).
-#[cfg(feature = "network")]
-pub fn fetch_crates_io_with(
+/// Возвращает `Ok(None)`, если крейт не найден (HTTP 404).
+fn fetch_crates_io_response(
     name: &str,
     config: &crate::registry_config::RegistryConfig,
-    include_pre: bool,
-) -> Result<Option<semver::Version>> {
+) -> Result<Option<CrateResponse>> {
     use std::time::Duration;
-
-    #[derive(serde::Deserialize)]
-    struct CrateResponse {
-        #[serde(rename = "crate")]
-        krate: CrateInfo,
-        #[serde(default)]
-        versions: Vec<VersionEntry>,
-    }
-    #[derive(serde::Deserialize)]
-    struct CrateInfo {
-        #[serde(default)]
-        max_stable_version: Option<String>,
-        #[serde(default)]
-        max_version: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct VersionEntry {
-        num: String,
-        #[serde(default)]
-        yanked: bool,
-    }
 
     let base = config.url.trim_end_matches('/');
     let url = format!("{base}/api/v1/crates/{name}");
@@ -219,7 +219,24 @@ pub fn fetch_crates_io_with(
         return Ok(None);
     }
     let response = response.error_for_status()?;
-    let parsed: CrateResponse = response.json()?;
+    Ok(Some(response.json()?))
+}
+
+/// Запрашивает последнюю версию крейта на crates.io.
+///
+/// При `include_pre = false` выбирается последняя stable версия — yanked и
+/// pre-release пропускаются. При `include_pre = true` допустимы pre-release,
+/// но yanked исключаются всегда. Возвращает `Ok(None)`, если крейт не
+/// найден (HTTP 404).
+#[cfg(feature = "network")]
+pub fn fetch_crates_io_with(
+    name: &str,
+    config: &crate::registry_config::RegistryConfig,
+    include_pre: bool,
+) -> Result<Option<semver::Version>> {
+    let Some(parsed) = fetch_crates_io_response(name, config)? else {
+        return Ok(None);
+    };
     let versions: Vec<(String, bool)> = parsed
         .versions
         .into_iter()
@@ -231,6 +248,50 @@ pub fn fetch_crates_io_with(
         parsed.krate.max_version.as_deref(),
         include_pre,
     )
+}
+
+/// Запрашивает список версий крейта на crates.io.
+///
+/// Возвращает версии без yanked; pre-release включены только при
+/// `include_pre = true`. Битые `num` пропускаются. Возвращает пустой вектор,
+/// если крейт не найден (HTTP 404).
+#[cfg(feature = "network")]
+pub fn fetch_crates_io_versions_with(
+    name: &str,
+    config: &crate::registry_config::RegistryConfig,
+    include_pre: bool,
+) -> Result<Vec<super::types::RegistryVersion>> {
+    let Some(parsed) = fetch_crates_io_response(name, config)? else {
+        return Ok(Vec::new());
+    };
+    parse_crate_versions(&parsed, include_pre)
+}
+
+/// Разбирает список версий из ответа crates.io и применяет политику
+/// pre-release: yanked всегда пропускать, pre-release — только при
+/// `include_pre = true`, битые `num` пропускать.
+fn parse_crate_versions(
+    response: &CrateResponse,
+    include_pre: bool,
+) -> Result<Vec<super::types::RegistryVersion>> {
+    Ok(response
+        .versions
+        .iter()
+        .filter_map(|v| {
+            if v.yanked {
+                return None;
+            }
+            let version = semver::Version::parse(&v.num).ok()?;
+            if !include_pre && !version.pre.is_empty() {
+                return None;
+            }
+            Some(super::types::RegistryVersion {
+                version,
+                yanked: false,
+                crate_size: v.crate_size,
+            })
+        })
+        .collect())
 }
 
 /// Выбор версии крейта по ответу crates.io.
@@ -329,31 +390,58 @@ pub fn fetch_owners(
     }
 }
 
-/// Скачивает `.crate`-архив: `GET <download_url>/<name>/<version>/download`.
+/// Получает sha256 checksum `.crate` из API версии:
+/// `GET {url}/api/v1/crates/{name}/{version}` → `version.checksum`.
+///
+/// Возвращает нормализованный (нижний регистр) checksum. При 404 —
+/// [`Error::ComponentNotFound`]; при ошибке сети/отсутствии/битом
+/// checksum — понятная ошибка; непроверенный архив не скачивается.
+#[cfg(feature = "network")]
+pub fn fetch_crate_checksum(
+    name: &str,
+    version: &str,
+    config: &crate::registry_config::RegistryConfig,
+) -> Result<String> {
+    use std::time::Duration;
+
+    let base = config.url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/crates/{name}/{version}");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let response = client
+        .get(&url)
+        .header("User-Agent", "light-fw-cli (crate checksum)")
+        .send()?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(Error::ComponentNotFound(format!("{name} v{version}")));
+    }
+    let response = response.error_for_status()?;
+    let body = response.text()?;
+    super::download::parse_version_checksum(&body)
+}
+
+/// Скачивает `.crate`-архив:
+/// 1. получает sha256 из API версии (`GET {url}/api/v1/crates/{name}/{version}`);
+/// 2. строит URL через [`RegistryConfig::download_url_for`]
+///    (crates.io static layout: `<download_url>/crates/<name>/<name>-<version>.crate`);
+/// 3. скачивает через [`Downloader`] (3 попытки, задержка 500 мс) и проверяет sha256.
 #[cfg(feature = "network")]
 pub fn fetch_crate_archive(
     name: &str,
     version: &str,
     config: &crate::registry_config::RegistryConfig,
 ) -> Result<Vec<u8>> {
-    use std::time::Duration;
-
-    let base = config.download_url.trim_end_matches('/');
-    let url = format!("{base}/{name}/{version}/download");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let response = client
-        .get(&url)
-        .header("User-Agent", "light-fw-cli (crate download)")
-        .send()?
-        .error_for_status()?;
-    Ok(response.bytes()?.to_vec())
+    let checksum = fetch_crate_checksum(name, version, config)?;
+    let url = config.download_url_for(name, version);
+    let transport = super::download::ReqwestTransport::new()?;
+    let downloader = super::download::Downloader::default_with(transport);
+    downloader.download(&url, Some(&checksum))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::select_crate_version;
+    use super::{CrateResponse, parse_crate_versions, select_crate_version};
 
     #[test]
     fn select_crate_version_yanked_above_stable_is_stable() {
@@ -447,5 +535,55 @@ mod tests {
             None,
             "yanked-единственный — None, fallback запрещён"
         );
+    }
+
+    /// TЗ 0.25.0 S2.6b-1: разбор списка версий — yanked всегда пропускаются,
+    /// pre-release только при `include_pre`, размер сохраняется.
+    #[test]
+    fn parse_crate_versions_filters_yanked_and_pre() {
+        let body = r#"{
+            "crate": {
+                "max_stable_version": "0.24.0",
+                "max_version": "0.25.0-alpha.1"
+            },
+            "versions": [
+                {"num": "0.24.0", "yanked": false, "crate_size": 1000},
+                {"num": "0.25.0-alpha.1", "yanked": false, "crate_size": 2000},
+                {"num": "0.26.0", "yanked": true, "crate_size": 3000}
+            ]
+        }"#;
+        let response: CrateResponse = serde_json::from_str(body).expect("parse response");
+        // Без флага: только stable, без yanked.
+        let versions = parse_crate_versions(&response, false).expect("parse");
+        assert_eq!(versions.len(), 1, "{versions:?}");
+        assert_eq!(versions[0].version, semver::Version::new(0, 24, 0));
+        assert!(!versions[0].yanked);
+        assert_eq!(versions[0].crate_size, Some(1000));
+        // С флагом: pre-версия включена, yanked всё равно отсечён.
+        let versions = parse_crate_versions(&response, true).expect("parse");
+        assert_eq!(versions.len(), 2, "{versions:?}");
+        assert!(
+            versions
+                .iter()
+                .any(|v| v.version.to_string() == "0.25.0-alpha.1")
+        );
+        assert!(!versions.iter().any(|v| v.version.to_string() == "0.26.0"));
+    }
+
+    #[test]
+    fn parse_crate_versions_skips_broken_and_missing_size() {
+        let body = r#"{
+            "crate": {},
+            "versions": [
+                {"num": "not-a-version", "yanked": false},
+                {"num": "0.24.0", "yanked": false}
+            ]
+        }"#;
+        let response: CrateResponse = serde_json::from_str(body).expect("parse response");
+        let versions = parse_crate_versions(&response, true).expect("parse");
+        assert_eq!(versions.len(), 1, "{versions:?}");
+        assert_eq!(versions[0].version, semver::Version::new(0, 24, 0));
+        // `crate_size` отсутствует в API → None.
+        assert_eq!(versions[0].crate_size, None);
     }
 }

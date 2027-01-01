@@ -1,5 +1,88 @@
 # Известные проблемы с тестами
 
+## 0.25.0 (2027-01-01): pre-existing ephemeral-port race в dev::instance тестах
+
+- **Симптом:** CI `Tests (windows-latest)` красный (run `53142032234`):
+  `dev::instance::tests::detach_child_keeps_sidecar_on_failure` —
+  `InstanceError::ForeignPort { port: 65341, pid: None }` при
+  `DevInstance::acquire`; локально `cargo test -p light-fw-cli-core`
+  проходит 606/606 (гонка не воспроизводится детерминированно).
+- **Причина:** `TcpListener::bind("127.0.0.1:0")` → `drop(listener)` →
+  `DevInstance::acquire` — между `drop` и проверкой порта другой процесс
+  или параллельный тест может занять порт. Соседний тест
+  `detach_child_removes_sidecar_on_ready` уже имел 10-try retry на
+  `ForeignPort`; три теста вызывали `acquire(...).expect("acquire")` без
+  ретрая.
+- **Фикс:** единый helper `acquire_ephemeral(dir)` в `#[cfg(test)]`
+  `crates/light-cli-core/src/dev/instance.rs` — до 10 попыток со свежим
+  портом, ретрай только на `ForeignPort`; заменены все 4 места, ассерты
+  сохранены, production-семантика не тронута. Коммит `ed97e0d`
+  (`test: fix pre-existing ephemeral port race in dev instance tests`).
+- **Приоритет:** закрыто.
+
+## 0.25.0 (2026-12-31): alpha 3-run / beta retest — исходы (docs-rc)
+
+- **Alpha run-1/2/3** (`verify/0.25.0/tester-alpha/run-{1,2,3}/REPORT.md`):
+  install.ps1 PASS (OpenSSH fallback — friction, закрыто PR #64), lock/
+  search/add/DevTools exit/option-label — баги, закрыты PR #64/#65.
+  Top-level text `h=0`, `TableHandle`/`ListHandle` не `#[proxy]` (PartialEq),
+  plugin `provides` — задокументированы; file-dialog интерактивно не
+  тестировался (нативный диалог блокирует UI).
+- **Beta retest** (`verify/0.25.0/tester-beta/REPORT.md`): PASS —
+  install.ps1 beta + OpenSSH fallback, lock/check/doctor (позиционный
+  `[ПУТЬ]`, не `--path`), GUI smoke. `lock/build/doctor --path` не
+  существует (positional only) — уточнено в доки.
+- **Pre-existing:** `cargo test -p light --no-default-features` — feature-gated
+  CLI failures (см. ниже); `CARGO_TARGET_DIR` — локальная caveat (target
+  26 GB перемещён на `Z:\light-target-backup` в run-3, не framework-баг).
+- **Осталось:** wishlist — `light init --yes` (не существует), pack local
+  plugin recipe (задокументирован), file-dialog интерактивный тест.
+
+## 0.25.0 (2026-12-26): pre-existing cwd race в light-vdom image-тестах
+
+- **Симптом:** CI `Tests (ubuntu-latest)` красный (run `51932448190`, job
+  `160564314612`): `runtime_image_decodes_and_lays_out` —
+  `<image> не удалось прочитать файл "temp.png": No such file or directory
+  (os error 2)`; `test result: FAILED. 120 passed; 1 failed`.
+- **Причина:** `runtime_image_decodes_and_lays_out` и
+  `runtime_image_missing_file_returns_none` (`crates/light-vdom/src/runtime/tests.rs`)
+  мутировали глобальный `std::env::set_current_dir(...)` и выполнялись параллельно
+  в одном процессе — `std::fs::read("temp.png")` выполнялся в чужом каталоге.
+- **Фикс:** абсолютный путь в `<image src>` вместо относительного, убрано
+  `std::env::set_current_dir` из обоих тестов. Коммит `test: fix pre-existing
+  cwd race in light-vdom image tests`.
+- **Приоритет:** закрыто.
+
+## S1.7 (0.25.0): BUG-01 / BUG-09 — регрессионные тесты
+
+- **BUG-01**: `light-fw/tests/vmodel_no_form_features.rs`. Запуск:
+  `cargo test -p light-fw --no-default-features --features elements-basic`.
+  Доказательство падения без фикса — `verify/0.25.0/s1.7/2.1_negative_pre_fix.log`
+  (и независимая проверка `verify/0.25.0/tester-s1.7/nofix_bug01_test.log`).
+- **BUG-09**:
+  - `light-cli-core/tests/templates_build.rs` (6 вариантов `light init`, offline).
+  - `light/tests/cli.rs`: `dev_list_e2e_offline_builds_and_ready` +
+    `dev_noninteractive_without_yes_list_available_exits_one_with_hint`.
+  - Фикстура: `crates/light/tests/fixtures/list-e2e/`.
+  - Доказательство падения без фикса — `verify/0.25.0/tester-s1.7/nofix_bug09_registry_test.log`,
+    `verify/0.25.0/tester-s1.7/nofix_bug09_search_test.log` (скрипт запуска —
+    `verify/0.25.0/s1.7/run_nofix_proof.ps1`; registry без `list` → тесты FAILED).
+
+## 0.25.0 (2026-12-30): S1.7/S4.1/S4.2 — исходы
+
+- **S1.7:** BUG-01/BUG-09 закрыты регрессионными тестами (см. раздел выше).
+- **S4.1/S4.2:** e2e DevTools (30/30, включая `select` через
+  `light devtools select`) и фикс фокуса (`focus` + persistent active token);
+  пререлизные стадии alpha/beta/rc — по плану версии, реальные tag-прогоны
+  `release.yml` отложены до alpha.
+- **`detach_child` flake:** фикс `b2f2636` (Windows: дочерний процесс не
+  наследует пайпы stdout/stderr) — закрыто.
+- **Pre-existing (не фиксировано):** `cargo test -p light --no-default-features
+  --release` — 33 failed (см. `docs/TODO_TESTS.md` ниже / отчёты S4.1);
+  PS 5.1 manifest-warning (`unused workspace dependency light`); scratch-каталоги
+  `crates/light-cli-core` init-тестов могут утекать. Все три — pre-existing,
+  не регрессии 0.25.0; чинятся отдельными задачами.
+
 ## 0.24.0 (2026-12-22): кросс-матрица и macOS capacity
 
 - **Cross-clippy unix-кода закреплён в CI (S5).** Job `cross-check` включает
@@ -221,18 +304,20 @@ loose-matcher'а в `light-vdom`, который игнорировал pre-rele
 
 **Приоритет:** закрыто (2026-12-21, T17/S3, commits `9f1018a` + `68b737a`, PR #17).
 
-## crates.io S3: 404 на .crate-архивы (2026-11-14)
+## crates.io S3: 404 на .crate-архивы (2026-11-14) — ✅ ЗАКРЫТО (2026-12-24, S1.3)
 
-`https://static.crates.io/light-fw-html/0.18.0/download` возвращает
-404 (NoSuchKey) для всех крейтов аккаунта gifoff. Не блокирует
-`light search`, но не позволяет проверить happy-path `--yes`
-(валидация + успешная установка).
+**Исправлено (`256edba`, S1.3):** загрузчик использует путь
+`{download_url}/crates/<name>/<name>-<version>.crate` вместо старого
+`…/<name>/<version>/download`; перед извлечением `Cargo.toml` проверяется sha256
+по `version.checksum` из `GET {url}/api/v1/crates/<name>/<version>`.
 
-Проверено: light-fw-html/0.18.0, light-fw-macros/0.18.0,
-light-fw-core/0.17.7 — все 404.
+**Было:** `https://static.crates.io/light-fw-html/0.18.0/download` возвращал
+404 (NoSuchKey) для всех крейтов аккаунта gifoff. Проверено:
+light-fw-html/0.18.0, light-fw-macros/0.18.0, light-fw-core/0.17.7 — все 404.
 
-Приоритет: средний. Как только S3 починится — прогнать e2e
-`light search datepicker --yes` → должен быть exit 0.
+**Проверка после фикса:** e2e `light search light-fw-element-form --yes` → exit 0
+(`.crate` скачан с crates.io, sha256 проверен, метаданные валидны); mock-тесты
+покрывают 404/checksum mismatch.
 
 ## LIGHT_CORE_VERSION — версия cli-core, а не light (2026-11-14)
 

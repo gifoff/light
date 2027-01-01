@@ -1,0 +1,26 @@
+[package]
+name = "list-e2e-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# `light dev` собирает приложение командой `cargo build -p <pkg> --features light-fw/dev-mode`;
+# фича включается в зависимости, поэтому явно не указываем
+# (соответствует фикстуре `dev-dummy`).
+light-fw = { path = "../../../../light-fw" }
+# Однократная inline-таблица: строгий TOML-парсер в `light-fw-macros`
+# (`parse_provides_elements`) не разберёт multi-line inline table, где первый
+# ключ в следующей строке (в отличие от cargo). Формат — как у `light init`.
+light-fw-ui = { path = "../../../../light-fw-ui", default-features = false, features = ["widget-list"] }
+
+[package.metadata.light]
+core = "^0.25"
+
+[package.metadata.light.provides]
+elements = ["list"]
+
+# Пустой `[workspace]`: фикстура копируется внутрь дерева репозитория
+# (`target/tmp`) для тестов; без этой секции cargo ассоциирует пакет с
+# воркспейсом репозитория («current package believes it's in a workspace
+# when it's not»).
+[workspace]

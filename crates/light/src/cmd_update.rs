@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use dialoguer::Confirm;
 use light_fw_cli_core::process::SystemRunner;
 use light_fw_cli_core::update::{UpdateOptions, apply_update, plan_update};
 
@@ -13,6 +12,10 @@ pub struct UpdateArgs {
 
     /// Обновить только один компонент.
     pub component: Option<String>,
+
+    /// Обновить все установленные компоненты (явный аналог режима без COMPONENT).
+    #[arg(long, conflicts_with = "component")]
+    pub all: bool,
 
     /// Не задавать вопросов.
     #[arg(long, short)]
@@ -29,8 +32,9 @@ pub struct UpdateArgs {
 
 /// Обновляет компоненты проекта до актуальных версий.
 pub fn run(args: UpdateArgs) -> anyhow::Result<i32> {
+    let component = if args.all { None } else { args.component };
     let opts = UpdateOptions {
-        component: args.component,
+        component,
         yes: args.yes,
         dry_run: args.dry_run,
         no_verify: args.no_verify,
@@ -51,10 +55,14 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<i32> {
     }
 
     if !opts.yes {
-        let confirmed = Confirm::new()
-            .with_prompt(format!("Обновить {changed} компонент(ов)?"))
-            .default(true)
-            .interact()?;
+        #[cfg(not(feature = "tui"))]
+        return Err(anyhow::anyhow!(
+            "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
+        ));
+        #[cfg(feature = "tui")]
+        let confirmed =
+            crate::prompt::confirm(format!("Обновить {changed} компонент(ов)?"), true, "--yes")?;
+        #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");
             return Ok(0);
