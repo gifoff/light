@@ -15,7 +15,7 @@
 name = "light-fw-element-form"
 kind = "element"
 display-name = "Form elements"
-version = "0.25.0-rc.2"
+version = "0.25.0"
 core = "^0.25"
 light-features = ["elements-form"]
 elements = ["select", "checkbox", "radio", "option"]
@@ -24,7 +24,7 @@ elements = ["select", "checkbox", "radio", "option"]
 name = "light-fw-behavior-validation"
 kind = "behavior"
 display-name = "Form validation"
-version = "0.25.0-rc.2"
+version = "0.25.0"
 core = "^0.25"
 light-features = ["validation"]
 attributes = [":validator", "required"]
@@ -53,7 +53,7 @@ elements = ["datepicker"]
 name = "light-fw-ui"
 kind = "widget"
 display-name = "UI Widgets"
-version = "0.25.0-rc.2"
+version = "0.25.0"
 core = "^0.25"
 elements = ["tooltip", "toast-container", "dialog", "progress", "table", "list"]
 # Фичи крейта → элементы, которые они открывают (см. `[features]` в
@@ -69,6 +69,6 @@ features = { default = ["progress"], widget-progress = ["progress"], widget-tabl
 name = "light-fw-icons"
 kind = "widget"
 display-name = "Icons"
-version = "0.25.0-rc.2"
+version = "0.25.0"
 core = "^0.25"
 elements = ["icon"]

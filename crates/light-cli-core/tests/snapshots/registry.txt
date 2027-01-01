@@ -1,9 +1,9 @@
-light-fw-element-form 0.25.0-rc.2 ^0.25 element
+light-fw-element-form 0.25.0 ^0.25 element
   light_features: elements-form
   elements: checkbox option radio select
   attributes: 
   directives: 
-light-fw-behavior-validation 0.25.0-rc.2 ^0.25 behavior
+light-fw-behavior-validation 0.25.0 ^0.25 behavior
   light_features: validation
   elements: 
   attributes: :validator required
@@ -13,7 +13,7 @@ light-widget-datepicker 0.1.0 ^0.25 element
   elements: datepicker
   attributes: 
   directives: 
-light-fw-ui 0.25.0-rc.2 ^0.25 widget
+light-fw-ui 0.25.0 ^0.25 widget
   light_features: 
   elements: dialog list progress table toast-container tooltip
   attributes: 
@@ -22,7 +22,7 @@ light-fw-ui 0.25.0-rc.2 ^0.25 widget
   feature widget-list: list
   feature widget-progress: progress
   feature widget-table: table
-light-fw-icons 0.25.0-rc.2 ^0.25 widget
+light-fw-icons 0.25.0 ^0.25 widget
   light_features: 
   elements: icon
   attributes: 

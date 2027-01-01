@@ -882,15 +882,14 @@ mod tests {
 
     #[test]
     fn merge_builtin_pre_policy() {
-        // Registry latest version is a prerelease (beta.1): stable-only
-        // projects without --pre do not get it, --pre or a prerelease
-        // core does.
+        // Registry latest version is stable (0.25.0): stable-only projects
+        // get it without --pre, and --pre / prerelease core also do.
         let stable_only = merge_builtin_matches("form", Vec::new(), false, false);
         assert!(
-            !stable_only
+            stable_only
                 .iter()
                 .any(|r| r.name == "light-fw-element-form"),
-            "pre builtin must be filtered for stable-only: {stable_only:?}"
+            "stable builtin must be returned for stable-only: {stable_only:?}"
         );
         let with_pre = merge_builtin_matches("form", Vec::new(), true, false);
         assert!(with_pre.iter().any(|r| r.name == "light-fw-element-form"));
