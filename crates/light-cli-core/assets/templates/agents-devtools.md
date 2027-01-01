@@ -29,7 +29,9 @@ light dev --stop                        # supervisor + приложение + з
   брать ключ из `find`/`tree` (ошибка `type` подсказывает имя обработчика /
   литеральный `key="..."`).
 - **Коды возврата:** `ok:false`, неизвестный ключ, нет обработчика, таймаут —
-  exit 1 (JSON `error.code`); успех — exit 0. `find` — AND всех фильтров
+  exit 1 (JSON `error.code`); `find` без совпадений — exit 1
+  (`devtools_not_found`); ошибки сервера на `find` — exit 1. Успех — exit 0.
+  `find` — AND всех фильтров
   (`--tag`/`--text`/`--role`/`--attr`/`--key`/`--within`). `dev --detach
   --timeout` — жёсткая верхняя граница ожидания готовности.
 - **Снимок:** `state`/`tree` — `schema_version`, `windows`, `a11y`, `widgets`,

@@ -217,6 +217,13 @@ light build --no-release # debug-сборка
 дописываются в существующую зависимость `Cargo.toml` (`light.lock` не
 переписывается); если фича уже активна, команда ничего не меняет.
 
+`light add` добавляет зависимость, но не дописывает теги плагина/виджета в
+`[package.metadata.light.provides].elements` вашего `Cargo.toml` — для
+`<icon>`, `<progress>`, `<tooltip>`, `<dialog>`, `<toast-container>`,
+`<table>`, `<list>` добавьте используемые теги в манифест вручную (иначе
+`#[template]` сообщит «неизвестный элемент»; `light check` при этом уже видит
+установленный крейт).
+
 ```bash
 light add light-fw-element-form               # latest версия
 light add light-fw-element-form 0.24.0 # конкретная версия
@@ -234,7 +241,11 @@ light add light-fw-ui --features widget-list  # фича крейта-компо
 
 ### `light remove КОМПОНЕНТ`
 
-Удаляет компонент из проекта.
+Удаляет компонент из проекта. В неинтерактивном режиме (нет TTY) требуется
+`--yes`; без него команда печатает план, завершается кодом 1 и подсказывает
+`--yes` в сообщении об ошибке. `light remove` также удаляет фичи, опустевшие
+после удаления зависимости (включая внешний `cargo remove`), и ссылки на них из
+`default`/других фич.
 
 ### `light check [--path ПУТЬ] [--strict] [--format text|json]`
 
@@ -441,7 +452,7 @@ JSON-поля: `ok` (`true`), `version`, `platform` (`{os, arch, family}`),
 | `light devtools tree` | Дерево VDOM (ключи, теги, текст, дети) |
 | `light devtools layout` | Плоская раскладка с rect x,y,w,h |
 | `light devtools state` | JSON-состояние приложения |
-| `light devtools find --tag button --text "+1"` | Поиск элемента → ключ + rect |
+| `light devtools find --tag button --text "+1"` | Поиск элемента → ключ + rect; без совпадений — код 1, ошибка `devtools_not_found` |
 | `light devtools click --key 0.0.0` | Клик |
 | `light devtools move --key tip_trigger` | Триггер `@mouseenter` (0.21.0: работает в runtime-режиме) |
 | `light devtools move-leave --key tip_trigger` | Триггер `@mouseleave` (убирает тупик) |
@@ -466,9 +477,13 @@ JSON-поля: `ok` (`true`), `version`, `platform` (`{os, arch, family}`),
 
 `find` фильтруется флагами: `--tag`, `--text` (точный текст), `--attr k=v` (повторяемо), `--role <role>` (роль a11y, например `button`/`textbox`/`combobox`), `--key <key>` (точный ключ), `--within <key>` (поддерево узла с ключом, включая сам узел). Все заданные фильтры — AND. JSON-запрос `find` включает поля `tag`/`text`/`attr`/`role`/`key`/`within`; для опций `<select>` — запрос `{"tag":"option","text":"<label>"}` (или `attr`: `label`/`value`/`selected`) возвращает `{key, tag:"option", value, selected, rect}`. `type`/`click` по позиционному ключу `.0.1` не работают — используйте имя обработчика или литеральный `key="..."`.
 
+`find` без совпадений завершается кодом 1 и ошибкой `devtools_not_found` (на проводе сервер отвечает `null`); `error: unknown window` маппится в `devtools_unknown_window`, прочие ошибки/таймаут/некорректный ответ — в `devtools_bad_response`.
+
 **Коды возврата DevTools (0.25.0):** `ok:false`, неизвестный ключ, нет
 обработчика, таймаут или неизвестная команда — exit 1 с JSON-ошибкой
-(`error.code` в `snake_case`); успех — exit 0. `set-state` с `ok:false` — также
+(`error.code` в `snake_case`); успех — exit 0. `find` без совпадений — exit 1 с
+`devtools_not_found`; ошибки сервера на `find` (`unknown window`, таймаут,
+некорректный ответ) — exit 1. `set-state` с `ok:false` — также
 exit 1 (ранее exit 0). `dev --detach --timeout` — жёсткая верхняя граница
 ожидания готовности.
 
@@ -502,4 +517,4 @@ exit 1 (ранее exit 0). `dev --detach --timeout` — жёсткая верх
 | 1 | Ошибка (напр., отказ от установки компонентов, занятый порт 9228/9229, DevTools-ошибка: `ok:false`/неизвестный ключ/нет обработчика/таймаут) |
 | 2 | `light dev`: приложение не смогло занять порт DevTools 9229; ошибки аргументов (clap), включая `light init --yes` |
 
-При `--json` ошибка — JSON-объект `{"ok":false,"error":{"code":"…","message":"…"}}` с кодом ошибки в `snake_case` (например, `devtools_not_running`, `devtools_unknown_window`, `devtools_bad_args`, `devtools_bad_response`, `devtools_wait_timeout`, `devtools_io`, `devtools_foreign_peer`, `devtools_protocol_unsupported`, `component_not_found`, `not_installed`, `incompatible`, `conflict`, `offline`, `io`, `json`, `toml_parse`, `semver`).
+При `--json` ошибка — JSON-объект `{"ok":false,"error":{"code":"…","message":"…"}}` с кодом ошибки в `snake_case` (например, `devtools_not_running`, `devtools_unknown_window`, `devtools_bad_args`, `devtools_bad_response`, `devtools_not_found`, `devtools_wait_timeout`, `devtools_io`, `devtools_foreign_peer`, `devtools_protocol_unsupported`, `component_not_found`, `not_installed`, `incompatible`, `conflict`, `offline`, `io`, `json`, `toml_parse`, `semver`).

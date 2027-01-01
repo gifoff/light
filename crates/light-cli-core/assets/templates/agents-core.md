@@ -140,10 +140,11 @@ UI/CLI — правило доказательств).
 - Золотой путь: `light check --strict --format json` → `light doctor --format json`
   → `light lock --check --json` → `light build --yes` → `light dev --agent
   --detach` → `light devtools`. `light search` сливает встроенный реестр
-  (фолбэк при сетевой ошибке); `light add --pre` / автоматический
-  pre-release для pre-release ядра; `light lock` — точные версии из
+  (фолбэк при сетевой ошибке); `light add --pre` / автоматический prerelease
+  (pre-release) для prerelease-ядра; `light lock` — точные версии из
   `Cargo.lock`, внутренние крейты — не компоненты.
-- Плагин: потребительский крейт обязан перечислить теги в
+- Плагин: порядок атрибутов `#[component]` → `#[template]` → `#[proxy]`,
+  зависимость `linkme = "0.3"`; потребительский крейт обязан перечислить теги в
   `[package.metadata.light.provides].elements` (статика); `light check`
   разрешает `path`-плагин по его метаданным. Указатели: `show_toast` +
   `<toast-container>`, `TableHandle`/`ListHandle` (`thread_local!`), `spawn` +
