@@ -1,5 +1,25 @@
 # Известные проблемы с тестами
 
+## 0.25.0 (2027-01-01): pre-existing ephemeral-port race в dev::instance тестах
+
+- **Симптом:** CI `Tests (windows-latest)` красный (run `53142032234`):
+  `dev::instance::tests::detach_child_keeps_sidecar_on_failure` —
+  `InstanceError::ForeignPort { port: 65341, pid: None }` при
+  `DevInstance::acquire`; локально `cargo test -p light-fw-cli-core`
+  проходит 606/606 (гонка не воспроизводится детерминированно).
+- **Причина:** `TcpListener::bind("127.0.0.1:0")` → `drop(listener)` →
+  `DevInstance::acquire` — между `drop` и проверкой порта другой процесс
+  или параллельный тест может занять порт. Соседний тест
+  `detach_child_removes_sidecar_on_ready` уже имел 10-try retry на
+  `ForeignPort`; три теста вызывали `acquire(...).expect("acquire")` без
+  ретрая.
+- **Фикс:** единый helper `acquire_ephemeral(dir)` в `#[cfg(test)]`
+  `crates/light-cli-core/src/dev/instance.rs` — до 10 попыток со свежим
+  портом, ретрай только на `ForeignPort`; заменены все 4 места, ассерты
+  сохранены, production-семантика не тронута. Коммит `ed97e0d`
+  (`test: fix pre-existing ephemeral port race in dev instance tests`).
+- **Приоритет:** закрыто.
+
 ## 0.25.0 (2026-12-31): alpha 3-run / beta retest — исходы (docs-rc)
 
 - **Alpha run-1/2/3** (`verify/0.25.0/tester-alpha/run-{1,2,3}/REPORT.md`):
