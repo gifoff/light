@@ -866,6 +866,28 @@ mod tests {
     use std::io::{BufRead, Write};
     use std::net::TcpListener;
 
+    /// Захват экземпляра на свободном ephemeral-порте с ретраем.
+    ///
+    /// Гонка: `TcpListener::bind("127.0.0.1:0")` → `drop(listener)` →
+    /// `DevInstance::acquire` — между `drop` и проверкой порта в `acquire`
+    /// порт может занять другой процесс/параллельный тест, и `acquire`
+    /// вернёт `InstanceError::ForeignPort`. Повторяем до 10 раз со свежим
+    /// портом только на `ForeignPort`; прочие ошибки — паника. Семантика
+    /// production-кода не меняется. Возвращает `(instance, port)`.
+    fn acquire_ephemeral(dir: &Path) -> (DevInstance, u16) {
+        for _ in 0..10 {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            match DevInstance::acquire(dir, port, None) {
+                Ok(instance) => return (instance, port),
+                Err(InstanceError::ForeignPort { .. }) => continue,
+                Err(e) => panic!("acquire: {e}"),
+            }
+        }
+        panic!("acquire_ephemeral: ForeignPort 10 раз подряд — порт не удалось занять");
+    }
+
     /// Sidecar: запись → чтение → тождество по полям; битый JSON → `None`.
     #[test]
     fn sidecar_roundtrip() {
@@ -1321,7 +1343,10 @@ mod tests {
     #[test]
     fn acquire_finalizes_stale_sidecar_session() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
+        // Порт для stale sidecar (TcpListener → drop) — чтобы тест не зависел
+        // от 9229; сам захват делает acquire_ephemeral (с ретраем на
+        // ForeignPort, свежий порт — финализация stale-сессии от порта не
+        // зависит).
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -1348,7 +1373,7 @@ mod tests {
             &sidecar,
         )
         .expect("write sidecar");
-        let instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        let (instance, _) = acquire_ephemeral(dir.path());
         // Сессия stale sidecar финализирована.
         let session_dir = dir
             .path()
@@ -1395,11 +1420,7 @@ mod tests {
     #[test]
     fn detach_child_keeps_sidecar_on_failure() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Свободный порт (TcpListener → drop) — чтобы тест не зависел от 9229.
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        let (mut instance, _) = acquire_ephemeral(dir.path());
         instance.set_detach_child(true);
         // Starting → Building → Failed.
         instance
@@ -1420,10 +1441,7 @@ mod tests {
     #[test]
     fn non_detach_child_removes_sidecar_on_failure() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let mut instance = DevInstance::acquire(dir.path(), port, None).expect("acquire");
+        let (mut instance, _) = acquire_ephemeral(dir.path());
         // `detach_child` = false (env `LIGHT_DEV_DETACH_CHILD` не установлен).
         instance
             .apply_event(DevEvent::BuildStarted)
@@ -1498,25 +1516,7 @@ mod tests {
     #[test]
     fn detach_child_removes_sidecar_on_ready() {
         let dir = tempfile::tempdir().expect("tempdir");
-        // Ephemeral port race: after dropping the probe listener, another
-        // process may claim the port before acquire's check. Retry with a
-        // fresh ephemeral port on ForeignPort only (production semantics
-        // unchanged); assertions below stay intact.
-        let mut instance = None;
-        for _ in 0..10 {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-            let port = listener.local_addr().unwrap().port();
-            drop(listener);
-            match DevInstance::acquire(dir.path(), port, None) {
-                Ok(inst) => {
-                    instance = Some(inst);
-                    break;
-                }
-                Err(InstanceError::ForeignPort { .. }) => continue,
-                Err(e) => panic!("acquire: {e:?}"),
-            }
-        }
-        let mut instance = instance.expect("acquire after retries");
+        let (mut instance, _) = acquire_ephemeral(dir.path());
         instance.set_detach_child(true);
         // Starting → Building → (Succeeded) → StartingApp → Ready.
         instance
