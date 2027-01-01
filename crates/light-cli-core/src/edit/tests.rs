@@ -275,14 +275,23 @@ mod tests {
         let touched = prune_empty_features(&mut doc, &["icons".to_string()]).unwrap();
         assert_eq!(touched, vec!["icons"]);
         let out = doc.to_string();
-        assert!(!out.contains("icons = []"), "опустевшая candidate удалена: {out}");
+        assert!(
+            !out.contains("icons = []"),
+            "опустевшая candidate удалена: {out}"
+        );
         assert!(!out.contains("\"icons\""), "имя убрано из default: {out}");
-        assert!(out.contains("minimal = []"), "не-candidate пустая фича сохранена: {out}");
+        assert!(
+            out.contains("minimal = []"),
+            "не-candidate пустая фича сохранена: {out}"
+        );
         assert!(
             out.contains("default") && out.contains("other"),
             "default сохранён: {out}"
         );
-        assert!(out.contains("other = [\"dep:light-fw-x\"]"), "other сохранён: {out}");
+        assert!(
+            out.contains("other = [\"dep:light-fw-x\"]"),
+            "other сохранён: {out}"
+        );
     }
 
     #[test]

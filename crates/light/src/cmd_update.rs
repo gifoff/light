@@ -60,7 +60,8 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<i32> {
             "interactive prompt requires the `tui` feature; use --yes (non-interactive)"
         ));
         #[cfg(feature = "tui")]
-        let confirmed = crate::prompt::confirm(format!("Обновить {changed} компонент(ов)?"), true, "--yes")?;
+        let confirmed =
+            crate::prompt::confirm(format!("Обновить {changed} компонент(ов)?"), true, "--yes")?;
         #[cfg(feature = "tui")]
         if !confirmed {
             println!("Отменено.");

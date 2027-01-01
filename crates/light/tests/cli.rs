@@ -1164,7 +1164,12 @@ fn remove_without_yes_non_tty_hints_yes() {
         .arg(&app)
         .output()
         .expect("remove without --yes non-TTY");
-    assert_eq!(output.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stdout.contains("План удаления"), "plan in stdout: {stdout}");
@@ -1185,7 +1190,11 @@ fn add_without_yes_non_tty_hints_yes() {
         .arg("--offline")
         .output()
         .expect("add without --yes non-TTY");
-    assert!(!output.status.success(), "expected failure: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        !output.status.success(),
+        "expected failure: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("--yes"),
         "--yes hint in stderr: {}",
@@ -4182,13 +4191,22 @@ fn devtools_find_null_json_is_not_found_error() {
         .arg("--json")
         .output()
         .expect("find --json null");
-    assert_eq!(output.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: serde_json::Value =
         serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("stdout JSON");
     assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["code"], "devtools_not_found");
     assert!(value["error"]["message"].is_string());
-    assert!(output.stderr.is_empty(), "stderr empty with --json: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.stderr.is_empty(),
+        "stderr empty with --json: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let _ = handle.join();
 }
 
@@ -4213,7 +4231,11 @@ fn devtools_find_null_text_is_not_found_error() {
         .output()
         .expect("find null text");
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty(), "stdout empty: {}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.stdout.is_empty(),
+        "stdout empty: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("не найден"),
         "stderr contains not-found: {}",

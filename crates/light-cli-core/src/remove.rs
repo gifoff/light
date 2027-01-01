@@ -371,11 +371,22 @@ mod tests {
         .expect("app manifest");
         let plan = plan_remove(&dir, "light-fw-icons").expect("plan");
         assert_eq!(plan.features, vec!["icons"]);
-        apply_remove(&dir, &ExternalRunner { root: dir.clone() }, &plan, &RemoveOptions::default())
-            .expect("apply");
+        apply_remove(
+            &dir,
+            &ExternalRunner { root: dir.clone() },
+            &plan,
+            &RemoveOptions::default(),
+        )
+        .expect("apply");
         let text = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read");
-        assert!(!text.contains("icons = []"), "опустевшая icons удалена: {text}");
-        assert!(!text.contains("\"icons\""), "icons убрана из default: {text}");
+        assert!(
+            !text.contains("icons = []"),
+            "опустевшая icons удалена: {text}"
+        );
+        assert!(
+            !text.contains("\"icons\""),
+            "icons убрана из default: {text}"
+        );
         assert!(text.contains("default = []"), "default сохранён: {text}");
     }
 
