@@ -215,7 +215,8 @@ light build --release                         # финальная release-сб�
 `light capabilities --json` — разведка перед `light add`. `light search`
 в онлайне сливает совпадений встроенного реестра с результатами crates.io;
 при сетевой ошибке встроенный реестр — фолбэк. `light add` для проекта с
-pre-release ядром автоматически разрешает pre-release версии (без `--pre`),
+prerelease (pre-release) ядром автоматически разрешает prerelease (pre-release)
+версии (без `--pre`),
 явный `--version` имеет приоритет; фича проекта выводится из имени
 компонента (например, `light-fw-ui` → `ui`), `--features` — фичи самого
 крейта. `light lock` резолвит точные версии из `Cargo.lock` и игнорирует
@@ -536,8 +537,8 @@ Light doctor
 
 Ищет компоненты на crates.io через API. Показываются только крейты с префиксом
 `light-fw-` и крейты, в описании которых упоминается `light`. По умолчанию
-выбираются только стабильные версии; флаг `--pre` включает pre-release (в
-`--json`-выводе добавляется поле `"pre": bool`). В онлайне совпадений
+выбираются только стабильные версии; флаг `--pre` включает prerelease
+(pre-release) версии (в `--json`-выводе добавляется поле `"pre": bool`). В онлайне совпадений
 встроенного реестра сливаются с результатами crates.io (при сетевой ошибке
 встроенный реестр — фолбэк); встроенные pre-release записи показываются
 только с `--pre` или если ядро проекта pre-release. Колонка `FEATURES` показывает
@@ -562,7 +563,9 @@ light-fw-datepicker            0.1.0      Date picker for Light                 
 и проверяет сборку. Компонент ищется в workspace, `vendor/` и встроенном
 реестре, а если его там нет — на crates.io. Внешние крейты должны начинаться
 с `light-fw-`. При удалении компонента (`light remove`) висячие ссылки на его
-feature из `default` очищаются.
+feature из `default` очищаются. `light add` не дописывает
+`[package.metadata.light.provides].elements` — теги виджетов/плагинов
+добавляются в манифест потребителя вручную (см. §1.4a в `docs/cli.md`).
 
 | Флаг                | Значение                                                        |
 | ------------------- | ---------------------------------------------------------------- |
@@ -619,7 +622,11 @@ light add light-fw-ui --features widget-list
 ### `light remove <компонент> [путь]`
 
 Удаляет компонент, вычищает связанную фичу и, если больше никто её не
-использует, убирает саму фичу.
+использует, убирает саму фичу. В неинтерактивном режиме (нет TTY) требуется
+`--yes`; без него команда печатает план, завершается кодом 1 и подсказывает
+`--yes` в сообщении об ошибке. `light remove` также удаляет фичи, опустевшие
+после удаления зависимости (включая внешний `cargo remove`), и ссылки на них из
+`default`/других фич.
 
 | Флаг          | Значение                          |
 | ------------- | --------------------------------- |
@@ -2489,7 +2496,7 @@ Hot-reload сохраняет артефакты сборки в `target/hot-bui
 | `SHUTDOWN\n` | `ok\n` | Graceful-завершение приложения: `event_loop.exit()` (используется supervisor'ом при остановке). |
 | `TREE\n` | JSON + `\n` / `no ui\n` | Дерево VDOM (ключи, теги, текст, дети). |
 | `LAYOUT\n` | JSON + `\n` / `no ui\n` | Плоское дерево раскладки с `x,y,w,h`. |
-| `FIND <json>\n` | JSON + `\n` / `not found\n` / `invalid json\n` | Поиск элемента по `{"tag","text","attr","role","key","within"}`; возвращает `{key,tag,rect}` (для опций `<select>` — также `value`, `selected`). |
+| `FIND <json>\n` | JSON + `\n` / `null\n` / `error: unknown window\n` / `invalid json\n` | Поиск элемента по `{"tag","text","attr","role","key","within"}`; возвращает `{key,tag,rect}` (для опций `<select>` — также `value`, `selected`). (нет совпадений — `null` на проводе; CLI `light devtools find` превращает это в exit 1 `devtools_not_found`) |
 | `TYPE <key> <text>\n` | `ok\n` / `error\n` | Вводит текст в поле (обходится до `Event::Input` при ближайшей перерисовке). |
 | `KEY <key> <name>\n` | `ok\n` / `error\n` | Именованная клавиша: `Enter`, `Tab`, `Escape`, `Space`, `Backspace`, `Delete`, `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End` (точные имена на проводе). |
 | `WINDOWS\n` | JSON + `\n` | Список окон: `{"windows":[{"id","active","rect"}]}` (rect — физические пиксели). |
@@ -2507,7 +2514,10 @@ Hot-reload сохраняет артефакты сборки в `target/hot-bui
 
 **Контракт кодов возврата (0.25.0):** `ok:false`, неизвестный ключ,
 нет обработчика, таймаут или неизвестная команда — exit 1 с JSON-ошибкой
-(`error.code` в `snake_case`); успешные команды — exit 0. `find` — AND всех
+(`error.code` в `snake_case`); успешные команды — exit 0. `find` без
+совпадений — exit 1 и ошибка `devtools_not_found`; ошибки сервера `find` —
+exit 1 (`devtools_unknown_window` для `unknown window`,
+`devtools_bad_response` для таймаута/некорректного ответа). `find` — AND всех
 заданных фильтров (`--tag`, `--text`, `--role`, `--attr`, `--key`,
 `--within`). `type`/`click` по позиционному ключу `.0.1` не работают:
 используйте имя обработчика или литеральный `key="..."` (подсказка в
@@ -2823,6 +2833,10 @@ QUIT
   `pointer-events`; file-dialog — нативный диалог блокирует UI-поток и
   интерактивно не тестировался; верхнеуровневый текст `h=0` не
   воспроизводится на unit-уровне; `light init` не имеет `--yes`.
+- динамические атрибуты (`:value`, …) на кастомных элементах/виджетах
+  (`<progress>`, `<icon>`, …) в runtime-шаблоне могут давать
+  `runtime parse failed` и откат шаблона на статическое дерево (используйте
+  статический атрибут или обычный шаблон).
 - Симптом → команда: `ssh-keygen not found` → OpenSSH / `%SystemRoot%\System32\OpenSSH`;
   `lock_mismatch` → `light lock --check --json` → `light lock`; `ok:false`
   DevTools → `light devtools state` / `find` (ключ обработчика или `key="..."`);
@@ -2991,10 +3005,14 @@ compile-time ветка, есть `Component::render_static()`.
 **Пример** — `examples/plugin-demo`:
 
 ```rust
-use light_fw::{prelude::*, component};
+use light_fw::{prelude::*, component, proxy, template};
 
 #[component(tag = "datepicker")]
-pub struct Datepicker { /* … */ }
+#[template("templates/datepicker.html")]
+#[proxy]
+pub struct Datepicker {
+    selected: Option<String>,
+}
 ```
 
 **Авторство плагина (0.25.0):** импортируйте макросы из
@@ -3006,6 +3024,11 @@ pub struct Datepicker { /* … */ }
 проверяет теги по метаданным потребителя. `light check` разрешает
 метаданные `path`-плагина из его собственного манифеста (аддитивно).
 Локальный плагин пакуется через `light pack` (см. «Пакеты, store и lock»).
+
+- порядок атрибутов: `#[component(tag = "...")]` → `#[template("...")]` → `#[proxy]` (все три обязательны);
+- `Cargo.toml` плагина: `light-fw = "^0.25"`, `linkme = "0.3"` (макрос генерирует `#[linkme::distributed_slice]`), `[package.metadata.light]` (`kind`, `display-name`, `core`) и `[package.metadata.light.provides].elements = ["<tag>"]`;
+- `Cargo.toml` потребителя: зависимость на плагин (`path` или crates.io) и `[package.metadata.light.provides].elements = ["<tag>"]` (статика проверяет тег по метаданным потребителя);
+- `main.rs` потребителя: `use <plugin_crate> as _;` (иначе линкер вырежет `linkme`-запись).
 
 > **Примечание.** Тег `<datepicker>` в `examples/plugin-demo` — это
 > **демонстрационный плагин**. Крейт `light-widget-datepicker` **не опубликован**

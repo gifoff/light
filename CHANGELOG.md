@@ -6,6 +6,11 @@
 
 ### Fixed
 
+- RC-приёмка (rc.2): `light devtools find` без совпадений — exit 1 и ошибка
+  `devtools_not_found` (ранее `null` с кодом 0), ошибки сервера `find`
+  (`unknown window`/таймаут/некорректный ответ) — exit 1; подтверждения
+  `add`/`remove`/`search`/`update`/`publish` в non-TTY подсказывают `--yes`;
+  `light remove` удаляет фичи, опустевшие после внешнего `cargo remove`.
 - PR #64 (beta): `light lock` резолвит точные версии из `Cargo.lock` и
   игнорирует внутренние крейты фреймворка (не компоненты); `install.ps1`
   находит Windows OpenSSH `ssh-keygen` в `System32\OpenSSH` (без unsigned
