@@ -1,7 +1,7 @@
-<!-- light:agents format=1 mode=headless template=2c687958c74b5365 -->
+<!-- light:agents format=1 mode=headless template=a0cb6ef04cd260d5 -->
 # AGENTS.md — инструкции для AI-агента в этом проекте
 
-Проект: **demo** · Light Framework **0.25.0-rc.1** · Компоненты: по умолчанию
+Проект: **demo** · Light Framework **0.25.0-rc.2** · Компоненты: по умолчанию
 
 
 ---
@@ -443,12 +443,12 @@ fail-closed, unsigned fallback нет):
 ```powershell
 # Windows: install.ps1 (PowerShell 5.1 / pwsh 7; ssh-keygen — OpenSSH,
 # fallback %SystemRoot%\System32\OpenSSH)
-.\install.ps1 -Version 0.25.0-rc.1 -InstallDir "$env:LOCALAPPDATA\light\bin"
+.\install.ps1 -Version 0.25.0-rc.2 -InstallDir "$env:LOCALAPPDATA\light\bin"
 ```
 
 ```bash
 # POSIX: install.sh (curl/wget, sha256sum/shasum, python3/python, tar/unzip, ssh-keygen)
-LIGHT_VERSION=0.25.0-rc.1 sh install.sh
+LIGHT_VERSION=0.25.0-rc.2 sh install.sh
 ```
 
 Флаги/env: `-Version`/`LIGHT_VERSION` (`X.Y.Z`, `-alpha.N`/`-beta.N`/`-rc.N`,
