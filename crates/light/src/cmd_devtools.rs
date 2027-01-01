@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use light_fw_cli_core::devtools::{
-    BAD_RESPONSE_CODE, DEFAULT_PORT, DevtoolsError, DevtoolsRequest, WindowTarget, parse_attr,
-    save_png, send_request,
+    BAD_RESPONSE_CODE, DEFAULT_PORT, DevtoolsError, DevtoolsRequest, NOT_FOUND_CODE, WindowTarget,
+    parse_attr, save_png, send_request,
 };
 use serde_json::Value;
 
@@ -538,6 +538,7 @@ pub fn run(args: DevtoolsArgs) -> anyhow::Result<i32> {
     log_action(&cwd, &req, &raw)?;
     match req.cmd.as_str() {
         "windows" => return Ok(finish_windows(&raw, json)),
+        "find" => return Ok(finish_find(&raw, json)),
         "focus" => return Ok(finish_focus(&raw, json)),
         "select" => return Ok(finish_select(&raw, json)),
         "set_state" | "set-state" => return Ok(finish_set_state(&raw, json)),
@@ -611,6 +612,26 @@ fn finish_windows(raw: &str, json: bool) -> i32 {
         );
     }
     0
+}
+
+/// `find`: `null`/`not found` → `devtools_not_found`; `unknown window` →
+/// `devtools_unknown_window`; valid JSON object → exit 0; anything else
+/// (`timeout`, `error: ...`, malformed) → `devtools_bad_response`.
+fn finish_find(raw: &str, json: bool) -> i32 {
+    let trimmed = raw.trim();
+    if trimmed == "null" || trimmed == "not found" {
+        return emit_error(json, NOT_FOUND_CODE, "элемент не найден");
+    }
+    if trimmed.contains("unknown window") {
+        return emit_error(json, "devtools_unknown_window", trimmed);
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        && value.is_object()
+    {
+        print_result(raw, json);
+        return 0;
+    }
+    emit_error(json, BAD_RESPONSE_CODE, trimmed)
 }
 
 /// `focus <id>`: `ok` → exit 0 (`{"ok":true}` с `--json`); `unknown window`
@@ -1292,6 +1313,17 @@ mod tests {
         );
         assert_eq!(finish_action_result("missing key", false), 1);
         assert_eq!(finish_action_result("ok", false), 0);
+    }
+
+    /// RC2 BUG-2: `finish_find` — `null`/`not found`/серверные ошибки → exit 1,
+    /// валидный JSON-объект → 0.
+    #[test]
+    fn finish_find_exit_codes() {
+        assert_eq!(finish_find("null", true), 1);
+        assert_eq!(finish_find("not found", false), 1);
+        assert_eq!(finish_find(r#"{"key":"root.0","tag":"button"}"#, true), 0);
+        assert_eq!(finish_find("timeout", true), 1);
+        assert_eq!(finish_find("error: unknown window 2", true), 1);
     }
 
     /// ТЗ 0.25.0 S2.3: `find` собирает JSON только из заданных полей,

@@ -1152,6 +1152,52 @@ fn remove_updates_lockfile() {
     );
 }
 
+/// RC2 BUG-3: `remove` without `--yes` in non-TTY is exit 1, plan in stdout
+/// and `--yes` hint in stderr (not only raw IO error).
+#[test]
+fn remove_without_yes_non_tty_hints_yes() {
+    let workspace = temp_copy("core-workspace");
+    let app = workspace.path().join("app");
+    let output = light()
+        .arg("remove")
+        .arg("light-fw-element-form")
+        .arg(&app)
+        .output()
+        .expect("remove without --yes non-TTY");
+    assert_eq!(output.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("План удаления"), "plan in stdout: {stdout}");
+    assert!(stderr.contains("--yes"), "--yes hint in stderr: {stderr}");
+}
+
+/// RC2 BUG-3: `add` without `--yes` in non-TTY fails with `--yes` hint and
+/// does not mutate the manifest.
+#[test]
+fn add_without_yes_non_tty_hints_yes() {
+    let root = temp_copy("component-workspace");
+    let app = root.path().join("app");
+    let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read before");
+    let output = light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&app)
+        .arg("--offline")
+        .output()
+        .expect("add without --yes non-TTY");
+    assert!(!output.status.success(), "expected failure: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--yes"),
+        "--yes hint in stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(app.join("Cargo.toml")).expect("read after"),
+        before,
+        "manifest not mutated"
+    );
+}
+
 #[test]
 fn publish_dry_run_orders_crates_and_skips_unpublished() {
     let workspace = temp_copy("publish-workspace");
@@ -4113,6 +4159,96 @@ fn devtools_find_role_within_wire_and_output() {
         seen.lock().unwrap().as_slice(),
         [r#"FIND {"role":"button","within":"root"}"#]
     );
+}
+
+/// RC2 BUG-2: `find` with `null` response is `devtools_not_found`, exit 1,
+/// JSON in stdout, stderr empty.
+#[test]
+fn devtools_find_null_json_is_not_found_error() {
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("FIND ") => "null\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("find")
+        .arg("--tag")
+        .arg("button")
+        .arg("--text")
+        .arg("ZZZ")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("find --json null");
+    assert_eq!(output.status.code(), Some(1), "stderr={}", String::from_utf8_lossy(&output.stderr));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("stdout JSON");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "devtools_not_found");
+    assert!(value["error"]["message"].is_string());
+    assert!(output.stderr.is_empty(), "stderr empty with --json: {}", String::from_utf8_lossy(&output.stderr));
+    let _ = handle.join();
+}
+
+/// RC2 BUG-2: `find` with `null` without `--json` is exit 1, message in
+/// stderr, stdout empty.
+#[test]
+fn devtools_find_null_text_is_not_found_error() {
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("FIND ") => "null\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("find")
+        .arg("--tag")
+        .arg("button")
+        .arg("--text")
+        .arg("ZZZ")
+        .arg("--port")
+        .arg(port.to_string())
+        .output()
+        .expect("find null text");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "stdout empty: {}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("не найден"),
+        "stderr contains not-found: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = handle.join();
+}
+
+/// RC2 BUG-2: `find --window 2` with `error: unknown window` is exit 1,
+/// `devtools_unknown_window`.
+#[test]
+fn devtools_find_unknown_window_error() {
+    let (port, handle) = fake_devtools_server(|line| match line {
+        "HELLO" => "LIGHT-DEVTOOLS 1\n".to_string(),
+        other if other.starts_with("@2 FIND ") => "error: unknown window 2\n".to_string(),
+        _ => "unknown command\n".to_string(),
+    });
+    let output = light()
+        .arg("devtools")
+        .arg("find")
+        .arg("--window")
+        .arg("2")
+        .arg("--tag")
+        .arg("button")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("--json")
+        .output()
+        .expect("find unknown window");
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).expect("stdout JSON");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], "devtools_unknown_window");
+    let _ = handle.join();
 }
 
 /// ТЗ 0.25.0 S2.3: `wait --node x --timeout-ms 250 --json` при отсутствии
