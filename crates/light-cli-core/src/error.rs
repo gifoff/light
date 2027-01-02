@@ -122,6 +122,10 @@ pub enum Error {
     #[error("{0}")]
     FlagConflict(String),
 
+    /// Неинтерактивный режим: подтверждение требуется, но промпт невозможен.
+    #[error("{0}")]
+    NonInteractive(String),
+
     /// Ошибка работы с `light.lock`.
     #[error("ошибка light.lock: {0}")]
     Lockfile(String),
@@ -225,6 +229,7 @@ impl Error {
             Error::Aborted => "aborted",
             Error::Offline(_) => "offline",
             Error::FlagConflict(_) => "flag_conflict",
+            Error::NonInteractive(_) => "non_interactive",
             Error::Lockfile(_) => "lockfile",
             Error::Backup(_) => "backup",
             Error::Publish(_) => "publish",
@@ -347,6 +352,10 @@ mod tests {
             (Error::InUse("light-fw-x".to_owned()), "in_use"),
             (Error::Aborted, "aborted"),
             (Error::Offline("light-fw-x".to_owned()), "offline"),
+            (
+                Error::NonInteractive("неинтерактивный режим".to_owned()),
+                "non_interactive",
+            ),
             (Error::Lockfile("lock".to_owned()), "lockfile"),
             (Error::Backup("backup".to_owned()), "backup"),
             (Error::Publish("publish".to_owned()), "publish"),

@@ -11,6 +11,8 @@ pub mod apply;
 pub mod helpers;
 /// Планирование: построение [`AddPlan`] без записи на диск.
 pub mod plan;
+/// Политика подтверждения до resolve: [`confirm_policy`].
+pub mod policy;
 /// Типы данных: [`AddOptions`], [`AddPlan`], [`AddOutcome`], [`RequiredComponent`].
 pub mod types;
 
@@ -20,4 +22,5 @@ mod tests;
 pub use apply::*;
 pub use helpers::*;
 pub use plan::*;
+pub use policy::*;
 pub use types::*;
