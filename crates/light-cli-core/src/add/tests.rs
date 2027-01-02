@@ -1362,6 +1362,7 @@ mod tests {
 
     #[test]
     fn fresh_add_writes_provides_elements_excluding_standard_and_gated() {
+        // select/checkbox/radio are macro builtins; only `option` stays.
         let app = workspace_fixture("fresh-provides");
         let opts = AddOptions {
             no_verify: true,
@@ -1370,24 +1371,43 @@ mod tests {
         let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
         assert_eq!(
             plan.provides_elements,
-            vec!["checkbox", "option", "radio", "select"]
-        );
-        assert!(
-            plan.to_text()
-                .contains("provides:    checkbox, option, radio, select")
+            vec!["option"],
+            "{:?}",
+            plan.provides_elements
         );
         let outcome = apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
-        assert_eq!(
-            outcome.provides_added,
-            vec!["checkbox", "option", "radio", "select"]
-        );
+        assert_eq!(outcome.provides_added, vec!["option"]);
         let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
         assert!(
-            text.contains(
-                "[package.metadata.light.provides]\nelements = [\"checkbox\", \"option\", \"radio\", \"select\"]"
-            ),
+            text.contains("[package.metadata.light.provides]\nelements = [\"option\"]"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn component_with_no_elements_does_not_create_provides_section() {
+        let app = temp_dir("no-elements");
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.25\"\n",
+        )
+        .expect("app manifest");
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-behavior-validation", &opts, &catalog)
+            .expect("plan");
+        assert!(plan.provides_elements.is_empty());
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            !text.contains("package.metadata.light.provides"),
+            "no empty provides section: {text}"
+        );
+        assert!(!text.contains("elements = []"), "{text}");
     }
 
     #[test]
@@ -1443,14 +1463,14 @@ mod tests {
 
     #[test]
     fn dry_run_plan_shows_provides_and_leaves_file_byte_identical() {
-        let app = workspace_fixture("dry-run-provides");
+        let app = workspace_fixture_ui("dry-run-provides");
         let original = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
         let opts = AddOptions {
             dry_run: true,
             ..Default::default()
         };
-        let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
-        assert!(plan.to_text().contains("provides:"));
+        let plan = plan_add(&app, "light-fw-ui", &opts).expect("plan");
+        assert!(plan.to_text().contains("provides:"), "{}", plan.to_text());
         apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
         assert_eq!(
             std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
@@ -1468,6 +1488,11 @@ mod tests {
         let runner = MockRunner::default();
         let plan2 = plan_add(&app, "light-fw-element-form", &opts).expect("re-plan");
         assert!(plan2.already_installed);
+        assert!(
+            plan2.provides_elements.is_empty(),
+            "re-plan must show only missing provides: {:?}",
+            plan2.provides_elements
+        );
         let outcome = apply_add(&app, &runner, &plan2, &opts).expect("second apply");
         assert_eq!(
             std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
@@ -1499,16 +1524,12 @@ mod tests {
         assert!(text.contains("[package.metadata.light.provides]"), "{text}");
         assert!(text.contains("\"progress\""), "{text}");
         assert!(!app.join("light.lock").exists());
-    }
-
-    #[test]
-    fn requires_components_tags_are_planned() {
-        // light-fw-ui has no requires in builtin registry; use a component whose
-        // requires are exercised via plan computation only if registry entry has them.
-        // Registry builtin has no requires entries, so assert main component only
-        // and that requires loop does not break the plan.
-        let app = workspace_fixture("requires-main-only");
-        let plan = plan_add(&app, "light-fw-element-form", &AddOptions::default()).expect("plan");
-        assert!(!plan.provides_elements.is_empty());
+        // Re-plan after repair: nothing missing.
+        let plan2 = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("re-plan");
+        assert!(
+            plan2.provides_elements.is_empty(),
+            "{:?}",
+            plan2.provides_elements
+        );
     }
 }

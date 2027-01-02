@@ -108,7 +108,16 @@ fn auto_features_for_component(
     features.into_iter().collect()
 }
 
-/// Enabled non-standard tags of `info` for the resulting feature state,
+/// Tags handled natively by the template macro (`gen_element` in
+/// `light-macros` plus preprocessed `window`/`include`). `check::is_standard_tag`
+/// is NOT used: it also lists `dialog`/`table`, which are custom elements
+/// (not macro builtins), so they must stay in `provides.elements`.
+const MACRO_BUILTIN_TAGS: &[&str] = &[
+    "div", "span", "h1", "h2", "h3", "h4", "h5", "button", "titlebar", "text", "password",
+    "checkbox", "radio", "select", "image", "include", "window",
+];
+
+/// Enabled non-builtin tags of `info` for the resulting feature state,
 /// sorted and deduped.
 fn enabled_provides_elements(
     info: &ComponentInfo,
@@ -116,10 +125,10 @@ fn enabled_provides_elements(
     features: &[String],
 ) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
-    // All enabled provided tags are synced, including standard-listed ones
-    // (e.g. `dialog`/`table`): the example in the TZ requires them.
     for tag in &info.provides.elements {
-        if info.is_element_enabled(tag, default_features, features) {
+        if !MACRO_BUILTIN_TAGS.contains(&tag.as_str())
+            && info.is_element_enabled(tag, default_features, features)
+        {
             out.insert(tag.clone());
         }
     }
@@ -336,6 +345,9 @@ pub fn plan_add_with_catalog(
     }
     provides_elements.sort();
     provides_elements.dedup();
+    // Only missing tags: plan/dry-run show what will actually be added.
+    let existing = edit::existing_provides_elements(&text)?;
+    provides_elements.retain(|tag| !existing.iter().any(|e| e == tag));
     Ok(AddPlan {
         component,
         dependency,
@@ -415,7 +427,7 @@ fn already_installed_plan(
         },
         None => opts.features.clone(),
     };
-    let provides_elements = match (info, &state) {
+    let mut provides_elements = match (info, &state) {
         (Some(info), Some(state)) => {
             let mut resulting = state.features.clone();
             for f in &crate_features {
@@ -428,6 +440,8 @@ fn already_installed_plan(
         (Some(info), None) => enabled_provides_elements(info, true, &crate_features),
         (None, _) => Vec::new(),
     };
+    let existing = edit::existing_provides_elements(text)?;
+    provides_elements.retain(|tag| !existing.iter().any(|e| e == tag));
     Ok(AddPlan {
         component,
         dependency: DependencyEntry::Version(version.to_string()),

@@ -295,6 +295,35 @@ mod tests {
     }
 
     #[test]
+    fn add_provides_elements_empty_tags_is_noop() {
+        let text = "[package]\nname = \"p\"\n";
+        let mut doc = parse(text).unwrap();
+        assert!(add_provides_elements(&mut doc, &[]).unwrap().is_empty());
+        assert_eq!(doc.to_string(), text);
+        assert!(!doc.to_string().contains("provides"));
+    }
+
+    #[test]
+    fn existing_provides_elements_reads_and_missing_is_empty() {
+        assert!(
+            existing_provides_elements("[package]\nname = \"p\"\n")
+                .unwrap()
+                .is_empty()
+        );
+        let text = "[package]\nname = \"p\"\n\n[package.metadata.light.provides]\nelements = [\"dialog\", \"progress\"]\n";
+        assert_eq!(
+            existing_provides_elements(text).unwrap(),
+            vec!["dialog".to_string(), "progress".to_string()]
+        );
+        assert!(
+            existing_provides_elements(
+                "[package]\nname = \"p\"\n\n[package.metadata.light.provides]\nelements = \"x\"\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn add_provides_elements_creates_absent_section() {
         let mut doc = parse("[package]\nname = \"p\"\n").unwrap();
         let added = add_provides_elements(&mut doc, &["dialog".into(), "progress".into()]).unwrap();

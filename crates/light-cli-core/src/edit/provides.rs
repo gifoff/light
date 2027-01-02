@@ -17,6 +17,9 @@ fn ensure_table<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table> {
 /// duplicates are skipped. Returns only the newly added tags (in input order);
 /// an empty return means the caller must not rewrite the file.
 pub fn add_provides_elements(doc: &mut DocumentMut, tags: &[String]) -> Result<Vec<String>> {
+    if tags.is_empty() {
+        return Ok(Vec::new());
+    }
     let package = doc
         .get_mut("package")
         .and_then(Item::as_table_mut)
@@ -44,4 +47,33 @@ pub fn add_provides_elements(doc: &mut DocumentMut, tags: &[String]) -> Result<V
         }
     }
     Ok(added)
+}
+
+/// Reads existing `[package.metadata.light.provides] elements` from manifest text.
+/// Missing section/array → empty vec; non-array `elements` → error.
+pub fn existing_provides_elements(text: &str) -> Result<Vec<String>> {
+    let doc = crate::edit::parse(text)?;
+    let Some(elements) = doc
+        .get("package")
+        .and_then(Item::as_table_like)
+        .and_then(|package| package.get("metadata"))
+        .and_then(Item::as_table_like)
+        .and_then(|metadata| metadata.get("light"))
+        .and_then(Item::as_table_like)
+        .and_then(|light| light.get("provides"))
+        .and_then(Item::as_table_like)
+        .and_then(|provides| provides.get("elements"))
+    else {
+        return Ok(Vec::new());
+    };
+    elements
+        .as_array()
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .ok_or_else(|| Error::Manifest("`elements` в provides не является массивом".to_string()))
 }

@@ -441,7 +441,14 @@ mod tests {
         assert!(text.contains("hot reload"), "{text}");
         assert!(text.contains("light doctor"), "{text}");
         assert!(text.contains("light check"), "{text}");
-        assert!(text.contains("Проверка: light check --strict"), "{text}");
+        assert!(
+            text.contains("Проверка: light doctor и light check --strict."),
+            "{text}"
+        );
+        assert!(
+            !text.contains("  Проверка: light check --strict\n"),
+            "{text}"
+        );
         assert!(text.contains("light add"), "{text}");
     }
 
