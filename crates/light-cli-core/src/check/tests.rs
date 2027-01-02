@@ -652,6 +652,28 @@ mod tests {
         assert_eq!(json["available"][0]["command"], serde_json::json!(null));
     }
 
+    #[test]
+    fn check_report_to_text_unknown_has_actionable_hints() {
+        let report = CheckReport {
+            installed: Vec::new(),
+            available: vec![AvailableComponent {
+                tag: "dialog".into(),
+                crate_name: "light-fw-ui".into(),
+                requirement: "light-fw-ui ^0.25".into(),
+            }],
+            unknown: vec!["alien-widget".into()],
+            unused: Vec::new(),
+            conflicts: Vec::new(),
+            lock: crate::lockfile::LockCheck::default(),
+        };
+        let text = report.to_text();
+        assert!(text.contains("light check --strict"), "{text}");
+        assert!(text.contains("light add <crate>"), "{text}");
+        assert!(text.contains("[package.metadata.light.provides]"), "{text}");
+        assert!(text.contains("elements = [\"alien-widget\"]"), "{text}");
+        assert!(text.contains("#[component]"), "{text}");
+    }
+
     /// Текст: подсказка по `<list>` содержит фичу и команду установки.
     #[test]
     fn check_report_to_text_available_has_feature_hint() {

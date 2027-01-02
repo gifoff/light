@@ -94,6 +94,16 @@ impl CheckReport {
             for u in &self.unknown {
                 out.push_str(&format!("  - <{}>\n", u));
             }
+            out.push_str(
+                "  → Выполните `light check --strict` (код выхода 1): для компонента из \
+                 реестра будет напечатан `light add <crate>`.\n",
+            );
+            for u in &self.unknown {
+                out.push_str(&format!(
+                    "  → Собственный плагин: [package.metadata.light.provides] \
+                     elements = [\"{u}\"] и #[component].\n",
+                ));
+            }
         }
         if !self.unused.is_empty() {
             out.push_str("\n🗑 Не используется (можно убрать из Cargo.toml):\n");

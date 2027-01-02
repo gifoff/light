@@ -108,6 +108,33 @@ fn auto_features_for_component(
     features.into_iter().collect()
 }
 
+/// Tags handled natively by the template macro (`gen_element` in
+/// `light-macros` plus preprocessed `window`/`include`). `check::is_standard_tag`
+/// is NOT used: it also lists `dialog`/`table`, which are custom elements
+/// (not macro builtins), so they must stay in `provides.elements`.
+const MACRO_BUILTIN_TAGS: &[&str] = &[
+    "div", "span", "h1", "h2", "h3", "h4", "h5", "button", "titlebar", "text", "password",
+    "checkbox", "radio", "select", "image", "include", "window",
+];
+
+/// Enabled non-builtin tags of `info` for the resulting feature state,
+/// sorted and deduped.
+fn enabled_provides_elements(
+    info: &ComponentInfo,
+    default_features: bool,
+    features: &[String],
+) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for tag in &info.provides.elements {
+        if !MACRO_BUILTIN_TAGS.contains(&tag.as_str())
+            && info.is_element_enabled(tag, default_features, features)
+        {
+            out.insert(tag.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// Фича уже активна в зависимости: явно указана в `state.features` либо все
 /// её элементы покрываются `features["default"]` при включённых default-фичах.
 /// Фича без записи в реестре (например, `async-runtime`) считается неактивной,
@@ -306,6 +333,21 @@ pub fn plan_add_with_catalog(
         None => opts.features.clone(),
     };
     let light_features = component.light_features.clone();
+    let mut provides_elements = catalog
+        .registry()
+        .by_name(name)
+        .map(|info| enabled_provides_elements(info, true, &crate_features))
+        .unwrap_or_default();
+    for req in &requires {
+        if let Some(info) = catalog.registry().by_name(&req.name) {
+            provides_elements.extend(enabled_provides_elements(info, true, &[]));
+        }
+    }
+    provides_elements.sort();
+    provides_elements.dedup();
+    // Only missing tags: plan/dry-run show what will actually be added.
+    let existing = edit::existing_provides_elements(&text)?;
+    provides_elements.retain(|tag| !existing.iter().any(|e| e == tag));
     Ok(AddPlan {
         component,
         dependency,
@@ -316,6 +358,7 @@ pub fn plan_add_with_catalog(
         already_installed: false,
         requires,
         plugin_priorities,
+        provides_elements,
     })
 }
 
@@ -370,19 +413,35 @@ fn already_installed_plan(
     // Фичи, уже активные в зависимости, исключаются; если ничего не
     // осталось — план остаётся идемпотентным (без изменений).
     let used_tags = scan_used_tags(project_root)?;
-    let crate_features = match resolve_dependency_features(project_root, name)? {
+    let state = resolve_dependency_features(project_root, name)?;
+    let crate_features = match &state {
         Some(state) => match info {
             Some(info) => merge_features(
                 &opts.features,
-                &auto_features_for_component(info, &used_tags, &state),
+                &auto_features_for_component(info, &used_tags, state),
             )
             .into_iter()
-            .filter(|f| !is_feature_active(info, f, &state))
+            .filter(|f| !is_feature_active(info, f, state))
             .collect(),
             None => opts.features.clone(),
         },
         None => opts.features.clone(),
     };
+    let mut provides_elements = match (info, &state) {
+        (Some(info), Some(state)) => {
+            let mut resulting = state.features.clone();
+            for f in &crate_features {
+                if !resulting.contains(f) {
+                    resulting.push(f.clone());
+                }
+            }
+            enabled_provides_elements(info, state.default_features, &resulting)
+        }
+        (Some(info), None) => enabled_provides_elements(info, true, &crate_features),
+        (None, _) => Vec::new(),
+    };
+    let existing = edit::existing_provides_elements(text)?;
+    provides_elements.retain(|tag| !existing.iter().any(|e| e == tag));
     Ok(AddPlan {
         component,
         dependency: DependencyEntry::Version(version.to_string()),
@@ -393,5 +452,6 @@ fn already_installed_plan(
         already_installed: true,
         requires: Vec::new(),
         plugin_priorities: Vec::new(),
+        provides_elements,
     })
 }

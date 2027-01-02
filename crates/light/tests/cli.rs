@@ -496,15 +496,81 @@ fn add_unknown_component_fails_offline() {
 fn add_already_installed_is_idempotent() {
     let workspace = temp_copy("complete-project");
     let project = workspace.path().to_path_buf();
+    // element-form tags are macro builtins: no provides section is created.
     light()
         .arg("add")
         .arg("light-fw-element-form")
         .arg(&project)
         .arg("--yes")
+        .arg("--no-verify")
         .arg("--offline")
         .assert()
         .success()
         .stdout(predicate::str::contains("уже установлен"));
+    let text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read manifest");
+    assert!(
+        text.contains("[package.metadata.light.provides]\nelements = [\"option\"]"),
+        "only non-builtin `option` synced: {text}"
+    );
+    // Second run: provides already present — byte-identical.
+    let before = text.clone();
+    light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&project)
+        .arg("--yes")
+        .arg("--no-verify")
+        .arg("--offline")
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(project.join("Cargo.toml")).expect("read manifest"),
+        before,
+        "second apply is byte-identical"
+    );
+}
+
+#[test]
+fn add_already_installed_repair_prints_provides_not_features() {
+    let dir = tempfile::Builder::new()
+        .prefix("light-fw-cli-it-ui-repair-")
+        .tempdir()
+        .expect("create temp dir");
+    let project = dir.path().to_path_buf();
+    std::fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"ui-repair\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\nlight-fw-ui = \"0.25\"\n",
+    )
+    .expect("write manifest");
+    // Repair (no features needed, provides missing): success must not say
+    // "Фичи  добавлены".
+    light()
+        .arg("add")
+        .arg("light-fw-ui")
+        .arg(&project)
+        .arg("--yes")
+        .arg("--no-verify")
+        .arg("--offline")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("provides синхронизированы"))
+        .stdout(predicate::str::contains("Фичи  добавлены").not());
+    let text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read manifest");
+    assert!(text.contains("[package.metadata.light.provides]"), "{text}");
+    assert!(text.contains("\"dialog\""), "{text}");
+    // Second run: nothing missing → early return.
+    light()
+        .arg("add")
+        .arg("light-fw-ui")
+        .arg(&project)
+        .arg("--yes")
+        .arg("--no-verify")
+        .arg("--offline")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("уже установлен"))
+        .stdout(predicate::str::contains("provides синхронизированы").not());
 }
 
 #[test]

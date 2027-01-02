@@ -58,6 +58,22 @@ pub fn parse_provides_elements(text: &str) -> HashSet<String> {
     }
 }
 
+/// Multi-line actionable message for an unknown element tag.
+/// Pure builder: no registry copy, no `light-cli-core` dependency.
+pub(crate) fn unknown_element_message(tag: &str) -> String {
+    format!(
+        "неизвестный элемент <{tag}>\n\
+         поддерживаются: <div>, <span>, <h1>…<h5>, <text>, <password>, <checkbox>, <radio>, \
+         <select>, <option>, <button>, <titlebar>, <image>, <include>, <window>.\n\
+         Если элемент из реестра компонентов, выполните `light check --strict` — \
+         он найдёт компонент и напечатает `light add <crate>`.\n\
+         Для собственного плагина объявите тег в Cargo.toml:\n\
+         [package.metadata.light.provides]\n\
+         elements = [\"{tag}\"]\n\
+         и реализуйте его через #[component] (Plugin API)"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +123,19 @@ name = "demo"
 elements = "datepicker"
 "#;
         assert!(parse_provides_elements(text).is_empty());
+    }
+
+    #[test]
+    fn unknown_element_message_is_actionable() {
+        let msg = unknown_element_message("dialog");
+        assert!(msg.contains("неизвестный элемент <dialog>"), "{msg}");
+        assert!(
+            msg.contains("[package.metadata.light.provides]\nelements = [\"dialog\"]"),
+            "{msg}"
+        );
+        assert!(msg.contains("light check --strict"), "{msg}");
+        assert!(msg.contains("#[component]"), "{msg}");
+        assert!(msg.contains("light add <crate>"), "{msg}");
     }
 
     #[test]
