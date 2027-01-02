@@ -1003,11 +1003,23 @@ mod tests {
             plan.crate_features
         );
         let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
-        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
-        assert_eq!(
+        // Repair: provides section is synced even though the feature is active.
+        let outcome = apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        assert!(!outcome.provides_added.is_empty());
+        assert_ne!(
             std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
             before
         );
+        // Second apply is byte-identical and does not run cargo check.
+        let after_first = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        let runner = MockRunner::default();
+        let plan2 = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("re-plan");
+        apply_add(&app, &runner, &plan2, &opts).expect("second apply");
+        assert_eq!(
+            std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
+            after_first
+        );
+        assert!(runner.calls.lock().expect("lock").is_empty());
     }
 
     /// Новый компонент с `<progress>`: `progress` входит в `features["default"]`,
@@ -1345,6 +1357,179 @@ mod tests {
             plan.crate_features.is_empty(),
             "progress в default: {:?}",
             plan.crate_features
+        );
+    }
+
+    #[test]
+    fn fresh_add_writes_provides_elements_excluding_standard_and_gated() {
+        // select/checkbox/radio are macro builtins; only `option` stays.
+        let app = workspace_fixture("fresh-provides");
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
+        assert_eq!(
+            plan.provides_elements,
+            vec!["option"],
+            "{:?}",
+            plan.provides_elements
+        );
+        let outcome = apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        assert_eq!(outcome.provides_added, vec!["option"]);
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            text.contains("[package.metadata.light.provides]\nelements = [\"option\"]"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn component_with_no_elements_does_not_create_provides_section() {
+        let app = temp_dir("no-elements");
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw = \"0.25\"\n",
+        )
+        .expect("app manifest");
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-behavior-validation", &opts, &catalog)
+            .expect("plan");
+        assert!(plan.provides_elements.is_empty());
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(
+            !text.contains("package.metadata.light.provides"),
+            "no empty provides section: {text}"
+        );
+        assert!(!text.contains("elements = []"), "{text}");
+    }
+
+    #[test]
+    fn ui_add_default_excludes_table_list_and_explicit_feature_includes_table() {
+        let root = temp_dir("ui-provides-default");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
+        )
+        .expect("app manifest");
+        let catalog = Catalog::with_remote(&root, false, Box::new(NoNetwork));
+        let plan = plan_add_with_catalog(&root, "light-fw-ui", &AddOptions::default(), &catalog)
+            .expect("plan");
+        assert_eq!(
+            plan.provides_elements,
+            vec!["dialog", "progress", "toast-container", "tooltip"]
+        );
+        let opts = AddOptions {
+            no_verify: true,
+            features: vec!["widget-table".to_string()],
+            ..Default::default()
+        };
+        let plan2 = plan_add_with_catalog(&root, "light-fw-ui", &opts, &catalog).expect("plan2");
+        assert!(plan2.provides_elements.contains(&"table".to_string()));
+        assert!(!plan2.provides_elements.contains(&"list".to_string()));
+    }
+
+    #[test]
+    fn ui_add_with_list_template_includes_list_via_auto_feature() {
+        let root = temp_dir("ui-provides-list");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\nlight-fw-core = \"0.25\"\n",
+        )
+        .expect("app manifest");
+        std::fs::create_dir_all(root.join("templates")).expect("templates");
+        std::fs::write(
+            root.join("templates/index.html"),
+            "<window>\n  <div>\n    <list>\n    </list>\n  </div>\n</window>\n",
+        )
+        .expect("template");
+        let catalog = Catalog::with_remote(&root, false, Box::new(NoNetwork));
+        let plan = plan_add_with_catalog(&root, "light-fw-ui", &AddOptions::default(), &catalog)
+            .expect("plan");
+        assert!(
+            plan.provides_elements.contains(&"list".to_string()),
+            "{:?}",
+            plan.provides_elements
+        );
+    }
+
+    #[test]
+    fn dry_run_plan_shows_provides_and_leaves_file_byte_identical() {
+        let app = workspace_fixture_ui("dry-run-provides");
+        let original = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        let opts = AddOptions {
+            dry_run: true,
+            ..Default::default()
+        };
+        let plan = plan_add(&app, "light-fw-ui", &opts).expect("plan");
+        assert!(plan.to_text().contains("provides:"), "{}", plan.to_text());
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("apply");
+        assert_eq!(
+            std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
+            original
+        );
+    }
+
+    #[test]
+    fn second_apply_is_byte_identical_and_does_not_run_check() {
+        let app = workspace_fixture("second-apply-provides");
+        let opts = AddOptions::default();
+        let plan = plan_add(&app, "light-fw-element-form", &opts).expect("plan");
+        apply_add(&app, &MockRunner::default(), &plan, &opts).expect("first apply");
+        let before = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        let runner = MockRunner::default();
+        let plan2 = plan_add(&app, "light-fw-element-form", &opts).expect("re-plan");
+        assert!(plan2.already_installed);
+        assert!(
+            plan2.provides_elements.is_empty(),
+            "re-plan must show only missing provides: {:?}",
+            plan2.provides_elements
+        );
+        let outcome = apply_add(&app, &runner, &plan2, &opts).expect("second apply");
+        assert_eq!(
+            std::fs::read_to_string(app.join("Cargo.toml")).expect("read"),
+            before
+        );
+        assert!(outcome.provides_added.is_empty());
+        assert!(
+            runner.calls.lock().expect("lock").is_empty(),
+            "second apply must not run cargo check"
+        );
+    }
+
+    #[test]
+    fn already_installed_without_provides_repairs_it() {
+        let app = workspace_fixture_ui("repair-provides");
+        // No provides section, no features: plan still has provides_elements.
+        let catalog = Catalog::with_remote(&app, false, Box::new(NoNetwork));
+        let opts = AddOptions {
+            no_verify: true,
+            ..Default::default()
+        };
+        let plan = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("plan");
+        assert!(plan.already_installed);
+        assert!(plan.crate_features.is_empty());
+        assert!(!plan.provides_elements.is_empty());
+        let outcome = apply_add(&app, &MockRunner::default(), &plan, &opts).expect("repair");
+        assert!(!outcome.provides_added.is_empty());
+        let text = std::fs::read_to_string(app.join("Cargo.toml")).expect("read");
+        assert!(text.contains("[package.metadata.light.provides]"), "{text}");
+        assert!(text.contains("\"progress\""), "{text}");
+        assert!(!app.join("light.lock").exists());
+        // Re-plan after repair: nothing missing.
+        let plan2 = plan_add_with_catalog(&app, "light-fw-ui", &opts, &catalog).expect("re-plan");
+        assert!(
+            plan2.provides_elements.is_empty(),
+            "{:?}",
+            plan2.provides_elements
         );
     }
 }

@@ -113,8 +113,8 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
             "Компонент {} уже установлен (версия {}).",
             plan.component.name, plan.component.version
         );
-        // Если фич не нужно добавлять — ничего не меняем (идемпотентность).
-        if plan.crate_features.is_empty() {
+        // Если фич и provides не нужно добавлять — ничего не меняем (идемпотентность).
+        if plan.crate_features.is_empty() && plan.provides_elements.is_empty() {
             return Ok(0);
         }
     }
@@ -130,10 +130,21 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
             "interactive prompt requires the `tui` feature; use --yes or --force (non-interactive)"
         ));
         #[cfg(feature = "tui")]
-        let prompt = if plan.already_installed {
+        let prompt = if plan.already_installed && plan.crate_features.is_empty() {
             format!(
-                "Добавить фичи `{}` к {}?",
+                "Синхронизировать provides {} для {}?",
+                plan.provides_elements.join(", "),
+                plan.component.name
+            )
+        } else if plan.already_installed {
+            format!(
+                "Добавить фичи `{}`{} к {}?",
                 plan.crate_features.join(", "),
+                if !plan.provides_elements.is_empty() {
+                    format!(" и provides {}", plan.provides_elements.join(", "))
+                } else {
+                    String::new()
+                },
                 plan.component.name
             )
         } else {
@@ -152,7 +163,17 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
     }
 
     let outcome = apply_add(&args.path, &SystemRunner, &plan, &opts)?;
-    if plan.already_installed {
+    if plan.already_installed && plan.crate_features.is_empty() {
+        println!(
+            "✓ provides синхронизированы для {}{}",
+            plan.component.name,
+            if outcome.verified {
+                ", сборка проверена"
+            } else {
+                " (без проверки сборки)"
+            }
+        );
+    } else if plan.already_installed {
         println!(
             "✓ Фичи {} добавлены к {}{}",
             plan.crate_features.join(", "),
@@ -174,6 +195,9 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
                 " (без проверки сборки)"
             }
         );
+    }
+    if !outcome.provides_added.is_empty() {
+        println!("  provides: {}", outcome.provides_added.join(", "));
     }
     for extra in &outcome.added_components {
         println!("  также добавлен {extra}");
