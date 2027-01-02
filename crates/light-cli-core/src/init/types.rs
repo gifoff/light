@@ -229,6 +229,7 @@ impl InitReport {
                 "  2. light dev — hot reload: правьте templates/*.html и src/main.rs, окно обновится без перезапуска.\n",
             );
             out.push_str("  Проверка: light doctor и light check.\n");
+            out.push_str("  Проверка: light check --strict\n");
         }
         if self.minimal {
             out.push_str(

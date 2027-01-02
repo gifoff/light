@@ -411,13 +411,7 @@ impl Generator {
             name if self.custom_tags.contains(name) => self.gen_custom_element(element, key),
             other => Err(syn::Error::new(
                 Span::call_site(),
-                format!(
-                    "неизвестный элемент <{other}>; поддерживаются: \
-                     <div>, <span>, <h1>…<h5>, <text>, <password>, <checkbox>, <radio>, \
-                     <select>, <option>, <button>, <titlebar>, <image>, <include>, <window>. \
-                     Для собственного элемента объявите тег в [package.metadata.light.provides] \
-                     elements в Cargo.toml и реализуйте его через #[component] (Plugin API)"
-                ),
+                crate::provides::unknown_element_message(other),
             )),
         }
     }
