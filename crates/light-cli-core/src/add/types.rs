@@ -92,6 +92,8 @@ pub struct AddPlan {
     /// `--force`. Применяется в [`do_add`]: при записи `light.lock` для каждого
     /// тега вызывается `Lockfile::set_plugin_priority`.
     pub plugin_priorities: Vec<(String, String)>,
+    /// Enabled non-standard tags to sync into consumer `provides.elements`.
+    pub provides_elements: Vec<String>,
 }
 
 impl AddPlan {
@@ -115,6 +117,12 @@ impl AddPlan {
                 out.push_str(&format!(
                     "  добавить фичи: {}\n",
                     self.crate_features.join(", ")
+                ));
+            }
+            if !self.provides_elements.is_empty() {
+                out.push_str(&format!(
+                    "  provides:    {}\n",
+                    self.provides_elements.join(", ")
                 ));
             }
             return out;
@@ -144,6 +152,12 @@ impl AddPlan {
                 self.light_features.join(", ")
             ));
         }
+        if !self.provides_elements.is_empty() {
+            out.push_str(&format!(
+                "  provides:    {}\n",
+                self.provides_elements.join(", ")
+            ));
+        }
         for req in &self.requires {
             out.push_str(&format!(
                 "  также нужно: {} — {}\n",
@@ -166,4 +180,6 @@ pub struct AddOutcome {
     pub added_components: Vec<String>,
     /// Запускалась ли проверка сборки.
     pub verified: bool,
+    /// Теги, фактически добавленные в `provides.elements`.
+    pub provides_added: Vec<String>,
 }

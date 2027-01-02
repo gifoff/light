@@ -14,12 +14,17 @@ pub fn apply_add(
     plan: &AddPlan,
     opts: &AddOptions,
 ) -> Result<AddOutcome> {
-    if opts.dry_run || (plan.already_installed && plan.crate_features.is_empty()) {
+    if opts.dry_run
+        || (plan.already_installed
+            && plan.crate_features.is_empty()
+            && plan.provides_elements.is_empty())
+    {
         return Ok(AddOutcome {
             component: plan.component.clone(),
             feature: plan.feature.clone(),
             added_components: plan.requires.iter().map(|r| r.name.clone()).collect(),
             verified: false,
+            provides_added: Vec::new(),
         });
     }
 
@@ -48,12 +53,24 @@ fn apply_features_to_installed(
     opts: &AddOptions,
 ) -> Result<AddOutcome> {
     let cargo_path = project_root.join("Cargo.toml");
-    let snapshot = backup::create(project_root)?;
     let text = read_cargo_toml(&cargo_path)?;
     let mut doc = edit::parse(&text)?;
     // Сохраняет строковую/табличную/workspace/path/optional форму, не
     // перезаписывает зависимость.
     edit::add_features_to_dependency(&mut doc, &plan.component.name, &plan.crate_features)?;
+    let provides_added = edit::add_provides_elements(&mut doc, &plan.provides_elements)?;
+    // Nothing changed (features already active and provides already present):
+    // no backup/write/verify — idempotent.
+    if plan.crate_features.is_empty() && provides_added.is_empty() {
+        return Ok(AddOutcome {
+            component: plan.component.clone(),
+            feature: plan.feature.clone(),
+            added_components: Vec::new(),
+            verified: false,
+            provides_added: Vec::new(),
+        });
+    }
+    let snapshot = backup::create(project_root)?;
     std::fs::write(&cargo_path, doc.to_string())?;
 
     if !opts.no_verify
@@ -68,6 +85,7 @@ fn apply_features_to_installed(
         feature: plan.feature.clone(),
         added_components: Vec::new(),
         verified: !opts.no_verify,
+        provides_added,
     })
 }
 
@@ -107,6 +125,7 @@ fn do_add(
     // Variant A: гарантируем, что фича достижима из `default` — иначе компонент
     // окажется в «мёртвой» фиче, которую никто не включает.
     edit::ensure_feature_reachable_from_default(&mut doc, &plan.feature)?;
+    let provides_added = edit::add_provides_elements(&mut doc, &plan.provides_elements)?;
     std::fs::write(&cargo_path, doc.to_string())?;
 
     // Этап 2 Plugin API: если `--force` «вытеснил» прежних владельцев общих
@@ -136,6 +155,7 @@ fn do_add(
         feature: plan.feature.clone(),
         added_components,
         verified,
+        provides_added,
     })
 }
 

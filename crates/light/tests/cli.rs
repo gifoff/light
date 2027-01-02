@@ -496,15 +496,38 @@ fn add_unknown_component_fails_offline() {
 fn add_already_installed_is_idempotent() {
     let workspace = temp_copy("complete-project");
     let project = workspace.path().to_path_buf();
+    // Repair syncs provides.elements (fixture has no src, so --no-verify).
     light()
         .arg("add")
         .arg("light-fw-element-form")
         .arg(&project)
         .arg("--yes")
+        .arg("--no-verify")
         .arg("--offline")
         .assert()
         .success()
         .stdout(predicate::str::contains("уже установлен"));
+    let text = std::fs::read_to_string(project.join("Cargo.toml")).expect("read manifest");
+    assert!(
+        text.contains("[package.metadata.light.provides]"),
+        "provides synced on repair: {text}"
+    );
+    // Second run: provides already present — byte-identical.
+    let before = text.clone();
+    light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&project)
+        .arg("--yes")
+        .arg("--no-verify")
+        .arg("--offline")
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(project.join("Cargo.toml")).expect("read manifest"),
+        before,
+        "second apply is byte-identical"
+    );
 }
 
 #[test]

@@ -113,8 +113,8 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
             "Компонент {} уже установлен (версия {}).",
             plan.component.name, plan.component.version
         );
-        // Если фич не нужно добавлять — ничего не меняем (идемпотентность).
-        if plan.crate_features.is_empty() {
+        // Если фич и provides не нужно добавлять — ничего не меняем (идемпотентность).
+        if plan.crate_features.is_empty() && plan.provides_elements.is_empty() {
             return Ok(0);
         }
     }
@@ -174,6 +174,9 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
                 " (без проверки сборки)"
             }
         );
+    }
+    if !outcome.provides_added.is_empty() {
+        println!("  provides: {}", outcome.provides_added.join(", "));
     }
     for extra in &outcome.added_components {
         println!("  также добавлен {extra}");

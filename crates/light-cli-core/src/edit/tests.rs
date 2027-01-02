@@ -295,6 +295,77 @@ mod tests {
     }
 
     #[test]
+    fn add_provides_elements_creates_absent_section() {
+        let mut doc = parse("[package]\nname = \"p\"\n").unwrap();
+        let added = add_provides_elements(&mut doc, &["dialog".into(), "progress".into()]).unwrap();
+        assert_eq!(added, vec!["dialog".to_string(), "progress".to_string()]);
+        let out = doc.to_string();
+        assert!(
+            out.contains(
+                "[package.metadata.light.provides]\nelements = [\"dialog\", \"progress\"]"
+            ),
+            "{out}"
+        );
+        assert!(parse(&out).is_ok(), "{out}");
+    }
+
+    #[test]
+    fn add_provides_elements_appends_preserving_comments_and_order() {
+        let text = "[package]\nname = \"p\"\n\n[package.metadata.light.provides]\n# keep me\nelements = [\"progress\"]\n";
+        let mut doc = parse(text).unwrap();
+        let added = add_provides_elements(&mut doc, &["dialog".into(), "progress".into()]).unwrap();
+        assert_eq!(added, vec!["dialog".to_string()]);
+        let out = doc.to_string();
+        assert!(out.contains("# keep me"), "{out}");
+        assert!(
+            out.contains("elements = [\"progress\", \"dialog\"]"),
+            "{out}"
+        );
+        // Idempotent: second call adds nothing.
+        let mut doc2 = parse(&out).unwrap();
+        assert!(
+            add_provides_elements(&mut doc2, &["dialog".into()])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(doc2.to_string(), out);
+    }
+
+    #[test]
+    fn add_provides_elements_mixed_existing_order_and_duplicates() {
+        let mut doc = parse(
+            "[package]\nname = \"p\"\n\n[package.metadata.light.provides]\nelements = [\"z\", \"a\"]\n",
+        )
+        .unwrap();
+        let added = add_provides_elements(&mut doc, &["b".into(), "a".into(), "b".into()]).unwrap();
+        assert_eq!(added, vec!["b".to_string()]);
+        assert!(
+            doc.to_string().contains("elements = [\"z\", \"a\", \"b\"]"),
+            "{}",
+            doc.to_string()
+        );
+    }
+
+    #[test]
+    fn add_provides_elements_invalid_package_errors() {
+        let mut doc = parse("package = \"x\"\n").unwrap();
+        assert!(add_provides_elements(&mut doc, &["dialog".into()]).is_err());
+        let mut doc2 =
+            parse("[package]\nname = \"p\"\n\n[package.metadata]\nlight = \"x\"\n").unwrap();
+        assert!(add_provides_elements(&mut doc2, &["dialog".into()]).is_err());
+    }
+
+    #[test]
+    fn add_provides_elements_key_order_stable_when_light_exists() {
+        let text = "[package]\nname = \"p\"\n\n[package.metadata.light]\nkind = \"widget\"\n";
+        let mut doc = parse(text).unwrap();
+        add_provides_elements(&mut doc, &["dialog".into()]).unwrap();
+        let out = doc.to_string();
+        assert!(out.contains("kind = \"widget\""), "{out}");
+        assert!(out.contains("[package.metadata.light.provides]"), "{out}");
+    }
+
+    #[test]
     fn features_containing_reports_matches() {
         let text = "[features]\nfull = [\"dep:light-fw-element-form\"]\nminimal = []\n";
         assert_eq!(

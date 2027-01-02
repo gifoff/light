@@ -7,10 +7,13 @@
 
 /// Операции над `[features]`: добавление/удаление фич и `dep:`-токенов.
 pub mod features;
+/// Синхронизация `[package.metadata.light.provides] elements`.
+pub mod provides;
 #[cfg(test)]
 mod tests;
 /// Базовые операции над `[dependencies]`: парсинг и запись зависимостей.
 pub mod types;
 
 pub use features::*;
+pub use provides::*;
 pub use types::*;
