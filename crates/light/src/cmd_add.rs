@@ -1,7 +1,7 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
-use light_fw_cli_core::add::{AddOptions, apply_add, plan_add};
+use light_fw_cli_core::add::{AddOptions, apply_add, confirm_policy, plan_add};
 use light_fw_cli_core::error::Error;
 use light_fw_cli_core::process::SystemRunner;
 
@@ -104,6 +104,17 @@ fn try_add(args: &AddArgs) -> anyhow::Result<i32> {
         // `light-fw`; прописываем явно, чтобы опция была видимой в месте вызова.
         default_features: true,
     };
+
+    // Конфликт `--offline` + `--online` уже проверен в `resolve_offline`
+    // выше (порядок сохранён); политика подтверждения — до `plan_add` (resolve).
+    #[cfg(feature = "tui")]
+    let can_prompt = std::io::stdin().is_terminal()
+        && !light_fw_cli_core::check::env_noninteractive(
+            std::env::var("LIGHT_NONINTERACTIVE").ok().as_deref(),
+        );
+    #[cfg(not(feature = "tui"))]
+    let can_prompt = false;
+    confirm_policy(&opts, can_prompt)?;
 
     let plan = plan_add(&args.path, &args.component, &opts)?;
     print!("{}", plan.to_text());

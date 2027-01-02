@@ -2,8 +2,8 @@
 #[allow(clippy::module_inception)]
 mod tests {
     use crate::add::{
-        AddOptions, apply_add, check_tag_conflict, choose_feature, default_feature_name, plan_add,
-        plan_add_with_catalog,
+        AddOptions, apply_add, check_tag_conflict, choose_feature, confirm_policy,
+        default_feature_name, plan_add, plan_add_with_catalog,
     };
     use crate::error::Error;
     use crate::fetch::{Catalog, DependencyEntry, RemoteRegistry, ResolvedComponent, SourceKind};
@@ -1531,5 +1531,79 @@ mod tests {
             "{:?}",
             plan2.provides_elements
         );
+    }
+
+    // ─── S1.2: confirm_policy ───────────────────────────────────────────────
+
+    #[test]
+    fn confirm_policy_yes_force_dry_run_ok_without_prompt() {
+        for opts in [
+            AddOptions {
+                yes: true,
+                ..Default::default()
+            },
+            AddOptions {
+                force: true,
+                ..Default::default()
+            },
+            AddOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(confirm_policy(&opts, false).is_ok(), "{opts:?}");
+            assert!(confirm_policy(&opts, true).is_ok(), "{opts:?}");
+        }
+    }
+
+    #[test]
+    fn confirm_policy_prompt_ok() {
+        assert!(confirm_policy(&AddOptions::default(), true).is_ok());
+    }
+
+    #[test]
+    fn confirm_policy_no_prompt_is_non_interactive() {
+        let err = confirm_policy(&AddOptions::default(), false).expect_err("no prompt");
+        assert!(matches!(err, Error::NonInteractive(_)), "{err:?}");
+        assert_eq!(err.code(), "non_interactive");
+        assert!(err.to_string().contains("--yes"), "{err}");
+        assert!(err.to_string().contains("--force"), "{err}");
+        assert!(
+            err.to_string().contains("light add <компонент> --yes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn confirm_policy_offline_message_mentions_vendor_and_online() {
+        let opts = AddOptions {
+            offline: true,
+            ..Default::default()
+        };
+        let err = confirm_policy(&opts, false).expect_err("offline no prompt");
+        let text = err.to_string();
+        assert!(text.contains("--yes"), "{text}");
+        assert!(text.contains("--force"), "{text}");
+        assert!(text.contains("--offline"), "{text}");
+        assert!(text.contains("--online"), "{text}");
+        assert!(text.contains("vendor/"), "{text}");
+        assert!(
+            text.contains("light add <компонент> --yes --offline"),
+            "{text}"
+        );
+        let diag = err.diagnostic();
+        assert_eq!(diag.code, "non_interactive");
+        assert!(diag.action.contains("--yes"), "{diag:?}");
+        assert!(diag.action.contains("--online"), "{diag:?}");
+        assert!(diag.action.contains("vendor/"), "{diag:?}");
+    }
+
+    #[test]
+    fn confirm_policy_offline_with_prompt_ok() {
+        let opts = AddOptions {
+            offline: true,
+            ..Default::default()
+        };
+        assert!(confirm_policy(&opts, true).is_ok());
     }
 }

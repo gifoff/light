@@ -1273,6 +1273,87 @@ fn add_without_yes_non_tty_hints_yes() {
     );
 }
 
+/// S1.2: `light add --offline` without `--yes` in non-TTY fails before resolve
+/// with the confirmation hint (`--yes`, `--online`/`vendor/`), not with a
+/// resolve error (`ComponentNotFound`/`Offline`).
+#[test]
+fn add_offline_without_yes_non_tty_hints_confirmation_before_resolve() {
+    let root = temp_copy("component-workspace");
+    let app = root.path().join("app");
+    let output = light()
+        .arg("add")
+        .arg("light-widget-datepicker")
+        .arg(&app)
+        .arg("--offline")
+        .output()
+        .expect("add --offline without --yes non-TTY");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--yes"), "--yes hint: {stderr}");
+    assert!(
+        stderr.contains("--online") || stderr.contains("vendor/"),
+        "--online/vendor hint: {stderr}"
+    );
+    assert!(
+        !stderr.contains("не найден"),
+        "must not be a resolve error: {stderr}"
+    );
+    assert!(!stderr.contains("component_not_found"), "{stderr}");
+    assert!(!stderr.contains("не найден в vendor"), "{stderr}");
+}
+
+/// S1.2: `--dry-run` without `--yes` in non-TTY succeeds offline and does not
+/// mutate the manifest.
+#[test]
+fn add_dry_run_without_yes_offline_does_not_mutate() {
+    let root = temp_copy("component-workspace");
+    let app = root.path().join("app");
+    let manifest = app.join("Cargo.toml");
+    let before = std::fs::read_to_string(&manifest).expect("read before");
+    light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&app)
+        .arg("--dry-run")
+        .arg("--offline")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "План добавления light-fw-element-form",
+        ));
+    assert_eq!(
+        std::fs::read_to_string(&manifest).expect("read after"),
+        before,
+        "dry-run must not mutate Cargo.toml"
+    );
+    assert!(
+        !app.join("light.lock").exists(),
+        "dry-run must not create lock"
+    );
+}
+
+/// S1.2: `--yes` path still works offline (workspace fixture).
+#[test]
+fn add_yes_offline_still_works() {
+    let root = temp_copy("component-workspace");
+    let app = root.path().join("app");
+    light()
+        .arg("add")
+        .arg("light-fw-element-form")
+        .arg(&app)
+        .arg("--yes")
+        .arg("--no-verify")
+        .arg("--offline")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("добавлен"));
+}
+
 #[test]
 fn publish_dry_run_orders_crates_and_skips_unpublished() {
     let workspace = temp_copy("publish-workspace");

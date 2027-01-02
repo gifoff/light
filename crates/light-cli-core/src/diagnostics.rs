@@ -166,6 +166,12 @@ impl Error {
                 "флаги взаимоисключающие".to_string(),
                 "укажите только один из взаимоисключающих флагов".to_string(),
             ),
+            Error::NonInteractive(_) => (
+                "неинтерактивный режим: подтверждение невозможно без промпта".to_string(),
+                "добавьте --yes (или --force); для --offline компонент должен быть \
+                 доступен локально (workspace/vendor/) или используйте --online"
+                    .to_string(),
+            ),
             Error::Lockfile(_) => (
                 "light.lock отсутствует или повреждён".to_string(),
                 "пересоздайте его командой `light lock`".to_string(),
